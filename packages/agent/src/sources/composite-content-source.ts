@@ -119,6 +119,11 @@ export class CompositeContentSource implements ContentSource {
     return this.children.some(c => c.hasSession?.(sessionId) === true);
   }
 
+  sessionSourceKey(sessionId: string): string {
+    const idx = this.children.findIndex(c => c.hasSession?.(sessionId) === true);
+    return idx >= 0 ? String(idx) : '';
+  }
+
   // Deliberately **no `bubbleSizes`**: none of the disk adapters implements it,
   // and a fabricated empty Map would flip the runtime's incremental logic from
   // "sizes unknown → re-read every index id on a body change" to "sizes known

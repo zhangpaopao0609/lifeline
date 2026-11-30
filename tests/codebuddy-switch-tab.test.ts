@@ -1,6 +1,7 @@
 import type { CdpClient } from '../packages/agent/src/cdp/client.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { JSDOM } from 'jsdom';
 import { CodeBuddyExecutor } from '../packages/agent/src/drivers/codebuddy/executor.js';
 
 /**
@@ -203,5 +204,78 @@ describe('CodeBuddyExecutor.switchTab 按 id 点', () => {
     assert.equal(result.ok, true);
     assert.equal(exprs.length, 1);
     assert.match(exprs[0], /querySelector\("body > div:nth-of-type\(3\)"\)/);
+  });
+});
+
+function setupTabStripDom(html: string): { dom: JSDOM; exec: CodeBuddyExecutor } {
+  const dom = new JSDOM(html, { runScripts: 'outside-only' });
+  const tabs = Array.from(dom.window.document.querySelectorAll('.cb-tab-strip__tab'));
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => {
+      const group = tab.closest('.chat-group') || dom.window.document;
+      for (const peer of Array.from(group.querySelectorAll('.cb-tab-strip__tab'))) {
+        peer.classList.remove('cb-tab-strip__tab--active');
+        peer.setAttribute('aria-selected', 'false');
+      }
+      tab.classList.add('cb-tab-strip__tab--active');
+      tab.setAttribute('aria-selected', 'true');
+    });
+  }
+  const client = {
+    isConnected: () => true,
+    evaluate: async (expr: string) => dom.window.eval(expr),
+  } as unknown as CdpClient;
+  return { dom, exec: executorWith(client) };
+}
+
+describe('5.0 cb-tab-strip__tab DOM execution', () => {
+  it('switchTab clicks .cb-tab-strip__tab by id and verifies active tab', async () => {
+    const { exec } = setupTabStripDom(`
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="tab-1" aria-selected="true">
+        <span class="cb-tab-strip__name-text">First Tab</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="tab-2" aria-selected="false">
+        <span class="cb-tab-strip__name-text">Second Tab</span>
+      </div>
+    `);
+    const res = await exec.switchTab('s5-1', 'Second Tab', undefined, { composerId: 'tab-2' });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data, { landedComposerId: 'tab-2', via: 'id' });
+  });
+
+  it('activateCurrentTab finds and activates the active .cb-tab-strip__tab', async () => {
+    const { exec } = setupTabStripDom(`
+      <div class="cb-tab-strip__tab" data-session-tab-id="tab-1" aria-selected="false">
+        <span class="cb-tab-strip__name-text">First Tab</span>
+      </div>
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="tab-2" aria-selected="true">
+        <span class="cb-tab-strip__name-text">Second Tab</span>
+      </div>
+    `);
+    const res = await exec.activateCurrentTab('s5-2');
+    assert.equal(res.ok, true);
+    assert.equal((res.data as { activated?: boolean }).activated, true);
+    assert.equal((res.data as { title?: string }).title, 'Second Tab');
+  });
+
+  it('reads activeTabId from .chat-group--focused first in split-group mode', async () => {
+    const { exec } = setupTabStripDom(`
+      <div class="chat-group chat-group--unfocused">
+        <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="unfocused-id" aria-selected="true">
+          <span class="cb-tab-strip__name-text">Unfocused Tab</span>
+        </div>
+      </div>
+      <div class="chat-group chat-group--focused">
+        <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="other-focused-id" aria-selected="true">
+          <span class="cb-tab-strip__name-text">Other Focused Tab</span>
+        </div>
+        <div class="cb-tab-strip__tab" data-session-tab-id="focused-id" aria-selected="false">
+          <span class="cb-tab-strip__name-text">Focused Tab</span>
+        </div>
+      </div>
+    `);
+    const res = await exec.switchTab('s5-3', 'Focused Tab', undefined, { composerId: 'focused-id' });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data, { landedComposerId: 'focused-id', via: 'id' });
   });
 });

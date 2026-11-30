@@ -1,5 +1,5 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
-import type { CursorWindow, SelectorConfig, ServerConfig } from '../packages/server/src/types.js';
+import type { CursorState, CursorWindow, SelectorConfig, ServerConfig } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
@@ -315,5 +315,116 @@ describe('WindowMonitor IDE extract guard', () => {
     await monitor.runCycle();
     assert.deepEqual(seen, ['ws://wv-b']);
     assert.equal(sm.getCurrentState().windows[1].chatTabs?.[0].title, 'Plugin B');
+  });
+
+  it('emits window:update when a background CodeBuddy window gains a questionnaire or approval while staying idle', async () => {
+    const windows: CursorWindow[] = [
+      { id: 'wb-a', title: 'home', url: 'vscode-file://a/workbench.html', wsUrl: 'ws://wb-a' },
+      { id: 'wb-b', title: 'bg', url: 'vscode-file://b/workbench.html', wsUrl: 'ws://wb-b' },
+    ];
+    let cycle = 0;
+    const baseState = (): CursorState => ({
+      connected: true,
+      extractorStatus: 'ok',
+      lastExtractionAt: null,
+      consecutiveExtractionFailures: 0,
+      lastExtractionError: null,
+      agentStatus: 'idle',
+      agentActivityText: null,
+      agentActivityLive: false,
+      agentActivitySource: 'none',
+      messages: [],
+      liveActions: {},
+      pendingApprovals: [],
+      inputAvailable: true,
+      chatTabs: [{
+        composerId: 'sess-b',
+        title: 'Buddy B',
+        isActive: true,
+        status: 'active',
+        selectorPath: 'sp',
+        windowId: 'wb-b',
+      }],
+      activeComposerId: 'sess-b',
+      mode: { current: 'craft', available: [] },
+      model: { current: 'Auto', currentId: '' },
+      windows: [],
+      activeWindowId: '',
+      composerQueue: { items: [] },
+      questionnaire: null,
+      contentSource: 'ok',
+    });
+
+    const sampleQuestionnaire = {
+      composerId: 'sess-b',
+      questions: [{
+        number: '1',
+        text: 'Pick one',
+        options: [{ letter: 'A', label: 'Yes', isFreeform: false, selectorPath: 'opt-a' }],
+        isActive: true,
+        multiSelect: false,
+      }],
+      activeIndex: 0,
+      totalLabel: '',
+      skipSelectorPath: 'skip',
+      continueSelectorPath: 'cont',
+      continueDisabled: false,
+    };
+
+    const monitor = new WindowMonitor(
+      mockBridge(windows),
+      new StateManager(10),
+      { start() {}, stop() {} },
+      dummyConfig(),
+      selectors,
+      {
+        kind: 'codebuddy',
+        listTargets: async () => [
+          { id: 'wb-a', url: 'vscode-file://a/workbench.html', webSocketDebuggerUrl: 'ws://wb-a' },
+          { id: 'wb-b', url: 'vscode-file://b/workbench.html', webSocketDebuggerUrl: 'ws://wb-b' },
+          { id: 'wv-b', url: 'vscode-webview://hash-b/index.html?swVersion=5&extensionId=', webSocketDebuggerUrl: 'ws://wv-b', parentId: 'wb-b' },
+        ],
+        extractCodeBuddyLive: async () => {
+          cycle += 1;
+          const state = baseState();
+          if (cycle === 2 || cycle === 3) {
+            state.questionnaire = sampleQuestionnaire;
+          }
+          else if (cycle === 4) {
+            state.questionnaire = sampleQuestionnaire;
+            state.pendingApprovals = [{
+              id: 'appr-1',
+              selectorPath: '.allow',
+              description: 'Run ls',
+              actions: [{ label: 'Run', type: 'approve', selectorPath: '.allow' }],
+            }];
+          }
+          return state;
+        },
+      },
+    );
+
+    const emittedAtCycle: number[] = [];
+    monitor.on('window:update', () => {
+      emittedAtCycle.push(cycle);
+    });
+
+    const origNow = Date.now;
+    let fakeNow = 100_000;
+    Date.now = () => fakeNow;
+    try {
+      await monitor.runCycle(); // cycle 1: initial idle snapshot
+      fakeNow += 11_000;
+      await monitor.runCycle(); // cycle 2: gains questionnaire while staying idle
+      fakeNow += 11_000;
+      await monitor.runCycle(); // cycle 3: identical state
+      fakeNow += 11_000;
+      await monitor.runCycle(); // cycle 4: gains pendingApprovals while staying idle
+    }
+    finally {
+      Date.now = origNow;
+    }
+
+    assert.deepEqual(emittedAtCycle, [1, 2, 4]);
   });
 });

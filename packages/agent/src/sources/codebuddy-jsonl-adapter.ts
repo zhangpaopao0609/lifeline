@@ -440,7 +440,12 @@ export class CodeBuddyJsonlAdapter implements ContentSource {
       const Database = loadBetterSqlite3();
       const db = new Database(this.dbPath, { readonly: true, fileMustExist: true });
       try {
-        const rows = db.prepare('SELECT id, runtime_provider FROM conversations').all() as Array<{
+        const columns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name?: unknown }>;
+        const hasDeletedAt = columns.some(col => col.name === 'deleted_at');
+        const sql = hasDeletedAt
+          ? 'SELECT id, runtime_provider FROM conversations WHERE deleted_at IS NULL'
+          : 'SELECT id, runtime_provider FROM conversations';
+        const rows = db.prepare(sql).all() as Array<{
           id?: unknown;
           runtime_provider?: unknown;
         }>;

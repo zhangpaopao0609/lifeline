@@ -16,6 +16,23 @@ export const CODEBUDDY_FRAME_JS = `
 `;
 
 /**
+ * Scope per-session queries to the active keep-alive slot (5.0 mounts inactive tabs with
+ * `.chat-body-slot--hidden` and `visibility: hidden`), preferring `.chat-group--focused` in split-screen.
+ * Embed right after `CODEBUDDY_FRAME_JS`; falls back to `root` on 4.x / VS Code builds.
+ */
+export const CODEBUDDY_PANE_JS = `
+  const activeGroup = root.querySelector('.chat-group--focused');
+  const activeSlot = (activeGroup && activeGroup.querySelector('.chat-body-slot[data-chat-slot-active="true"]'))
+    || root.querySelector('.chat-body-slot[data-chat-slot-active="true"]');
+  const pane = activeSlot || root;
+  const paneScopeSel = activeSlot
+    ? (activeGroup && activeGroup.contains(activeSlot)
+      ? '.chat-group--focused .chat-body-slot[data-chat-slot-active="true"]'
+      : '.chat-body-slot[data-chat-slot-active="true"]')
+    : '';
+`;
+
+/**
  * Pending-decision surfaces.
  *
  * `.tool-menu .menu-item` is the one that matters: CodeBuddy CN 2026-09 renders
@@ -37,6 +54,8 @@ export const CODEBUDDY_FRAME_JS = `
 export const CODEBUDDY_MODEL_TRIGGER_SEL = '[class*="model-select-module_trigger"]';
 export const CODEBUDDY_MODEL_ITEM_SEL = '[class*="model-select-module_modelItem"]';
 export const CODEBUDDY_MODEL_NAME_SEL = '[class*="model-select-module_modelName"]';
+export const CODEBUDDY_TAB_SEL = '.session-tab, .cb-tab-strip__tab';
+export const CODEBUDDY_TAB_TITLE_SEL = '.session-tab-name, .cb-tab-strip__name-text';
 
 /** Inject after CODEBUDDY_FRAME_JS inside an evaluate; call collectCodeBuddyModels(). */
 export const CODEBUDDY_MODEL_ROWS_JS = `
@@ -117,7 +136,9 @@ export function isNamedCodingCopilotTargetUrl(url: string): boolean {
  * named (see `pickCodingCopilotTarget`).
  */
 export function isUnnamedCodingCopilotTargetUrl(url: string): boolean {
-  return url.startsWith('vscode-webview://') && !url.includes('extensionId=CodeBuddy.overlay');
+  if (!url.startsWith('vscode-webview://') || url.includes('extensionId=CodeBuddy.overlay'))
+    return false;
+  return /[?&]extensionId=(?:&|$)/.test(url);
 }
 
 /**
@@ -273,21 +294,29 @@ export function codebuddyClickByValueExpression(kind: 'tab' | 'mode' | 'model' |
     }
     const kind = ${JSON.stringify(kind)};
     if (kind === 'tab') {
-      const tabs = Array.from(root.querySelectorAll('.session-tab'));
+      const tabs = Array.from(root.querySelectorAll(${JSON.stringify(CODEBUDDY_TAB_SEL)}));
       const hit = tabs.find((t) => {
         const id = (t.getAttribute('data-session-tab-id') || '').toLowerCase();
-        const title = textOf(t.querySelector('.session-tab-name') || t).toLowerCase();
+        const title = textOf(t.querySelector(${JSON.stringify(CODEBUDDY_TAB_TITLE_SEL)}) || t).toLowerCase();
         return id === want || title === want || title.startsWith(want) || want.startsWith(title);
       });
       return click(hit);
     }
     if (kind === 'mode') {
-      const items = Array.from(root.querySelectorAll('[class*="mode-selector-dropdown-module_item"]'));
-      const hit = items.find((el) => {
-        const t = textOf(el).toLowerCase();
-        return t === want || t.startsWith(want) || want.startsWith(t) || t.includes(want);
-      });
-      return click(hit);
+      // 5.0 keeps the historical craft id but renders it as "Standard"
+      // (zh: 标准 / 標準) and adds Plan / PTC. Rows carry the IDE's localized
+      // labels, so a canonical id must match any of its known labels.
+      const aliases = {
+        craft: ['standard', '标准', '標準', 'craft'],
+        plan: ['plan', '计划', '計劃'],
+        ask: ['ask', '仅回答', '僅回答'],
+        ptc: ['ptc'],
+      }[want] || [want];
+      const rows = Array.from(root.querySelectorAll('[class*="mode-selector-dropdown-module_item"]'))
+        .map(el => ({ el, t: textOf(el).toLowerCase() }));
+      const hit = rows.find(row => aliases.indexOf(row.t) !== -1)
+        || rows.find(row => row.t && aliases.some(a => row.t.startsWith(a) || a.startsWith(row.t) || row.t.includes(a)));
+      return click(hit && hit.el);
     }
     if (kind === 'model') {
       const items = Array.from(root.querySelectorAll(
@@ -334,26 +363,37 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
     }
     catch { /* stay on document */ }
 
+    const activeGroup = root.querySelector('.chat-group--focused');
+    const activeSlot = (activeGroup && activeGroup.querySelector('.chat-body-slot[data-chat-slot-active="true"]'))
+      || root.querySelector('.chat-body-slot[data-chat-slot-active="true"]');
+    const pane: Document | Element = activeSlot || root;
+    const paneScopeSel = activeSlot
+      ? (activeGroup && activeGroup.contains(activeSlot)
+          ? '.chat-group--focused .chat-body-slot[data-chat-slot-active="true"]'
+          : '.chat-body-slot[data-chat-slot-active="true"]')
+      : '';
+
     function textOf(el: Element | null): string {
       return (el?.textContent || el?.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
     }
 
+    const esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? (s: string) => CSS.escape(s)
+      : (s: string) => s.replace(/([^\w-])/g, '\\$1').replace(/^(\d)/, '\\3$1 ');
+
     function buildSelectorPath(el: Element): string {
       const parts: string[] = [];
       let cur: Element | null = el;
-      while (cur && cur !== document.body && parts.length < 8) {
+      while (cur && cur !== pane && cur !== document.body && parts.length < 8) {
         let seg = cur.tagName.toLowerCase();
         if (cur.id) {
-          seg += `#${cur.id.replace(/([.:])/g, '\\$1')}`;
+          seg += `#${esc(cur.id)}`;
           parts.unshift(seg);
           break;
         }
         const raw = typeof cur.className === 'string' ? cur.className : '';
         const cls = raw.trim().split(/\s+/).filter(Boolean).slice(0, 2);
         if (cls.length) {
-          const esc = typeof CSS !== 'undefined' && CSS.escape
-            ? CSS.escape
-            : (c: string) => c.replace(/([^\w-])/g, '\\$1');
           seg += `.${cls.map(c => esc(c)).join('.')}`;
         }
         const parent: Element | null = cur.parentElement;
@@ -366,12 +406,13 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
         parts.unshift(seg);
         cur = parent;
       }
-      return parts.join(' > ');
+      const path = parts.join(' > ');
+      return paneScopeSel && pane.contains(el) ? `${paneScopeSel} ${path}` : path;
     }
 
-    const input = root.querySelector(
+    const input = pane.querySelector(
       '[class*="chat-input-module_container"] [data-slate-editor="true"]',
-    ) || root.querySelector('[data-slate-editor="true"]');
+    ) || pane.querySelector('[data-slate-editor="true"]');
 
     // --- Pending approvals ------------------------------------------------
     //
@@ -393,11 +434,14 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
     // "Run in Background".
     const pendingApprovals: CodeBuddyLiveDump['pendingApprovals'] = [];
     const seenApprovalCards = new Set<Element>();
-    for (const menu of Array.from(root.querySelectorAll('.tool-menu'))) {
+    for (const menu of Array.from(pane.querySelectorAll('.tool-menu'))) {
+      if (menu.closest('[inert], .chat-body-slot--hidden'))
+        continue;
       const card = menu.closest('.assistant-message-tool');
       if (!card || seenApprovalCards.has(card))
         continue;
-      const items = Array.from(menu.querySelectorAll('.menu-item'));
+      const items = Array.from(menu.querySelectorAll('.menu-item'))
+        .filter(item => !item.closest('[inert], .chat-body-slot--hidden'));
       if (items.length === 0)
         continue;
       seenApprovalCards.add(card);
@@ -437,6 +481,81 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
       });
     }
 
+    // 5.0 ToolApprovalMenu (ToolPermissionBar & high-credit-approval-floating-module).
+    // High-credit approvals can dual-mount an inline card and a floating tray copy;
+    // prefer the floating copy when present and only fall back to inline otherwise.
+    const seenApprovalIds = new Set<string>(pendingApprovals.map(p => p.id));
+    const hasFloatingHighCredit = Array.from(
+      pane.querySelectorAll('[class*="high-credit-approval-floating-module_highCreditApproval_"] .tool-approval-menu'),
+    ).some(m => !m.closest('[data-high-credit-inline]')
+      && !m.classList.contains('tool-approval-menu--disabled')
+      && !m.closest('[inert], .chat-body-slot--hidden'));
+    const approvalRejectRe = /deny|reject|cancel|skip|取消|拒绝|跳过/i;
+    const approvalApproveRe = /^(?:run|运行|allow|允许|accept|接受|confirm|确认|always allow|本?次?会话内?(?:始终)?允许|始终允许)/i;
+    for (const menu of Array.from(pane.querySelectorAll('.tool-approval-menu'))) {
+      if (menu.classList.contains('tool-approval-menu--disabled'))
+        continue;
+      if (menu.closest('[inert], .chat-body-slot--hidden'))
+        continue;
+      if (hasFloatingHighCredit && menu.closest('[data-high-credit-inline]'))
+        continue;
+      const card = menu.closest('.assistant-message-tool');
+      if (card && seenApprovalCards.has(card))
+        continue;
+
+      const items = Array.from(menu.querySelectorAll('.approval-menu-item')).filter(
+        el => !el.classList.contains('approval-menu-item--disabled')
+          && el.getAttribute('aria-disabled') !== 'true'
+          && !el.closest('[inert], .chat-body-slot--hidden'),
+      );
+      if (items.length === 0)
+        continue;
+      if (card)
+        seenApprovalCards.add(card);
+
+      const titleEl = menu.querySelector('.approval-menu-title-text');
+      const titleText = (titleEl?.getAttribute('aria-label') || '').trim() || textOf(titleEl);
+      const subText = textOf(menu.querySelector('.approval-menu-subtitle'));
+      // Scope fallback <pre>/<code> lookup to .execute-command so non-Bash tools
+      // do not pull large JSON/diff payloads into the approval description.
+      const ideContent = menu.closest('.ide-tool-content');
+      const cmdEl = ideContent?.querySelector('.command-text, .command-text-expanded')
+        || (menu.closest('.execute-command') ? ideContent?.querySelector('pre, code') : ideContent?.querySelector('.execute-command pre, .execute-command code'))
+        || null;
+      const cmdText = !subText ? textOf(cmdEl).slice(0, 200) : '';
+      const detailText = subText || cmdText;
+      const descParts: string[] = [];
+      if (titleText)
+        descParts.push(titleText);
+      if (detailText && detailText !== titleText)
+        descParts.push(detailText);
+      const description = descParts.join(' — ') || 'Pending approval';
+
+      const actions = items.map((item) => {
+        const label = textOf(item);
+        const type: 'approve' | 'reject' = !approvalRejectRe.test(label) && approvalApproveRe.test(label)
+          ? 'approve'
+          : 'reject';
+        return { label, type, selectorPath: buildSelectorPath(item) };
+      });
+
+      const baseId = `approval:${description.slice(0, 120)}`;
+      let id = baseId;
+      let dupIdx = 1;
+      while (seenApprovalIds.has(id)) {
+        id = `${baseId}#${dupIdx}`;
+        dupIdx += 1;
+      }
+      seenApprovalIds.add(id);
+
+      pendingApprovals.push({
+        id,
+        selectorPath: actions.find(a => a.type === 'approve')?.selectorPath ?? actions[0].selectorPath,
+        description,
+        actions,
+      });
+    }
+
     // Floating / modal confirmations that are not transcript cards. Each is a
     // single button, so they keep the one-approval-per-button shape.
     const flatApprovalSel = [
@@ -447,16 +566,18 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
       '[class*="high-credit-approval-floating-module_confirm"]',
       '[class*="high-credit-approval-floating-module_reject"]',
     ].join(',');
-    Array.from(root.querySelectorAll(flatApprovalSel)).forEach((el, i) => {
-      const cls = typeof el.className === 'string' ? el.className : '';
-      const isDeny = /deny|reject/.test(cls) || /deny|reject|取消|拒绝/.test(textOf(el).toLowerCase());
-      pendingApprovals.push({
-        id: el.id || `approval-${i}`,
-        selectorPath: buildSelectorPath(el),
-        description: textOf(el) || (isDeny ? 'Deny' : 'Allow'),
-        isDeny,
+    Array.from(pane.querySelectorAll(flatApprovalSel))
+      .filter(el => !el.closest('[inert], .chat-body-slot--hidden'))
+      .forEach((el, i) => {
+        const cls = typeof el.className === 'string' ? el.className : '';
+        const isDeny = /deny|reject/.test(cls) || /deny|reject|取消|拒绝/.test(textOf(el).toLowerCase());
+        pendingApprovals.push({
+          id: el.id || `approval-${i}`,
+          selectorPath: buildSelectorPath(el),
+          description: textOf(el) || (isDeny ? 'Deny' : 'Allow'),
+          isDeny,
+        });
       });
-    });
 
     // Session tabs: both sidebar row data and the source of "which session
     // owns the questionnaire" (the overlay hangs on the current composer).
@@ -471,17 +592,24 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
     const chatTabs = Array.from(root.querySelectorAll('.session-tab, .cb-tab-strip__tab')).map((el) => {
       const id = el.getAttribute('data-session-tab-id') || '';
       const titleEl = el.querySelector('.session-tab-name, .cb-tab-strip__name-text');
-      const isActive = el.classList.contains('session-tab-active')
-        || el.classList.contains('cb-tab-strip__tab--active')
-        || el.getAttribute('aria-selected') === 'true';
+      const isActive = (!activeGroup || activeGroup.contains(el))
+        && (el.classList.contains('session-tab-active')
+          || el.classList.contains('cb-tab-strip__tab--active')
+          || el.getAttribute('aria-selected') === 'true');
       return {
         id,
         title: textOf(titleEl || el),
         isActive,
-        // Row-level "running": generating session tabs have agent-state-spinner (spinning)
-        running: el.querySelector('.agent-state-spinner') !== null,
-        // Row-level "needs attention": awaiting confirm (approval / questionnaire) tabs have agent-state-question (question mark)
-        needsAttention: el.querySelector('.agent-state-question') !== null,
+        // Row-level "running": generating session tabs have agent-state-spinner (4.x) or
+        // 5.0 AgentStateIndicator running variants / aria-label="Running".
+        running: el.querySelector(
+          '.agent-state-spinner, .agent-state-running, .agent-state-preparing, .agent-state-summarizing, .agent-state-cancelling, .agent-state-waiting_background_agents, .agent-state-indicator [aria-label="Running"]',
+        ) !== null,
+        // Row-level "needs attention": awaiting confirm (approval / questionnaire) tabs have
+        // agent-state-question (4.x) or 5.0 waiting_user_input / aria-label="Waiting for confirmation".
+        needsAttention: el.querySelector(
+          '.agent-state-question, .agent-state-waiting_user_input, .agent-state-indicator [aria-label="Waiting for confirmation"]',
+        ) !== null,
         // Row-level "finished, result not yet seen": terminal unread session
         // tabs have a small dot (agent-state-dot). Same origin as the two
         // above: genie's AgentStateIndicator: error > question > spinner > dot.
@@ -526,9 +654,11 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
       return sameTag.indexOf(el) + 1;
     };
     let questionnaire: CodeBuddyLiveDump['questionnaire'] = null;
-    const qRoot = root.querySelector('[class*="question-floating-module_questionFloating_"]');
+    const qRoot = pane.querySelector('[class*="question-floating-module_questionFloating_"]');
     if (qRoot && !hasQClass(qRoot, 'question-floating-module_collapsed_')) {
       type QOptions = NonNullable<CodeBuddyLiveDump['questionnaire']>['questions'][number]['options'];
+      const qPrefix = paneScopeSel ? `${paneScopeSel} ` : '';
+      let totalLabel = '';
       const questions: NonNullable<CodeBuddyLiveDump['questionnaire']>['questions'] = [];
       const single = qRoot.querySelector('[class*="question-floating-module_singleQuestion_"]');
       const multi = qRoot.querySelector('[class*="question-floating-module_multiQuestion_"]');
@@ -541,7 +671,7 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
             isFreeform: false,
             selected: hasQClass(el, 'question-floating-module_selected_'),
             selectorPath:
-              `[class*="question-floating-module_singleQuestion_"]`
+              `${qPrefix}[class*="question-floating-module_singleQuestion_"]`
               + ` [class*="question-floating-module_optionItem_"]:nth-of-type(${nthOfTypeOf(el)})`,
           });
         }
@@ -552,7 +682,7 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
             label: 'Other',
             isFreeform: true,
             selected: hasQClass(customRow, 'question-floating-module_selected_'),
-            selectorPath: '[class*="question-floating-module_singleQuestion_"] [class*="question-floating-module_customInputRow_"]',
+            selectorPath: `${qPrefix}[class*="question-floating-module_singleQuestion_"] [class*="question-floating-module_customInputRow_"]`,
           });
         }
         questions.push({
@@ -575,7 +705,7 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
               isFreeform: false,
               selected: hasQClass(el, 'question-floating-module_selected_'),
               selectorPath:
-                `[class*="question-floating-module_questionBlock_"]:nth-of-type(${nthOfTypeOf(block)})`
+                `${qPrefix}[class*="question-floating-module_questionBlock_"]:nth-of-type(${nthOfTypeOf(block)})`
                 + ` [class*="question-floating-module_option_"]:nth-of-type(${nthOfTypeOf(el)})`,
             });
           }
@@ -587,7 +717,7 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
               isFreeform: true,
               selected: hasQClass(customRow, 'question-floating-module_selected_'),
               selectorPath:
-                `[class*="question-floating-module_questionBlock_"]:nth-of-type(${nthOfTypeOf(block)})`
+                `${qPrefix}[class*="question-floating-module_questionBlock_"]:nth-of-type(${nthOfTypeOf(block)})`
                 + ` [class*="question-floating-module_customInputRow_"]`,
             });
           }
@@ -602,9 +732,51 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
           });
         }
       }
+      else if (qRoot.querySelector('[data-question-options]') || qRoot.querySelector('[class*="question-floating-module_optionItem_"]')) {
+        const pageInfo = textOf(qRoot.querySelector('[class*="question-floating-module_pageInfo_"]'));
+        const pageMatch = /^(\d+)\s*\/\s*(\d+)$/.exec(pageInfo);
+        const number = pageMatch ? pageMatch[1] : '1';
+        totalLabel = pageMatch ? `${pageMatch[1]}/${pageMatch[2]}` : '';
+        const optionsRoot = qRoot.querySelector('[data-question-options]') || qRoot;
+        const optionsSel = optionsRoot !== qRoot ? '[data-question-options] ' : '';
+        const multiSelect = hasQClass(optionsRoot, 'question-floating-module_optionsMulti_')
+          || !!optionsRoot.querySelector('[class*="question-floating-module_checkbox_"]');
+        const options: QOptions = [];
+        for (const el of Array.from(optionsRoot.querySelectorAll('[class*="question-floating-module_optionItem_"]'))) {
+          const idx = options.length;
+          options.push({
+            letter: textOf(el.querySelector('[class*="question-floating-module_optionLetter_"]')) || String(idx + 1),
+            label: textOf(el.querySelector('[class*="question-floating-module_optionText_"]')) || textOf(el),
+            isFreeform: false,
+            selected: hasQClass(el, 'question-floating-module_selected_'),
+            selectorPath:
+              `${qPrefix}[class*="question-floating-module_questionFloating_"]`
+              + ` ${optionsSel}[class*="question-floating-module_optionItem_"]:nth-of-type(${nthOfTypeOf(el)})`,
+          });
+        }
+        const customRow = qRoot.querySelector('[class*="question-floating-module_customInputRow_"]');
+        if (customRow) {
+          options.push({
+            letter: String(options.length + 1),
+            label: 'Other',
+            isFreeform: true,
+            selected: hasQClass(customRow, 'question-floating-module_selected_'),
+            selectorPath: `${qPrefix}[class*="question-floating-module_questionFloating_"] [class*="question-floating-module_customInputRow_"]`,
+          });
+        }
+        questions.push({
+          number,
+          text: textOf(qRoot.querySelector('[class*="question-floating-module_questionText_"]')),
+          options,
+          isActive: true,
+          multiSelect,
+        });
+      }
       if (questions.length > 0) {
         const skipBtn = qRoot.querySelector('[class*="question-floating-module_skipBtn_"]');
-        const continueBtn = qRoot.querySelector('[class*="question-floating-module_continueBtn_"]');
+        const closeBtn = !single && !multi ? qRoot.querySelector('[class*="question-floating-module_closeBtn_"]') : null;
+        const continueBtn = qRoot.querySelector('[class*="question-floating-module_continueBtn_"]')
+          || (!single && !multi ? qRoot.querySelector('[class*="question-floating-module_primaryBtn_"]') : null);
         // Button copy is IDE truth: CodeBuddy's primary is **Complete**
         // (bundle `questionFloating.complete`, with a ⏎ icon on the right),
         // unlike Cursor's Continue. Strip shortcut glyphs (⏎ may be an icon
@@ -612,15 +784,24 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
         const actionTextOf = (el: Element | null): string =>
           // `^` = Windows Ctrl glyph (see the actionLabelOf note in dom-extractor.ts)
           textOf(el).replace(/[⌘⌃⌥⇧^⏎]/g, '').replace(/\s+/g, ' ').trim();
+        const skipTarget = skipBtn || closeBtn;
+        let skipSelectorPath = '';
+        if (skipBtn)
+          skipSelectorPath = `${qPrefix}[class*="question-floating-module_skipBtn_"]`;
+        else if (closeBtn)
+          skipSelectorPath = `${qPrefix}[class*="question-floating-module_closeBtn_"]`;
+        const continueSelectorPath = continueBtn
+          ? `${qPrefix}[class*="question-floating-module_${hasQClass(continueBtn, 'question-floating-module_primaryBtn_') ? 'primaryBtn_' : 'continueBtn_'}"]`
+          : '';
         questionnaire = {
           composerId: activeTab?.id || '',
           questions,
           activeIndex: 0,
-          totalLabel: '',
-          skipSelectorPath: skipBtn ? '[class*="question-floating-module_skipBtn_"]' : '',
-          continueSelectorPath: continueBtn ? '[class*="question-floating-module_continueBtn_"]' : '',
-          continueDisabled: hasQClass(continueBtn, 'question-floating-module_disabled_'),
-          skipLabel: actionTextOf(skipBtn),
+          totalLabel,
+          skipSelectorPath,
+          continueSelectorPath,
+          continueDisabled: !!continueBtn && (continueBtn.hasAttribute('disabled') || hasQClass(continueBtn, 'question-floating-module_disabled_')),
+          skipLabel: actionTextOf(skipTarget),
           continueLabel: actionTextOf(continueBtn),
         };
       }
@@ -632,7 +813,7 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
     // 2026-09-18 probe: that button has **no** stop class / aria-label, 0
     // hits in the whole tree, so the check was permanently dead (agentStatus
     // stayed idle for the whole generation).
-    const statusEl = root.querySelector('[class*="exec-status-text"], [role="status"]');
+    const statusEl = pane.querySelector('[class*="exec-status-text"], [role="status"]');
     const activity = textOf(statusEl) || null;
 
     let agentStatus: AgentStatus = 'idle';
@@ -643,14 +824,32 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
     else if (activity && /runn|generat|think|tool/i.test(activity))
       agentStatus = 'generating';
 
-    const modeBtn = root.querySelector('[class*="mode-selector-module_modeButton"]');
-    const modelBtn = root.querySelector('[class*="model-select-module_trigger"]');
-    const modeLabel = textOf(modeBtn) || 'Craft';
+    const modeBtn = pane.querySelector('[class*="mode-selector-module_modeButton"]');
+    const modelBtn = pane.querySelector('[class*="model-select-module_trigger"]');
+    // 5.0 renamed the `craft` mode to Standard (zh: 标准 / 標準) and added
+    // Plan / PTC. Detect it from the 5.0-only keep-alive slot / tab strip or
+    // from a 5.0-only label, so 4.x keeps its Craft/Ask list.
+    const rawModeLabel = textOf(modeBtn) || '';
+    const five = !!root.querySelector('.chat-body-slot, .cb-tab-strip__tab')
+      || ['standard', '标准', '標準', 'ptc'].includes(rawModeLabel.toLowerCase());
+    const modeCatalog = five
+      ? [
+          { id: 'craft', label: 'Standard', aliases: ['standard', '标准', '標準', 'craft'] },
+          { id: 'plan', label: 'Plan', aliases: ['plan', '计划', '計劃'] },
+          { id: 'ask', label: 'Ask', aliases: ['ask', '仅回答', '僅回答'] },
+          { id: 'ptc', label: 'PTC', aliases: ['ptc'] },
+        ]
+      : [
+          { id: 'craft', label: 'Craft', aliases: ['craft'] },
+          { id: 'ask', label: 'Ask', aliases: ['ask'] },
+        ];
+    const modeLabel = modeCatalog.find(m => m.aliases.includes(rawModeLabel.toLowerCase()))?.label
+      ?? (rawModeLabel || modeCatalog[0].label);
     const modelLabel = textOf(modelBtn) || 'Auto';
 
     const liveActions: CodeBuddyLiveDump['liveActions'] = {};
     const actionBtns = Array.from(
-      root.querySelectorAll('[class*="assistant-message-tool"] button, [class*="tool-call"] button'),
+      pane.querySelectorAll('[class*="assistant-message-tool"] button, [class*="tool-call"] button'),
     );
     actionBtns.forEach((el, i) => {
       const label = textOf(el);
@@ -683,10 +882,7 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
       questionnaire,
       mode: {
         current: modeLabel,
-        available: [
-          { id: 'craft', label: 'Craft', icon: '' },
-          { id: 'ask', label: 'Ask', icon: '' },
-        ],
+        available: modeCatalog.map(m => ({ id: m.id, label: m.label, icon: '' })),
       },
       model: { current: modelLabel, currentId: modelLabel },
     };

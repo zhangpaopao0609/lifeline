@@ -111,27 +111,88 @@ describe('openCodeBuddySource: two history generations, ownership-gated', () => 
   });
 
   it('attributes the insiders slot by the cbc provider', async () => {
-    writeTranscript('ide-1', 'Insiders 会话');
-    const dbPath = await writeAttributionDb([['ide-1', 'cbc']]);
+    writeTranscript('ide-4', '4.x 会话');
+    writeTranscript('ide-5', '5.0 会话');
+    const dbPath = await writeAttributionDb([
+      ['ide-4', OWNED],
+      ['ide-5', 'cbc'],
+    ]);
 
-    // 稳定版槽（codebuddy-ide-4）对 cbc 归因没有所有权：源存在但为空
+    // 稳定版槽（codebuddy）同时认领 codebuddy-ide-4 与 cbc
     const stable = openCodeBuddySource({
       jsonRoot: join(root, 'no-legacy'),
       jsonlRoot: join(root, 'projects'),
       dbPath,
     });
-    assert.equal(stable?.hasSession?.('ide-1'), false, 'stable 槽不得认领 cbc 归因的转录');
-    assert.equal(stable?.listSessionHeads().length, 0);
+    assert.equal(stable?.hasSession?.('ide-4'), true, 'stable 槽认领 codebuddy-ide-4');
+    assert.equal(stable?.hasSession?.('ide-5'), true, 'stable 槽同时认领 cbc');
+    assert.deepEqual(
+      stable?.listSessionHeads().map(h => h.ref.sessionId).sort(),
+      ['ide-4', 'ide-5'],
+    );
 
-    // Insiders 槽（cbc）认领它
+    // Insiders 槽（cbc）只认领 cbc，且绝不包含 legacy CodeBuddyExtension/Data 会话
     const insiders = openCodeBuddySource({
       ide: 'codebuddy-insiders',
-      jsonRoot: join(root, 'no-legacy'),
+      jsonRoot: LEGACY_FIXTURE,
       jsonlRoot: join(root, 'projects'),
       dbPath,
     });
     assert.ok(insiders instanceof CodeBuddyJsonlAdapter);
-    assert.equal(insiders.hasSession?.('ide-1'), true);
+    assert.ok(!(insiders instanceof CompositeContentSource));
+    assert.equal(insiders.hasSession?.('ide-5'), true);
+    assert.equal(insiders.hasSession?.('ide-4'), false);
+    assert.equal(insiders.hasSession?.('conv1'), false);
+  });
+
+  it('prefers jsonl over legacy when a resumed 4.x session shares the same sessionId while untouched 4.x stays on legacy', async () => {
+    writeTranscript('conv1', 'resumed in 5.0');
+    const dbPath = await writeAttributionDb([['conv1', OWNED]]);
+
+    const source = openCodeBuddySource({
+      jsonRoot: LEGACY_FIXTURE,
+      jsonlRoot: join(root, 'projects'),
+      dbPath,
+    });
+    assert.ok(source instanceof CompositeContentSource);
+    assert.equal(source.sessionSourceKey?.('conv1'), '0');
+    assert.equal(
+      source.projectSession('conv1').some(e => e.type === 'human' && e.text.includes('resumed in 5.0')),
+      true,
+    );
+    assert.equal(source.sessionSourceKey?.('conv2'), '1');
+    assert.equal(source.sessionSourceKey?.('missing'), '');
+  });
+
+  it('filters soft-deleted conversations when deleted_at column exists, and tolerates DBs without deleted_at', async () => {
+    writeTranscript('alive', 'Alive session');
+    writeTranscript('gone', 'Deleted session');
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const dbWithDeletedAt = join(root, 'codebuddy-soft-delete.db');
+    const db = new DatabaseSync(dbWithDeletedAt);
+    db.exec('CREATE TABLE conversations (id TEXT, runtime_provider TEXT, deleted_at INTEGER)');
+    const insert = db.prepare('INSERT INTO conversations (id, runtime_provider, deleted_at) VALUES (?, ?, ?)');
+    insert.run('alive', 'cbc', null);
+    insert.run('gone', 'cbc', 1700000000);
+    db.close();
+
+    const filtered = openCodeBuddySource({
+      jsonRoot: join(root, 'no-legacy'),
+      jsonlRoot: join(root, 'projects'),
+      dbPath: dbWithDeletedAt,
+    });
+    assert.equal(filtered?.hasSession?.('alive'), true);
+    assert.equal(filtered?.hasSession?.('gone'), false);
+    assert.deepEqual(filtered?.listSessionHeads().map(h => h.ref.sessionId), ['alive']);
+
+    const dbWithoutDeletedAt = await writeAttributionDb([['alive', 'cbc']]);
+    const legacySchema = openCodeBuddySource({
+      jsonRoot: join(root, 'no-legacy'),
+      jsonlRoot: join(root, 'projects'),
+      dbPath: dbWithoutDeletedAt,
+    });
+    assert.equal(legacySchema?.hasSession?.('alive'), true);
   });
 
   it('keeps the vscode plugin slot on the legacy tree even with an owned JSONL side', async () => {

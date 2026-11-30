@@ -117,6 +117,8 @@ export function codeBuddyHostShardExists(
  * on a skeleton forever. Either source counts.
  */
 export function codeBuddyContentExists(ide: CodeBuddySlotKind): boolean {
+  if (ide === 'codebuddy-insiders')
+    return codeBuddyJsonlShardExists();
   if (codeBuddyHostShardExists(ide))
     return true;
   // The JSONL runtime belongs to the **standalone IDE** only — both channels,
@@ -216,9 +218,9 @@ export function tryOpenCodeBuddyJsonlAdapter(
  * mapping therefore lives here, next to the source picker.
  */
 export const CODEBUDDY_PROVIDERS: Record<'codebuddy' | 'codebuddy-insiders', readonly string[]> = {
-  // Pre-1.122 standalone IDE (also the intl build's runtime).
-  'codebuddy': ['codebuddy-ide-4'],
-  // The 1.122 Insiders runtime.
+  // Stable CodeBuddy owns both 4.x (`codebuddy-ide-4`) and 5.0 (`cbc`) transcripts.
+  'codebuddy': ['codebuddy-ide-4', 'cbc'],
+  // Insiders owns `cbc` JSONL transcripts only.
   'codebuddy-insiders': ['cbc'],
 };
 
@@ -255,6 +257,14 @@ export interface OpenCodeBuddySourceOpts {
  */
 export function openCodeBuddySource(opts?: OpenCodeBuddySourceOpts): ContentSource | null {
   const ide = opts?.ide ?? 'codebuddy';
+  if (ide === 'codebuddy-insiders') {
+    return tryOpenCodeBuddyJsonlAdapter(opts?.jsonlRoot, {
+      includeProcess: opts?.includeProcess,
+      providers: CODEBUDDY_PROVIDERS[ide],
+      ide,
+      dbPath: opts?.dbPath,
+    });
+  }
   const jsonRoot = opts?.jsonRoot ?? DEFAULT_CODEBUDDY_ROOT;
   // No data root at all: skip the attempt (no "history root missing" warning on
   // a 1.122-only box). A root that exists but holds no shard still opens — an
@@ -271,7 +281,7 @@ export function openCodeBuddySource(opts?: OpenCodeBuddySourceOpts): ContentSour
     dbPath: opts?.dbPath,
   });
   if (legacy && jsonl)
-    return new CompositeContentSource([legacy, jsonl]);
+    return new CompositeContentSource([jsonl, legacy]);
   return jsonl ?? legacy;
 }
 
@@ -354,6 +364,8 @@ export class ContentLiveRuntime {
   private readonly abandoned = new Map<string, Set<string>>();
   /** Max seq already sent per session; reset to 0 on full. */
   private readonly seqBySession = new Map<string, number>();
+  /** Owning child key per session (composite sources); mismatch forces a full reset. */
+  private readonly lastSourceKey = new Map<string, string>();
   /** Sessions that do not exist locally (cross-machine) — log once, do not spam every tick. */
   private readonly missingSessions = new Set<string>();
   /** Watermark for disk (seq + index + fingerprints); only recently viewed sessions */
@@ -382,6 +394,8 @@ export class ContentLiveRuntime {
       this.lastDiskSig.set(sessionId, wm.diskSig);
       if (wm.sizes)
         this.lastSizes.set(sessionId, new Map(Object.entries(wm.sizes)));
+      if (wm.sourceKey !== undefined)
+        this.lastSourceKey.set(sessionId, wm.sourceKey);
       // Restart must not forget the taint: unhealed ids keep being re-read from disk.
       if (wm.tainted?.length)
         this.tainted.set(sessionId, new Set(wm.tainted));
@@ -470,6 +484,10 @@ export class ContentLiveRuntime {
       }
       return false;
     }
+    if (this.hasSourceChanged(sessionId)) {
+      this.emitProjected(sessionId, this.liveTail, 'full');
+      return true;
+    }
     if (sinceSeq !== undefined && this.seqBySession.get(sessionId) === sinceSeq && this.upToDate(sessionId)) {
       timingLog('content:sync', { ide: this.adapter.ide, sessionId, seq: sinceSeq });
       this.handlers.onSessionSync?.(sessionId, this.adapter.ide, sinceSeq);
@@ -490,9 +508,19 @@ export class ContentLiveRuntime {
     return true;
   }
 
+  /** Did the owning child in a composite source change (or is a pre-upgrade watermark missing sourceKey)? */
+  private hasSourceChanged(sessionId: string): boolean {
+    const current = this.adapter.sessionSourceKey?.(sessionId);
+    if (current === undefined)
+      return false;
+    return this.fullSent.has(sessionId) && this.lastSourceKey.get(sessionId) !== current;
+  }
+
   /** Is the on-disk copy identical to last send? One fingerprint read, cheap enough (only when requested). */
   private upToDate(sessionId: string): boolean {
     if (!this.fullSent.has(sessionId))
+      return false;
+    if (this.hasSourceChanged(sessionId))
       return false;
     // Tainted ids carry text the disk never wrote: not "up to date" until healed.
     if ((this.tainted.get(sessionId)?.size ?? 0) > 0)
@@ -572,8 +600,9 @@ export class ContentLiveRuntime {
     // A body we are still retrying may land without another disk change: keep ticking until the retry
     // budget is spent, otherwise a lost row would wait for the user to type again.
     const retryPending = (this.unresolved.get(active)?.size ?? 0) > 0;
+    const sourceChanged = this.hasSourceChanged(active);
 
-    if (!changed && taintedCount === 0 && !retryPending) {
+    if (!changed && !sourceChanged && taintedCount === 0 && !retryPending) {
       this.emitLiveTailOnly(active, liveTail);
       return;
     }
@@ -581,7 +610,7 @@ export class ContentLiveRuntime {
     const index = this.adapter.readIndex(active);
     const sizes = this.adapter.bubbleSizes?.(active);
     const sig = diskSignature(index, sizes, this.adapter.sessionBodySignal?.(active));
-    if (sig === this.lastDiskSig.get(active) && taintedCount === 0 && !retryPending) {
+    if (sig === this.lastDiskSig.get(active) && !sourceChanged && taintedCount === 0 && !retryPending) {
       this.emitLiveTailOnly(active, liveTail);
       return;
     }
@@ -618,8 +647,9 @@ export class ContentLiveRuntime {
     // interleaves by flat_index (measured 2026-09-30: newest turns buried mid-session, tail stuck on
     // old messages). No baseline ⇒ project the whole session once; full is authoritative on the server.
     const hasBaseline = this.lastEmitted.has(sessionId);
+    const sourceChanged = this.hasSourceChanged(sessionId);
     const wantFull
-      = force === 'full' || force === 'patch-all' || !this.fullSent.has(sessionId) || !hasBaseline;
+      = sourceChanged || force === 'full' || force === 'patch-all' || !this.fullSent.has(sessionId) || !hasBaseline;
 
     // Ownership needs the freshest index available here: an id not in it counts as
     // complete (never overlay a message we cannot vouch for).
@@ -746,7 +776,7 @@ export class ContentLiveRuntime {
     // (full was already global; renumbering it is an identity pass, one path only).
     messages = renumberFlatIndex(messages);
 
-    if (wantFull && force !== 'patch-all') {
+    if (sourceChanged || (wantFull && force !== 'patch-all')) {
       // full is a baseline reset: seq goes to 0, the web resets its checkpoint too.
       this.seqBySession.set(sessionId, 0);
       timingLog('content:full', {
@@ -887,6 +917,7 @@ export class ContentLiveRuntime {
     sizes?: Map<string, number>,
   ): void {
     const nextSizes = sizes ?? this.adapter.bubbleSizes?.(sessionId);
+    const sourceKey = this.adapter.sessionSourceKey?.(sessionId);
     this.fullSent.add(sessionId);
     this.lastIndex.set(sessionId, index);
     this.lastEmitted.set(sessionId, messages);
@@ -896,10 +927,13 @@ export class ContentLiveRuntime {
     );
     if (nextSizes)
       this.lastSizes.set(sessionId, nextSizes);
+    if (sourceKey !== undefined)
+      this.lastSourceKey.set(sessionId, sourceKey);
     this.watermarks.set(sessionId, {
       seq: this.seqBySession.get(sessionId) ?? 0,
       headers: index.length > WATERMARK_MAX_HEADERS ? index.slice(-WATERMARK_MAX_HEADERS) : index,
       ...(nextSizes ? { sizes: Object.fromEntries(nextSizes) } : {}),
+      ...(sourceKey !== undefined ? { sourceKey } : {}),
       tainted: [...(this.tainted.get(sessionId) ?? [])],
       diskSig: this.lastDiskSig.get(sessionId) ?? '',
       updatedAt: Date.now(),

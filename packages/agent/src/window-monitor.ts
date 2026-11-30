@@ -746,7 +746,9 @@ export class WindowMonitor extends EventEmitter {
     const changed = !prev
       || JSON.stringify(prev.chatTabs) !== JSON.stringify(snapshot.chatTabs)
       || prev.agentStatus !== snapshot.agentStatus
-      || prev.agentActivityText !== snapshot.agentActivityText;
+      || prev.agentActivityText !== snapshot.agentActivityText
+      || approvalsFingerprint(prev.pendingApprovals) !== approvalsFingerprint(snapshot.pendingApprovals)
+      || questionnaireFingerprint(prev.questionnaire) !== questionnaireFingerprint(snapshot.questionnaire);
     this.snapshots.set(win.id, snapshot);
     this.stateManager.updateWindowChatTabs(win.id, snapshot.chatTabs);
     if (changed)

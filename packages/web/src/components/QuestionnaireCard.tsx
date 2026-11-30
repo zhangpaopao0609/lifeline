@@ -1,6 +1,7 @@
 import type { Questionnaire, QuestionnaireOption, QuestionnaireQuestion } from '../net/protocol';
 import { CaretDown, Check, ListChecks } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { questionnaireInflightKey, questionnaireProgressText } from '../lib/questionnaire-display';
 import { sendCommand, sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
 import { useUiStore } from '../store/ui';
@@ -23,7 +24,6 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   const selectedIde = useIdesStore(s => s.selectedIde);
   const pushToast = useUiStore(s => s.pushToast);
 
-  const total = q.questions.length;
   /** Question-surface fingerprint: a different questionnaire (surface changed) drops all optimistic state. */
   const quizKey = q.questions.map(x => `${x.number}|${x.text}`).join('//');
   const liveKey = useRef(quizKey);
@@ -109,14 +109,15 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   /** Option: flip optimistic first, then send; single-select only turns off **this question's** other items; failure rolls the whole group back to truth. */
   const pick = (question: QuestionnaireQuestion, opt: QuestionnaireOption) => {
     const path = opt.selectorPath;
+    const lockKey = questionnaireInflightKey(quizKey, path);
     // picked only updates on the next render, so a double-click would leak through; the ref blocks repeats inside the same click.
-    if (inflight.current.has(path))
+    if (inflight.current.has(lockKey))
       return;
     const on = !isOn(opt);
     const others = question.multiSelect
       ? []
       : question.options.filter(o => o.selectorPath !== path).map(o => o.selectorPath);
-    inflight.current.add(path);
+    inflight.current.add(lockKey);
     setPicked((p) => {
       const next = { ...p };
       for (const other of others) next[other] = false;
@@ -141,7 +142,7 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
         drop(touched);
         pushToast('选项点击超时', 'error');
       })
-      .finally(() => { inflight.current.delete(path); });
+      .finally(() => { inflight.current.delete(lockKey); });
   };
 
   // Same meaning as the IDE: number of questions answered (any option selected on this question) / total.
@@ -153,10 +154,7 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
         <ListChecks size={16} color="var(--accent)" />
         <span className="eyebrow">问卷</span>
         <span className="mono ml-auto text-[11px] text-[var(--text-weak)]">
-          已答
-          {answered}
-          /
-          {total}
+          {questionnaireProgressText(q, answered)}
         </span>
       </div>
       {/* Question list capped + inner scroll (.qa-list-scroll): an uncapped multi-question quiz would squash Timeline to 0,

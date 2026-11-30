@@ -85,7 +85,7 @@ export const vscodeDriver: IdeDriver = {
   },
 
   createExecutor(_ctx) {
-    return new CodeBuddyExecutor();
+    return new CodeBuddyExecutor({ allowNativeChat: false });
   },
 
   attachLive: codeBuddyLiveHandlers.attachLive,

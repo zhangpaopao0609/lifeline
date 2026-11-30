@@ -1,4 +1,5 @@
-import type { IdeKind, SessionMeta } from '../packages/agent/src/sources/types.js';
+import type { ContentSource } from '../packages/agent/src/sources/content-source.js';
+import type { IdeKind, MessageHeader, SessionMeta, SourceProbe } from '../packages/agent/src/sources/types.js';
 import type { AssistantMessage, ChatElement, ToolCallElement } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -7,6 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import Database from 'better-sqlite3';
 import { ContentLiveRuntime, DEFAULT_CODEBUDDY_ROOT, DEFAULT_CURSOR_VSCDB, defaultCodeBuddyRoot, defaultCursorVscdb, tryOpenCursorAdapter } from '../packages/agent/src/content-runtime.js';
+import { CompositeContentSource } from '../packages/agent/src/sources/composite-content-source.js';
 import { CursorAdapter } from '../packages/agent/src/sources/cursor-adapter.js';
 
 // Platform-specific path pure functions. Measured: Cursor's DB is under %APPDATA%, while CodeBuddy's **content root**
@@ -792,5 +794,220 @@ describe('ContentLiveRuntime', () => {
     const msgs = a.projectSession('cid1');
     assert.equal(msgs.some(m => m.type === 'tool' || m.type === 'thought'), false);
     a.close();
+  });
+});
+
+describe('ContentLiveRuntime online source switch (legacy -> jsonl)', () => {
+  function makeStubSource(opts: {
+    has: () => boolean;
+    changeSignal: () => number;
+    readIndex: () => MessageHeader[];
+    projectSession: () => ChatElement[];
+    bodySignal?: () => string;
+  }): ContentSource {
+    return {
+      ide: 'codebuddy',
+      probe: (): SourceProbe => ({ ok: true, rootPath: '/stub/codebuddy' }),
+      changeSignal: opts.changeSignal,
+      listSessions: () => [],
+      enrichMeta: m => m,
+      readIndex: id => (id === 's1' && opts.has() ? opts.readIndex() : []),
+      projectSession: id => (id === 's1' && opts.has() ? opts.projectSession() : []),
+      hasSession: id => id === 's1' && opts.has(),
+      sessionBodySignal: id => (id === 's1' && opts.has() ? (opts.bodySignal?.() ?? '') : ''),
+    };
+  }
+
+  const legacyHeaders: MessageHeader[] = [
+    { messageId: 'legacy-u1', role: 'human', createdAt: 1, complete: true },
+    { messageId: 'legacy-a1', role: 'assistant', createdAt: 2, complete: true },
+  ];
+  const legacyElements: ChatElement[] = [
+    { type: 'human', id: 'legacy-u1', flatIndex: 0, text: 'hi', mentions: [] },
+    { type: 'assistant', id: 'legacy-a1', flatIndex: 1, text: 'legacy reply', createdAt: 2 },
+  ];
+  const jsonlHeaders: MessageHeader[] = [
+    { messageId: 'eu1', role: 'human', createdAt: 1, complete: true },
+    { messageId: 'eu1:text:0', role: 'assistant', createdAt: 2, complete: true },
+  ];
+  const jsonlElements: ChatElement[] = [
+    { type: 'human', id: 'eu1', flatIndex: 0, text: 'hi', mentions: [] },
+    { type: 'assistant', id: 'eu1:text:0', flatIndex: 1, text: 'jsonl reply', createdAt: 2 },
+  ];
+
+  it('forces full reset on tick when source switches even if composite changeSignal stays unchanged', () => {
+    let jsonlHas = false;
+    const jsonlStub = makeStubSource({
+      has: () => jsonlHas,
+      changeSignal: () => 50,
+      readIndex: () => jsonlHeaders,
+      projectSession: () => jsonlElements,
+      bodySignal: () => 'jsonl-sig',
+    });
+    const legacyStub = makeStubSource({
+      has: () => true,
+      changeSignal: () => 100,
+      readIndex: () => legacyHeaders,
+      projectSession: () => legacyElements,
+      bodySignal: () => 'legacy-sig',
+    });
+    const composite = new CompositeContentSource([jsonlStub, legacyStub]);
+    const rec = recorder();
+    const rt = new ContentLiveRuntime(composite, rec.handlers);
+
+    rt.setActiveSession('s1');
+    rt.tick();
+    assert.equal(rec.full.length, 1);
+    assert.equal(rec.full[0].seq, 0);
+    assert.deepEqual(rec.full[0].messages.map(m => m.id), ['legacy-u1', 'legacy-a1']);
+
+    // Flip to jsonl; composite.changeSignal() remains max(50, 100) === 100 (changed === false)
+    jsonlHas = true;
+    rt.tick();
+    assert.equal(rec.full.length, 2);
+    assert.equal(rec.full[1].seq, 0);
+    assert.deepEqual(rec.full[1].messages.map(m => m.id), ['eu1', 'eu1:text:0']);
+    assert.equal(rec.append.length, 0);
+    assert.equal(rec.patch.length, 0);
+  });
+
+  it('forces full reset on requestSession (both matching seq and behind seq) after flip', () => {
+    // 1. Matching seq (normally upToDate -> sync / patch)
+    let jsonlHas1 = false;
+    const composite1 = new CompositeContentSource([
+      makeStubSource({
+        has: () => jsonlHas1,
+        changeSignal: () => 50,
+        readIndex: () => jsonlHeaders,
+        projectSession: () => jsonlElements,
+        bodySignal: () => 'jsonl-sig',
+      }),
+      makeStubSource({
+        has: () => true,
+        changeSignal: () => 100,
+        readIndex: () => legacyHeaders,
+        projectSession: () => legacyElements,
+        bodySignal: () => 'legacy-sig',
+      }),
+    ]);
+    const rec1 = recorder();
+    const rt1 = new ContentLiveRuntime(composite1, rec1.handlers);
+    rt1.setActiveSession('s1');
+    rt1.tick();
+    assert.equal(rec1.full.length, 1);
+
+    jsonlHas1 = true;
+    assert.equal(rt1.requestSession('s1', 0), true);
+    assert.equal(rec1.full.length, 2);
+    assert.equal(rec1.full[1].seq, 0);
+    assert.deepEqual(rec1.full[1].messages.map(m => m.id), ['eu1', 'eu1:text:0']);
+    assert.equal(rec1.sync.length, 0);
+    assert.equal(rec1.patch.length, 0);
+
+    // 2. Behind seq (seq advanced to 2 on legacy, requester asks sinceSeq = 0 -> normally patch-all)
+    let jsonlHas2 = false;
+    let legacySignal = 100;
+    const growingHeaders = [...legacyHeaders];
+    const growingElements = [...legacyElements];
+    const composite2 = new CompositeContentSource([
+      makeStubSource({
+        has: () => jsonlHas2,
+        changeSignal: () => 50,
+        readIndex: () => jsonlHeaders,
+        projectSession: () => jsonlElements,
+        bodySignal: () => 'jsonl-sig',
+      }),
+      makeStubSource({
+        has: () => true,
+        changeSignal: () => legacySignal,
+        readIndex: () => growingHeaders,
+        projectSession: () => growingElements,
+        bodySignal: () => `legacy-${legacySignal}`,
+      }),
+    ]);
+    const rec2 = recorder();
+    const rt2 = new ContentLiveRuntime(composite2, rec2.handlers);
+    rt2.setActiveSession('s1');
+    rt2.tick();
+
+    growingHeaders.push({ messageId: 'legacy-a2', role: 'assistant', createdAt: 3, complete: true });
+    growingElements.push({ type: 'assistant', id: 'legacy-a2', flatIndex: 2, text: 'turn 2', createdAt: 3 });
+    legacySignal = 101;
+    rt2.tick();
+
+    growingHeaders.push({ messageId: 'legacy-a3', role: 'assistant', createdAt: 4, complete: true });
+    growingElements.push({ type: 'assistant', id: 'legacy-a3', flatIndex: 3, text: 'turn 3', createdAt: 4 });
+    legacySignal = 102;
+    rt2.tick();
+    assert.equal(rec2.append.at(-1)?.seq, 2);
+
+    jsonlHas2 = true;
+    assert.equal(rt2.requestSession('s1', 0), true);
+    assert.equal(rec2.full.length, 2);
+    assert.equal(rec2.full[1].seq, 0);
+    assert.deepEqual(rec2.full[1].messages.map(m => m.id), ['eu1', 'eu1:text:0']);
+    assert.equal(rec2.patch.length, 0);
+    assert.equal(rec2.sync.length, 0);
+  });
+
+  it('forces full reset on restart with a pre-upgrade v2 watermark missing sourceKey and persists sourceKey', () => {
+    let legacySignal = 100;
+    const growingHeaders = [...legacyHeaders];
+    const growingElements = [...legacyElements];
+    const legacyStub = makeStubSource({
+      has: () => true,
+      changeSignal: () => legacySignal,
+      readIndex: () => growingHeaders,
+      projectSession: () => growingElements,
+      bodySignal: () => `legacy-${legacySignal}`,
+    });
+    const preRec = recorder();
+    const preRt = new ContentLiveRuntime(legacyStub, preRec.handlers);
+    preRt.setActiveSession('s1');
+    preRt.tick();
+    growingHeaders.push({ messageId: 'legacy-a2', role: 'assistant', createdAt: 3, complete: true });
+    growingElements.push({ type: 'assistant', id: 'legacy-a2', flatIndex: 2, text: 'turn 2', createdAt: 3 });
+    legacySignal = 101;
+    preRt.tick();
+
+    const preUpgradeWm = preRt.watermarkSnapshot().s1;
+    assert.equal(preUpgradeWm.seq, 1);
+
+    const jsonlStub = makeStubSource({
+      has: () => true,
+      changeSignal: () => 50,
+      readIndex: () => jsonlHeaders,
+      projectSession: () => jsonlElements,
+      bodySignal: () => 'jsonl-sig',
+    });
+    const composite = new CompositeContentSource([jsonlStub, legacyStub]);
+
+    // 1. Pre-upgrade v2 watermark (legacy diskSig, no sourceKey)
+    const rec = recorder();
+    const rt = new ContentLiveRuntime(composite, rec.handlers, {
+      watermark: { s1: preUpgradeWm },
+    });
+    assert.equal(rt.requestSession('s1', 1), true);
+    assert.equal(rec.full.length, 1);
+    assert.equal(rec.full[0].seq, 0);
+    assert.deepEqual(rec.full[0].messages.map(m => m.id), ['eu1', 'eu1:text:0']);
+    assert.equal(rec.sync.length, 0);
+    assert.equal(rec.patch.length, 0);
+    assert.equal(rt.watermarkSnapshot().s1.sourceKey, '0');
+
+    // 2. Even if diskSig happened to match jsonl, missing sourceKey must still force full (not sync)
+    const preJsonlRt = new ContentLiveRuntime(jsonlStub, recorder().handlers);
+    preJsonlRt.setActiveSession('s1');
+    preJsonlRt.tick();
+    const jsonlWmNoKey = { ...preJsonlRt.watermarkSnapshot().s1, seq: 1 };
+    const recSameSig = recorder();
+    const rtSameSig = new ContentLiveRuntime(composite, recSameSig.handlers, {
+      watermark: { s1: jsonlWmNoKey },
+    });
+    assert.equal(rtSameSig.requestSession('s1', 1), true);
+    assert.equal(recSameSig.full.length, 1);
+    assert.equal(recSameSig.sync.length, 0);
+    assert.equal(recSameSig.patch.length, 0);
+    assert.equal(rtSameSig.watermarkSnapshot().s1.sourceKey, '0');
   });
 });

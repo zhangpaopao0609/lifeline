@@ -1,7 +1,9 @@
+import type { CdpClient } from '../packages/agent/src/cdp/client.js';
 import type { CodeBuddyLiveDump } from '../packages/agent/src/drivers/codebuddy/live.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { JSDOM } from 'jsdom';
+import { CodeBuddyExecutor } from '../packages/agent/src/drivers/codebuddy/executor.js';
 import { codebuddySingleOptionClickExpression, dumpCodeBuddyLive } from '../packages/agent/src/drivers/codebuddy/extractor.js';
 import { mapCodeBuddyLive } from '../packages/agent/src/drivers/codebuddy/live.js';
 
@@ -313,5 +315,292 @@ describe('mapCodeBuddyLive 的问卷', () => {
     delete legacy.questionnaire;
     const mapped = mapCodeBuddyLive(legacy as CodeBuddyLiveDump);
     assert.equal(mapped.questionnaire, null);
+  });
+});
+
+describe('5.0 unified paginated question-floating-module', () => {
+  it('extracts paginated single-select page 1/3 inside active keep-alive slot and ignores hidden tab', () => {
+    const html = `
+      <div class="cb-tab-strip__tab" data-session-tab-id="tab-hidden">
+        <span class="cb-tab-strip__name-text">Hidden</span>
+      </div>
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="tab-active" aria-selected="true">
+        <span class="cb-tab-strip__name-text">Active</span>
+      </div>
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true">
+        <div class="question-floating-module_questionFloating_old11">
+          <div class="question-floating-module_header_h1">
+            <span class="question-floating-module_pageInfo_p1">2/2</span>
+            <button class="question-floating-module_closeBtn_c1">Close hidden</button>
+          </div>
+          <div class="question-floating-module_questionText_q1">Hidden tab question?</div>
+          <div data-question-options class="question-floating-module_optionsList_l1">
+            <div class="question-floating-module_optionItem_o1">Hidden Option A</div>
+          </div>
+          <div class="question-floating-module_customInputRow_r1"></div>
+          <button class="question-floating-module_skipBtn_s1">Skip hidden</button>
+          <button class="question-floating-module_primaryBtn_b1">Next hidden</button>
+        </div>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="question-floating-module_questionFloating_abc12">
+          <div class="question-floating-module_header_h2">
+            <span class="question-floating-module_pageInfo_p2">1/3</span>
+            <button class="question-floating-module_closeBtn_c2" aria-label="Skip all">Skip all</button>
+          </div>
+          <div class="question-floating-module_questionText_q2">Choose runtime target?</div>
+          <div data-question-options class="question-floating-module_optionsList_l2">
+            <div id="active-opt-1" class="question-floating-module_optionItem_o2">
+              <span class="question-floating-module_optionText_t2">Node 22</span>
+            </div>
+            <div id="active-opt-2" class="question-floating-module_optionItem_o2 question-floating-module_selected_s2">
+              <span class="question-floating-module_optionText_t2">Bun</span>
+            </div>
+            <div id="active-custom-row" class="question-floating-module_customInputRow_r2">
+              <input class="question-floating-module_customInput_i2" type="text" />
+            </div>
+          </div>
+          <div class="question-floating-module_footer_f2">
+            <button class="question-floating-module_skipBtn_s2">Skip</button>
+            <button class="question-floating-module_primaryBtn_b2 question-floating-module_disabled_d2" disabled>Next</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const dom = new JSDOM(html);
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    const q = dump.questionnaire;
+    assert.ok(q, '5.0 paginated questionnaire must be extracted');
+    assert.equal(q.composerId, 'tab-active');
+    assert.equal(q.totalLabel, '1/3');
+    assert.equal(q.questions.length, 1);
+    assert.equal(q.questions[0].number, '1');
+    assert.equal(q.questions[0].text, 'Choose runtime target?');
+    assert.equal(q.questions[0].multiSelect, false);
+    assert.deepEqual(
+      q.questions[0].options.map(o => [o.letter, o.label, o.isFreeform, o.selected]),
+      [
+        ['1', 'Node 22', false, false],
+        ['2', 'Bun', false, true],
+        ['3', 'Other', true, false],
+      ],
+    );
+    assert.equal(
+      q.questions[0].options[0].selectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_questionFloating_"] [data-question-options] [class*="question-floating-module_optionItem_"]:nth-of-type(1)',
+    );
+    assert.equal(
+      q.questions[0].options[1].selectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_questionFloating_"] [data-question-options] [class*="question-floating-module_optionItem_"]:nth-of-type(2)',
+    );
+    assert.equal(
+      q.questions[0].options[2].selectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_questionFloating_"] [class*="question-floating-module_customInputRow_"]',
+    );
+    assert.equal(
+      dom.window.document.querySelector(q.questions[0].options[0].selectorPath),
+      dom.window.document.getElementById('active-opt-1'),
+    );
+    assert.equal(
+      dom.window.document.querySelector(q.questions[0].options[2].selectorPath),
+      dom.window.document.getElementById('active-custom-row'),
+    );
+    assert.equal(
+      q.skipSelectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_skipBtn_"]',
+    );
+    assert.equal(q.skipLabel, 'Skip');
+    assert.equal(
+      q.continueSelectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_primaryBtn_"]',
+    );
+    assert.equal(q.continueDisabled, true);
+    assert.equal(q.continueLabel, 'Next');
+
+    // Also verify continueDisabled via disabled_ class without HTML disabled attr
+    const classOnlyDisabledHtml = html.replace(' disabled>Next', '>Next');
+    const classOnlyDump = withDom(classOnlyDisabledHtml, () => dumpCodeBuddyLive());
+    assert.equal(classOnlyDump?.questionnaire?.continueDisabled, true);
+
+    // And HTML disabled attr without disabled_ class
+    const attrOnlyDisabledHtml = html.replace(' question-floating-module_disabled_d2', '');
+    const attrOnlyDump = withDom(attrOnlyDisabledHtml, () => dumpCodeBuddyLive());
+    assert.equal(attrOnlyDump?.questionnaire?.continueDisabled, true);
+  });
+
+  it('extracts paginated multi-select final page 3/3 with closeBtn fallback and enabled Submit primaryBtn', () => {
+    const html = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="question-floating-module_questionFloating_xyz99">
+          <div class="question-floating-module_header_h1">
+            <span class="question-floating-module_pageInfo_p1">3 / 3</span>
+            <button id="active-close" class="question-floating-module_closeBtn_c1">Skip all</button>
+          </div>
+          <div class="question-floating-module_questionText_q1">Pick checks</div>
+          <div data-question-options class="question-floating-module_optionsMulti_m1">
+            <div class="question-floating-module_optionItem_o1 question-floating-module_selected_s1">
+              <span class="question-floating-module_checkbox_cb1"></span>
+              <span class="question-floating-module_optionText_t1">Typecheck</span>
+            </div>
+            <div class="question-floating-module_optionItem_o1">
+              <span class="question-floating-module_checkbox_cb1"></span>
+              <span class="question-floating-module_optionText_t1">Lint</span>
+            </div>
+          </div>
+          <div class="question-floating-module_footer_f1">
+            <button id="active-submit" class="question-floating-module_primaryBtn_b1">Submit</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const dom = new JSDOM(html);
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    const q = dump?.questionnaire;
+    assert.ok(q);
+    assert.equal(q.totalLabel, '3/3');
+    assert.equal(q.questions.length, 1);
+    assert.equal(q.questions[0].number, '3');
+    assert.equal(q.questions[0].multiSelect, true);
+    assert.deepEqual(
+      q.questions[0].options.map(o => [o.letter, o.label, o.selected]),
+      [
+        ['1', 'Typecheck', true],
+        ['2', 'Lint', false],
+      ],
+    );
+    assert.equal(
+      q.skipSelectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_closeBtn_"]',
+    );
+    assert.equal(dom.window.document.querySelector(q.skipSelectorPath), dom.window.document.getElementById('active-close'));
+    assert.equal(q.skipLabel, 'Skip all');
+    assert.equal(
+      q.continueSelectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_primaryBtn_"]',
+    );
+    assert.equal(dom.window.document.querySelector(q.continueSelectorPath), dom.window.document.getElementById('active-submit'));
+    assert.equal(q.continueDisabled, false);
+    assert.equal(q.continueLabel, 'Submit');
+  });
+
+  it('keeps skipLabel empty when icon-only skipBtn_ has no text alongside a labeled closeBtn_', () => {
+    const html = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="question-floating-module_questionFloating_abc12">
+          <div class="question-floating-module_header_h2">
+            <span class="question-floating-module_pageInfo_p2">1/2</span>
+            <button class="question-floating-module_closeBtn_c2">Close dialog</button>
+          </div>
+          <div class="question-floating-module_questionText_q2">Pick one?</div>
+          <div data-question-options class="question-floating-module_optionsList_l2">
+            <div class="question-floating-module_optionItem_o2">Option A</div>
+          </div>
+          <div class="question-floating-module_footer_f2">
+            <button class="question-floating-module_skipBtn_s2"><svg aria-hidden="true"></svg></button>
+            <button class="question-floating-module_primaryBtn_b2">Next</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    const q = dump?.questionnaire;
+    assert.ok(q);
+    assert.equal(
+      q.skipSelectorPath,
+      '.chat-body-slot[data-chat-slot-active="true"] [class*="question-floating-module_skipBtn_"]',
+    );
+    assert.equal(q.skipLabel, '');
+  });
+
+  it('extracts 1-question 5.0 quiz without pageInfo_ and serializes cleanly via fn.toString()', () => {
+    const html = `
+      <div class="question-floating-module_questionFloating_one11">
+        <div class="question-floating-module_questionText_q1">Proceed with deploy?</div>
+        <div data-question-options class="question-floating-module_optionsList_l1">
+          <div class="question-floating-module_optionItem_o1">Yes</div>
+          <div class="question-floating-module_optionItem_o1">No</div>
+        </div>
+        <div class="question-floating-module_footer_f1">
+          <button class="question-floating-module_primaryBtn_b1">Submit</button>
+        </div>
+      </div>
+    `;
+    const dom = new JSDOM(html, { runScripts: 'outside-only' });
+    const shim = 'var __name = function(fn, _n){ return fn; };';
+    const raw = dom.window.eval(`${shim}(${dumpCodeBuddyLive.toString()})()`) as CodeBuddyLiveDump | null;
+    assert.ok(raw);
+    const dump = JSON.parse(JSON.stringify(raw)) as CodeBuddyLiveDump;
+    const q = dump.questionnaire;
+    assert.ok(q);
+    assert.equal(q.totalLabel, '');
+    assert.equal(q.questions.length, 1);
+    assert.equal(q.questions[0].number, '1');
+    assert.equal(q.questions[0].multiSelect, false);
+    assert.deepEqual(
+      q.questions[0].options.map(o => [o.letter, o.label]),
+      [['1', 'Yes'], ['2', 'No']],
+    );
+    assert.equal(q.continueSelectorPath, '[class*="question-floating-module_primaryBtn_"]');
+  });
+
+  it('CodeBuddyExecutor.clickAction uses two-phase click for 4.x singleQuestion_ and plain single click for 5.0 optionItem_', async () => {
+    // 1) 4.x singleQuestion_ + optionItem_ -> routes to codebuddySingleOptionClickExpression (two clicks, single-confirm)
+    const dom4x = singleDom(SINGLE_OPTIONS);
+    const evals4x: string[] = [];
+    const client4x = {
+      isConnected: () => true,
+      evaluate: async (expr: string) => {
+        evals4x.push(expr);
+        return dom4x.eval(expr);
+      },
+    } as unknown as CdpClient;
+    const exec4x = new CodeBuddyExecutor({ wait: async () => {} });
+    exec4x.setClient(client4x);
+    const res4x = await exec4x.clickAction('cmd-4x', OPTION_B_PATH);
+    assert.equal(res4x.ok, true);
+    assert.equal(evals4x.length, 1);
+    assert.match(evals4x[0], /single-confirm/);
+    assert.deepEqual(Array.from(dom4x.__clicks), ['B', 'B']);
+    assert.equal(dom4x.__answer, 'B');
+
+    // 2) 5.0 unified optionItem_ -> routes to plain codebuddyClickExpression (single click, no single-confirm)
+    const html5x = `
+      <div class="question-floating-module_questionFloating_v5">
+        <div data-question-options>
+          <div id="opt5-1" class="question-floating-module_optionItem_v5">Option 1</div>
+        </div>
+      </div>
+    `;
+    const dom5x = new JSDOM(html5x, { runScripts: 'outside-only' });
+    const win5x = dom5x.window as unknown as { __clicks: number; eval: (code: string) => unknown };
+    win5x.eval(`
+      window.__clicks = 0;
+      const el = document.getElementById('opt5-1');
+      el.addEventListener('click', () => {
+        window.__clicks += 1;
+        el.classList.toggle('question-floating-module_selected_v5');
+      });
+    `);
+    const evals5x: string[] = [];
+    const client5x = {
+      isConnected: () => true,
+      evaluate: async (expr: string) => {
+        evals5x.push(expr);
+        return win5x.eval(expr);
+      },
+    } as unknown as CdpClient;
+    const exec5x = new CodeBuddyExecutor({ wait: async () => {} });
+    exec5x.setClient(client5x);
+    const path5x = '[class*="question-floating-module_questionFloating_"] [data-question-options] [class*="question-floating-module_optionItem_"]:nth-of-type(1)';
+    const res5x = await exec5x.clickAction('cmd-5x', path5x);
+    assert.equal(res5x.ok, true);
+    assert.equal(evals5x.length, 1);
+    assert.doesNotMatch(evals5x[0], /single-confirm/);
+    assert.equal(win5x.__clicks, 1);
+    assert.equal(
+      dom5x.window.document.getElementById('opt5-1')?.classList.contains('question-floating-module_selected_v5'),
+      true,
+    );
   });
 });

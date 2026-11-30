@@ -31,6 +31,8 @@ export interface SessionWatermark {
   seq: number;
   headers: MessageHeader[];
   sizes?: Record<string, number>;
+  /** Owning child key in a CompositeContentSource (e.g. `'0'` | `'1'`); absent on pre-upgrade entries. */
+  sourceKey?: string;
   /** ids whose text we once overlaid from liveTail — the disk must re-read them before they count as delivered. */
   tainted?: string[];
   diskSig: string;
@@ -70,11 +72,13 @@ export function parseWatermark(raw: unknown): Record<string, SessionWatermark> {
     if (!isWatermark(value))
       continue;
     const sizes = (value as { sizes?: unknown }).sizes;
+    const sourceKey = (value as { sourceKey?: unknown }).sourceKey;
     const tainted = (value as { tainted?: unknown }).tainted;
     out[key] = {
       seq: value.seq,
       headers: value.headers,
       ...(sizes && typeof sizes === 'object' ? { sizes: sizes as Record<string, number> } : {}),
+      ...(typeof sourceKey === 'string' ? { sourceKey } : {}),
       ...(Array.isArray(tainted) && tainted.every(v => typeof v === 'string') ? { tainted: tainted as string[] } : {}),
       diskSig: value.diskSig,
       updatedAt: value.updatedAt,

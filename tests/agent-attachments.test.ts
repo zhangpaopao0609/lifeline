@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
+import { JSDOM } from 'jsdom';
 import { interpretPasteAttach, isImageFile, mimeOfFile, pasteAttachmentsExpression } from '../packages/agent/src/attach-files.js';
 import {
   decodeAttachmentData,
@@ -442,5 +443,52 @@ describe('paste script', () => {
     assert.equal(partial.ok, false);
     assert.equal(partial.attached, 1, 'the count is reported so the log explains the fallback');
     assert.equal(interpretPasteAttach({ ok: true, added: 2 }).attached, 2);
+  });
+
+  it('pasteAttachmentsExpression ignores visibility:hidden + inert keep-alive slot and pastes into the active slot', async () => {
+    const dom = new JSDOM(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true" style="visibility: hidden">
+        <div class="chat-input-module_container">
+          <div id="ed-1" data-slate-editor="true"></div>
+        </div>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="chat-input-module_container">
+          <div id="ed-2" data-slate-editor="true"></div>
+        </div>
+      </div>
+    `, { runScripts: 'outside-only' });
+
+    dom.window.eval(`
+      window.DataTransfer = class {
+        constructor() { this.items = { add() {} }; }
+      };
+      window.ClipboardEvent = class extends window.Event {
+        constructor(type, init) {
+          super(type, init);
+          this.clipboardData = init && init.clipboardData;
+        }
+      };
+    `);
+
+    const pasted = { tab1: 0, tab2: 0 };
+    for (const [id, key] of [['ed-1', 'tab1'], ['ed-2', 'tab2']] as const) {
+      const ed = dom.window.document.getElementById(id)!;
+      (ed as unknown as { getClientRects: () => unknown[] }).getClientRects = () => [{}];
+      ed.addEventListener('paste', () => {
+        pasted[key] += 1;
+        const block = dom.window.document.createElement('div');
+        block.setAttribute('data-contentblock', '{"type":"image"}');
+        ed.appendChild(block);
+      });
+    }
+
+    const res = await dom.window.eval(
+      pasteAttachmentsExpression([{ name: 'a.png', mime: 'image/png', base64: b64('x') }]),
+    ) as { ok?: boolean; error?: string };
+
+    assert.equal(res.ok, true);
+    assert.equal(pasted.tab2, 1);
+    assert.equal(pasted.tab1, 0);
   });
 });

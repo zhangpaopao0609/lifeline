@@ -9,7 +9,10 @@ import {
   CODEBUDDY_FRAME_JS,
   CODEBUDDY_MODEL_ROWS_JS,
   CODEBUDDY_MODEL_TRIGGER_SEL,
+  CODEBUDDY_PANE_JS,
   CODEBUDDY_SINGLE_OPTION_MARK,
+  CODEBUDDY_TAB_SEL,
+  CODEBUDDY_TAB_TITLE_SEL,
   codebuddyClickByValueExpression,
   codebuddyClickExpression,
   codebuddyClickModelExpression,
@@ -38,20 +41,79 @@ const TAB_CLICK_RETRY_PAUSE_MS = 250;
 const DROPDOWN_WAIT_MS = 250;
 const NOT_IMPLEMENTED = 'not implemented';
 
+const WORKBENCH_EXT_NEW_CHAT_SELECTOR = [
+  '.codicon-codingcopilot-new-chat',
+  'a[aria-label="Start New Chat"]',
+  'a[aria-label^="Start New Chat ("]',
+  'a[aria-label="创建新对话"]',
+  'a[aria-label^="创建新对话 ("]',
+  'a[aria-label="建立新對話"]',
+  'a[aria-label^="建立新對話 ("]',
+  '[aria-label="新建会话"]',
+].join(', ');
+
+const AUX_BAR_CONTAINERS_SELECTOR = [
+  '#workbench\\.parts\\.auxiliarybar .composite.title .actions-container',
+  '#workbench\\.parts\\.auxiliarybar .pane-header .actions-container',
+].join(', ');
+
+const AUX_NATIVE_NEW_CHAT_SELECTOR = [
+  'a[aria-label="New Chat"]',
+  'a[aria-label^="New Chat ("]',
+  'a[aria-label="新建对话"]',
+  'a[aria-label^="新建对话 ("]',
+  '[aria-label="New Chat"]',
+  '[aria-label="新建对话"]',
+].join(', ');
+
+const AUX_NATIVE_ADD_ICON_SELECTOR = 'a.codicon-add, a.codicon-plus, .codicon-add, .codicon-plus';
+
 /**
  * CodeBuddy CN 2026-09 moved the "+" new-chat control out of the coding-copilot
  * webview into the workbench action bar (panel title). Runs against the
  * workbench page target, NOT the webview.
+ *
+ * Pass 1 targets the CodeBuddy extension's own action-bar button. Pass 2 is
+ * emitted only when `allowNativeChat` is true (standalone CodeBuddy 5.0
+ * `nativeChat`), searching `#workbench.parts.auxiliarybar` while keeping
+ * `vscode` host isolation intact.
  */
-const WORKBENCH_NEW_CHAT_JS = `(() => {
-  const btns = Array.from(document.querySelectorAll(
-    '.codicon-codingcopilot-new-chat, a[aria-label="Start New Chat"], [aria-label="新建会话"]'
-  ));
-  const target = btns.find((b) => b.offsetParent || b.getClientRects().length) || btns[0];
-  if (!target) return { ok: false, error: 'New Chat button not found' };
-  target.click();
-  return { ok: true };
+export function workbenchNewChatExpression(allowNativeChat = true): string {
+  const nativePass = allowNativeChat
+    ? `
+  const containers = Array.from(document.querySelectorAll(${JSON.stringify(AUX_BAR_CONTAINERS_SELECTOR)}));
+  const labeled = [];
+  for (const c of containers) {
+    labeled.push(...Array.from(c.querySelectorAll(${JSON.stringify(AUX_NATIVE_NEW_CHAT_SELECTOR)})));
+  }
+  const labeledTarget = pickVisible(labeled);
+  if (labeledTarget) {
+    labeledTarget.click();
+    return { ok: true };
+  }
+  const addBtns = [];
+  for (const c of containers) {
+    if (!c.querySelector('.codicon-history')) continue;
+    addBtns.push(...Array.from(c.querySelectorAll(${JSON.stringify(AUX_NATIVE_ADD_ICON_SELECTOR)})));
+  }
+  const addTarget = pickVisible(addBtns);
+  if (addTarget) {
+    addTarget.click();
+    return { ok: true };
+  }`
+    : '';
+
+  return `(() => {
+  const pickVisible = (els) => els.find((b) => b.offsetParent || b.getClientRects().length) || els[0];
+  const extBtns = Array.from(document.querySelectorAll(${JSON.stringify(WORKBENCH_EXT_NEW_CHAT_SELECTOR)}));
+  const extTarget = pickVisible(extBtns);
+  if (extTarget) {
+    extTarget.click();
+    return { ok: true };
+  }${nativePass}
+  return { ok: false, error: 'New Chat button not found' };
 })()`;
+}
 
 /**
  * Stop the current generation (= click the composer bottom-right submit
@@ -70,8 +132,9 @@ const WORKBENCH_NEW_CHAT_JS = `(() => {
  */
 export const CODEBUDDY_STOP_JS = `(() => {
   ${CODEBUDDY_FRAME_JS}
-  const host = root.querySelector('[class*="chat-input-module_container"]');
-  const scope = host ? (host.closest('[class*="chat-input-module"]') || host) : root;
+  ${CODEBUDDY_PANE_JS}
+  const host = pane.querySelector('[class*="chat-input-module_container"]');
+  const scope = host ? (host.closest('[class*="chat-input-module"]') || host) : pane;
   let submitButtons = 0;
   for (const el of Array.from(scope.querySelectorAll('[role="button"], button'))) {
     const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
@@ -107,6 +170,13 @@ function notImplemented(commandId: string): CommandResult {
 
 export interface CodeBuddyExecutorOptions {
   wait?: (ms: number) => Promise<void>;
+  /**
+   * Allow Pass 2 fallback against CodeBuddy 5.0's native auxiliary-bar chat
+   * header (`#workbench.parts.auxiliarybar`). Standalone CodeBuddy sets `true`;
+   * the `vscode` host slot sets `false` so it never clicks VS Code's built-in
+   * Copilot Chat "+".
+   */
+  allowNativeChat?: boolean;
 }
 
 function clickResult(commandId: string, value: unknown): CommandResult {
@@ -127,9 +197,11 @@ export class CodeBuddyExecutor {
   private client: CdpClient | null = null;
   private workbenchClient: CdpClient | null = null;
   private readonly wait: (ms: number) => Promise<void>;
+  private readonly allowNativeChat: boolean;
 
   constructor(options: CodeBuddyExecutorOptions = {}) {
     this.wait = options.wait ?? sleep;
+    this.allowNativeChat = options.allowNativeChat ?? true;
   }
 
   setClient(client: CdpClient | null): void {
@@ -336,6 +408,7 @@ export class CodeBuddyExecutor {
     try {
       const value = await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
+        ${CODEBUDDY_PANE_JS}
         function textOf(el) {
           return ((el && (el.textContent || el.getAttribute('aria-label'))) || '').replace(/\\s+/g, ' ').trim();
         }
@@ -343,12 +416,46 @@ export class CodeBuddyExecutor {
 
         // Transcript tool menu: Run / Skip / Reject. Match Run positively —
         // clicking "the first .menu-item" would Skip the command instead.
-        for (const menu of Array.from(root.querySelectorAll('.tool-menu'))) {
+        for (const menu of Array.from(pane.querySelectorAll('.tool-menu'))) {
+          if (menu.closest('[inert], .chat-body-slot--hidden')) continue;
           for (const item of Array.from(menu.querySelectorAll('.menu-item'))) {
+            if (item.closest('[inert], .chat-body-slot--hidden')) continue;
             const label = textOf(item);
             if (!/^(run|运行|allow|允许|accept|接受)$/i.test(label)) continue;
             if (/${DENY_RE.source}/.test(label.toLowerCase())) continue;
             item.click();
+            n++;
+          }
+        }
+
+        // 5.0 ToolApprovalMenu (ToolPermissionBar + high-credit-approval-floating-module).
+        // Prefer a single-shot approval over session-wide allowlists, click at most one
+        // item per menu, and deduplicate dual-mounted high-credit inline + floating copies.
+        const hasFloatingHighCredit = Array.from(
+          pane.querySelectorAll('[class*="high-credit-approval-floating-module_highCreditApproval_"] .tool-approval-menu'),
+        ).some(
+          m => !m.closest('[data-high-credit-inline]')
+            && !m.classList.contains('tool-approval-menu--disabled')
+            && !m.closest('[inert], .chat-body-slot--hidden'),
+        );
+        const approvalApproveRe = /^(run|运行|allow|允许|accept|接受|confirm|确认|always allow|本?次?会话内?(?:始终)?允许|始终允许)/i;
+        const sessionScopeRe = /always|in this session|始终|本?次?会话内?/i;
+        for (const menu of Array.from(pane.querySelectorAll('.tool-approval-menu'))) {
+          if (menu.classList.contains('tool-approval-menu--disabled')) continue;
+          if (menu.closest('[inert], .chat-body-slot--hidden')) continue;
+          if (hasFloatingHighCredit && menu.closest('[data-high-credit-inline]')) continue;
+          const candidates = Array.from(menu.querySelectorAll('.approval-menu-item')).filter((item) => {
+            if (item.classList.contains('approval-menu-item--disabled')) return false;
+            if (item.getAttribute('aria-disabled') === 'true') return false;
+            if (item.closest('[inert], .chat-body-slot--hidden')) return false;
+            const label = textOf(item);
+            if (/${DENY_RE.source}/.test(label.toLowerCase())) return false;
+            if (/skip|跳过/i.test(label)) return false;
+            return approvalApproveRe.test(label);
+          });
+          const target = candidates.find(item => !sessionScopeRe.test(textOf(item))) || candidates[0];
+          if (target) {
+            target.click();
             n++;
           }
         }
@@ -361,7 +468,8 @@ export class CodeBuddyExecutor {
           '[class*="high-credit-approval-floating-module_confirm"]',
           '[class*="roots-confirm-card__actions"] button',
         ].join(',');
-        for (const el of Array.from(root.querySelectorAll(sel))) {
+        for (const el of Array.from(pane.querySelectorAll(sel))) {
+          if (el.closest('[inert], .chat-body-slot--hidden')) continue;
           const t = textOf(el).toLowerCase();
           if (/${DENY_RE.source}/.test(t)) continue;
           el.click();
@@ -406,8 +514,11 @@ export class CodeBuddyExecutor {
     try {
       const id = await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
-        const el = Array.from(root.querySelectorAll('.session-tab')).find(
-          (t) => t.classList.contains('session-tab-active') || t.getAttribute('aria-selected') === 'true'
+        const scope = root.querySelector('.chat-group--focused') || root;
+        const el = Array.from(scope.querySelectorAll(${JSON.stringify(CODEBUDDY_TAB_SEL)})).find(
+          (t) => t.classList.contains('session-tab-active')
+            || t.classList.contains('cb-tab-strip__tab--active')
+            || t.getAttribute('aria-selected') === 'true'
         );
         return el ? (el.getAttribute('data-session-tab-id') || '') : '';
       })()`);
@@ -545,10 +656,12 @@ export class CodeBuddyExecutor {
     try {
       const listed = await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
-        return Array.from(root.querySelectorAll('.session-tab')).map((el) => {
-          const titleEl = el.querySelector('.session-tab-name');
+        const scope = root.querySelector('.chat-group--focused') || root;
+        return Array.from(scope.querySelectorAll(${JSON.stringify(CODEBUDDY_TAB_SEL)})).map((el) => {
+          const titleEl = el.querySelector(${JSON.stringify(CODEBUDDY_TAB_TITLE_SEL)});
           const title = ((titleEl || el).textContent || '').replace(/\\s+/g, ' ').trim();
           const isActive = el.classList.contains('session-tab-active')
+            || el.classList.contains('cb-tab-strip__tab--active')
             || el.getAttribute('aria-selected') === 'true';
           return { title, isActive };
         }).filter((t) => t.title);
@@ -583,7 +696,7 @@ export class CodeBuddyExecutor {
     const workbench = this.workbenchClient;
     if (workbench && workbench.isConnected()) {
       try {
-        const value = await workbench.evaluate(WORKBENCH_NEW_CHAT_JS);
+        const value = await workbench.evaluate(workbenchNewChatExpression(this.allowNativeChat));
         const result = clickResult(commandId, value);
         if (result.ok)
           return result;
@@ -617,7 +730,8 @@ export class CodeBuddyExecutor {
     try {
       const opened = await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
-        const el = root.querySelector('[class*="mode-selector-module_modeButton"]');
+        ${CODEBUDDY_PANE_JS}
+        const el = pane.querySelector('[class*="mode-selector-module_modeButton"]');
         if (!el) return { ok: false, error: 'Mode dropdown not found' };
         el.click();
         return { ok: true };
@@ -645,7 +759,8 @@ export class CodeBuddyExecutor {
     try {
       const opened = await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
-        const el = root.querySelector(${JSON.stringify(CODEBUDDY_MODEL_TRIGGER_SEL)});
+        ${CODEBUDDY_PANE_JS}
+        const el = pane.querySelector(${JSON.stringify(CODEBUDDY_MODEL_TRIGGER_SEL)});
         if (!el) return { ok: false, error: 'Model dropdown not found' };
         el.click();
         return { ok: true };
@@ -684,7 +799,8 @@ export class CodeBuddyExecutor {
     try {
       const opened = await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
-        const el = root.querySelector(${JSON.stringify(CODEBUDDY_MODEL_TRIGGER_SEL)});
+        ${CODEBUDDY_PANE_JS}
+        const el = pane.querySelector(${JSON.stringify(CODEBUDDY_MODEL_TRIGGER_SEL)});
         if (!el) return { ok: false, error: 'Model dropdown not found' };
         el.click();
         return { ok: true };
@@ -704,7 +820,8 @@ export class CodeBuddyExecutor {
       // The popover is only open because we opened it — leave the IDE as found.
       await client.evaluate(`(() => {
         ${CODEBUDDY_FRAME_JS}
-        const el = root.querySelector(${JSON.stringify(CODEBUDDY_MODEL_TRIGGER_SEL)});
+        ${CODEBUDDY_PANE_JS}
+        const el = pane.querySelector(${JSON.stringify(CODEBUDDY_MODEL_TRIGGER_SEL)});
         if (el) el.click();
         return { ok: true };
       })()`);
@@ -737,7 +854,7 @@ export class CodeBuddyExecutor {
     selectorPath: string,
     _actionLabel?: string,
   ): Promise<CommandResult> {
-    if (selectorPath.includes(CODEBUDDY_SINGLE_OPTION_MARK))
+    if (selectorPath.includes('question-floating-module_singleQuestion_') && selectorPath.includes(CODEBUDDY_SINGLE_OPTION_MARK))
       return this.clickSingleOption(commandId, selectorPath);
     return this.clickPath(commandId, selectorPath);
   }

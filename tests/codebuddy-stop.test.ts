@@ -1,6 +1,7 @@
 import type { CdpClient } from '../packages/agent/src/cdp/client.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { JSDOM } from 'jsdom';
 import { CODEBUDDY_STOP_JS, CodeBuddyExecutor } from '../packages/agent/src/drivers/codebuddy/executor.js';
 
 /**
@@ -77,5 +78,41 @@ describe('CodeBuddyExecutor.stop', () => {
   it('表达式进 iframe 取 composer 容器（和发送同源）', () => {
     assert.match(CODEBUDDY_STOP_JS, /active-frame/);
     assert.match(CODEBUDDY_STOP_JS, /scope\.querySelectorAll\('\[role="button"\], button'\)/);
+  });
+
+  it('CODEBUDDY_STOP_JS cancels the active keep-alive slot and ignores a loading hidden slot', () => {
+    const dom = new JSDOM(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true" style="visibility: hidden">
+        <div class="chat-input-module_container">
+          <div id="stop-1" role="button"></div>
+        </div>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="chat-input-module_container">
+          <div id="stop-2" role="button"></div>
+        </div>
+      </div>
+    `, { runScripts: 'outside-only' });
+
+    let cancel1 = 0;
+    let cancel2 = 0;
+    const btn1 = dom.window.document.getElementById('stop-1') as unknown as Record<string, unknown>;
+    const btn2 = dom.window.document.getElementById('stop-2') as unknown as Record<string, unknown>;
+    const props2 = { loading: true, onSend: () => {}, onCancel: () => { cancel2 += 1; } };
+    btn1.__reactFiber$test = {
+      memoizedProps: { loading: true, onSend: () => {}, onCancel: () => { cancel1 += 1; } },
+      return: null,
+    };
+    btn2.__reactFiber$test = { memoizedProps: props2, return: null };
+
+    const activeStop = dom.window.eval(CODEBUDDY_STOP_JS) as { ok?: boolean; via?: string };
+    assert.deepEqual({ ...activeStop }, { ok: true, via: 'fiber.onCancel' });
+    assert.equal(cancel2, 1);
+    assert.equal(cancel1, 0);
+
+    props2.loading = false;
+    const idleStop = dom.window.eval(CODEBUDDY_STOP_JS) as { ok?: boolean; error?: string };
+    assert.deepEqual({ ...idleStop }, { ok: false, error: 'Not generating' });
+    assert.equal(cancel1, 0);
   });
 });

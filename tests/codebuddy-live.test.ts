@@ -350,6 +350,109 @@ describe('dumpCodeBuddyLive', () => {
     assert.equal(dump.chatTabs[0].isActive, true);
   });
 
+  it('keeps the 4.x Craft/Ask list and maps 5.0 localized labels to canonical modes', () => {
+    const fourX = withDom(
+      '<button class="mode-selector-module_modeButton_x">Craft</button>',
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(fourX);
+    assert.equal(fourX.mode.current, 'Craft');
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(fourX.mode.available.map(m => [m.id, m.label]))),
+      [['craft', 'Craft'], ['ask', 'Ask']],
+    );
+
+    const fiveZh = withDom(
+      `<div class="chat-body-slot" data-chat-slot-active="true">
+        <button class="mode-selector-module_modeButton_x">标准</button>
+      </div>`,
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(fiveZh);
+    assert.equal(fiveZh.mode.current, 'Standard');
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(fiveZh.mode.available.map(m => [m.id, m.label]))),
+      [['craft', 'Standard'], ['plan', 'Plan'], ['ask', 'Ask'], ['ptc', 'PTC']],
+    );
+  });
+
+  it('recognizes 5.0 AgentStateIndicator classes and aria-labels on cb-tab-strip__tab', () => {
+    const dump = withDom(
+      `
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="t-running" aria-selected="true">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-running"></span></span>
+        <span class="cb-tab-strip__name-text">Running</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-preparing">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-preparing"></span></span>
+        <span class="cb-tab-strip__name-text">Preparing</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-summarizing">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-summarizing"></span></span>
+        <span class="cb-tab-strip__name-text">Summarizing</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-cancelling">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-cancelling"></span></span>
+        <span class="cb-tab-strip__name-text">Cancelling</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-bg">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-waiting_background_agents"></span></span>
+        <span class="cb-tab-strip__name-text">Waiting BG</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-aria-run">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator"><svg aria-label="Running"></svg></span></span>
+        <span class="cb-tab-strip__name-text">Aria Running</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-wait-input">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-waiting_user_input"></span></span>
+        <span class="cb-tab-strip__name-text">Waiting Input</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-aria-wait">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator"><svg aria-label="Waiting for confirmation"></svg></span></span>
+        <span class="cb-tab-strip__name-text">Aria Waiting</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-dot">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-dot"></span></span>
+        <span class="cb-tab-strip__name-text">Unread</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-error">
+        <span class="cb-tab-strip__leading"><span class="agent-state-indicator agent-state-error"></span></span>
+        <span class="cb-tab-strip__name-text">Error</span>
+      </div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="t-empty">
+        <span class="cb-tab-strip__leading"></span>
+        <span class="cb-tab-strip__name-text">Empty</span>
+      </div>
+      `,
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(dump);
+    assert.equal(dump.chatTabs.length, 11);
+    const byId = new Map(dump.chatTabs.map(t => [t.id, t]));
+    for (const id of ['t-running', 't-preparing', 't-summarizing', 't-cancelling', 't-bg', 't-aria-run']) {
+      const tab = byId.get(id);
+      assert.equal(tab?.running, true, `${id} should be running`);
+      assert.equal(tab?.needsAttention, false, `${id} should not need attention`);
+      assert.equal(tab?.unread, false, `${id} should not be unread`);
+    }
+    for (const id of ['t-wait-input', 't-aria-wait']) {
+      const tab = byId.get(id);
+      assert.equal(tab?.needsAttention, true, `${id} should need attention`);
+      assert.equal(tab?.running, false, `${id} should not be running`);
+      assert.equal(tab?.unread, false, `${id} should not be unread`);
+    }
+    assert.equal(byId.get('t-dot')?.unread, true);
+    assert.equal(byId.get('t-dot')?.running, false);
+    assert.equal(byId.get('t-dot')?.needsAttention, false);
+    for (const id of ['t-error', 't-empty']) {
+      const tab = byId.get(id);
+      assert.equal(tab?.unread, false, `${id} should not be unread`);
+      assert.equal(tab?.running, false, `${id} should not be running`);
+      assert.equal(tab?.needsAttention, false, `${id} should not need attention`);
+    }
+    assert.equal(dump.agentStatus, 'generating');
+  });
+
   it('reads one approval with Run / Skip / Reject from the transcript tool menu', () => {
     const dump = withDom(PENDING_TOOL_MENU_HTML, () => dumpCodeBuddyLive());
     assert.ok(dump);
@@ -600,5 +703,602 @@ describe('coding-copilot panel discovery', () => {
       { id: 'panel', url: 'vscode-webview://y/index.html?swVersion=5&extensionId=', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/panel', parentId: 'page1' },
     ];
     assert.equal(pickCodingCopilotTarget(targets, { workbenchId: 'page1', requireUnique: true })?.id, 'panel');
+  });
+
+  it('requires empty extensionId= for unnamed targets and ignores third-party extension webviews without parentId', () => {
+    assert.equal(
+      isUnnamedCodingCopilotTargetUrl('vscode-webview://z/index.html?extensionId=ThirdParty.markdown-preview&platform=electron'),
+      false,
+    );
+    assert.equal(
+      isUnnamedCodingCopilotTargetUrl('vscode-webview://z/index.html?swVersion=5'),
+      false,
+    );
+    assert.equal(
+      isUnnamedCodingCopilotTargetUrl('vscode-webview://y/index.html?swVersion=5&extensionId='),
+      true,
+    );
+    assert.equal(
+      isUnnamedCodingCopilotTargetUrl('vscode-webview://y/index.html?extensionId=&platform=electron'),
+      true,
+    );
+
+    const targets = [
+      {
+        id: 'third-party',
+        url: 'vscode-webview://z/index.html?extensionId=ThirdParty.markdown-preview&platform=electron',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/third-party',
+      },
+      {
+        id: 'native-chat',
+        url: 'vscode-webview://y/index.html?swVersion=5&extensionId=',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/native-chat',
+      },
+    ];
+    assert.equal(pickCodingCopilotTarget(targets)?.id, 'native-chat');
+  });
+});
+
+describe('5.0 keep-alive slots and split groups', () => {
+  it('dumpCodeBuddyLive runs cleanly when serialized via fn.toString() into an isolated JSDOM window', () => {
+    const html = `
+      <div class="session-tab" data-session-tab-id="old-4x">
+        <span class="session-tab-name">Old 4.x</span>
+      </div>
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="active-5x" aria-selected="true">
+        <span class="cb-tab-strip__name-text">Active 5.x</span>
+      </div>
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true" style="visibility: hidden">
+        <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+        <button class="execute-command-compact__btn--allow">Allow Hidden</button>
+        <button class="mode-selector-module_modeButton_1">Plan</button>
+        <button class="model-select-module_trigger_1">HiddenModel</button>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+        <div class="assistant-message-tool execute-command">
+          <div class="card-header"><span class="command-text">echo ok</span></div>
+          <div class="tool-menu">
+            <div class="menu-content">
+              <div class="menu-item">Run</div>
+              <div class="menu-item">Reject</div>
+            </div>
+          </div>
+        </div>
+        <button class="mode-selector-module_modeButton_1">Standard</button>
+        <button class="model-select-module_trigger_1">GLM-5</button>
+      </div>
+    `;
+    const dom = new JSDOM(html, { runScripts: 'outside-only' });
+    // Mirror CdpClient.callFunctionWithTimeout's __name shim for tsx/esbuild keepNames.
+    const shim = 'var __name = function(fn, _n){ return fn; };';
+    const dump = dom.window.eval(`${shim}(${dumpCodeBuddyLive.toString()})()`) as CodeBuddyLiveDump | null;
+    assert.ok(dump, 'dumpCodeBuddyLive must run standalone via fn.toString()');
+    assert.equal(dump.activeComposerId, 'active-5x');
+    assert.equal(dump.pendingApprovals.length, 1);
+    assert.equal(dump.pendingApprovals[0].description, 'echo ok');
+    assert.equal(dump.mode.current, 'Standard');
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(dump.mode.available.map(m => [m.id, m.label]))),
+      [['craft', 'Standard'], ['plan', 'Plan'], ['ask', 'Ask'], ['ptc', 'PTC']],
+    );
+    assert.equal(dump.model.current, 'GLM-5');
+  });
+
+  it('scopes active tab, approvals, mode, model, and escaped selectorPath to the focused group active keep-alive slot', () => {
+    const html = `
+      <div class="chat-group chat-group--unfocused">
+        <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="unfocused-tab" aria-selected="true">
+          <span class="cb-tab-strip__name-text">Unfocused</span>
+        </div>
+        <div class="chat-body-slot" data-chat-slot-active="true">
+          <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+          <button class="execute-command-compact__btn--allow">Allow Unfocused</button>
+          <button class="mode-selector-module_modeButton_x">Ask</button>
+          <button class="model-select-module_trigger_x">OldModel</button>
+        </div>
+      </div>
+      <div class="chat-group chat-group--focused">
+        <div class="cb-tab-strip__tab" data-session-tab-id="hidden-tab">
+          <span class="cb-tab-strip__name-text">Hidden Tab</span>
+        </div>
+        <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="focused-tab" aria-selected="true">
+          <span class="cb-tab-strip__name-text">Focused Tab</span>
+        </div>
+        <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true" style="visibility: hidden">
+          <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+          <div class="assistant-message-tool execute-command">
+            <div class="card-header"><span class="command-text">echo hidden</span></div>
+            <div class="tool-menu">
+              <div class="menu-content">
+                <div class="menu-item">Run</div>
+                <div class="menu-item">Reject</div>
+              </div>
+            </div>
+          </div>
+          <button class="mode-selector-module_modeButton_x">Plan</button>
+          <button class="model-select-module_trigger_x">HiddenModel</button>
+          <div class="exec-status-text">Running hidden</div>
+          <div class="tool-call" data-tool-call-id="hidden-tc"><button>Run</button></div>
+          <div class="question-floating-module_questionFloating_x">
+            <div class="question-floating-module_singleQuestion_x">
+              <div class="question-floating-module_questionText_x">Hidden Q</div>
+              <div class="question-floating-module_optionItem_x">
+                <span class="question-floating-module_optionLetter_x">A</span>
+                <span class="question-floating-module_optionText_x">Opt</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="chat-body-slot" data-chat-slot-active="true">
+          <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+          <div id="123-card:a.b" class="assistant-message-tool execute-command">
+            <div class="card-header"><span class="command-text">ls -la</span></div>
+            <div class="tool-menu">
+              <div class="menu-content">
+                <div class="menu-item" data-tab="2">Run</div>
+                <div class="menu-item">Skip</div>
+                <div class="menu-item">Reject</div>
+              </div>
+            </div>
+          </div>
+          <div class="tool-call" data-tool-call-id="active-tc"><button>Run</button></div>
+          <button class="mode-selector-module_modeButton_x">Standard</button>
+          <button class="model-select-module_trigger_x">GLM-5</button>
+        </div>
+      </div>
+    `;
+    const dom = new JSDOM(html, { runScripts: 'outside-only' });
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    assert.deepEqual(dump.chatTabs.filter(t => t.isActive).map(t => t.id), ['focused-tab']);
+    assert.equal(dump.activeComposerId, 'focused-tab');
+    assert.equal(dump.mode.current, 'Standard');
+    assert.equal(dump.model.current, 'GLM-5');
+    assert.equal(dump.agentActivityText, null);
+    assert.equal(dump.questionnaire, null);
+    assert.deepEqual(Object.keys(dump.liveActions), ['active-tc']);
+    assert.equal(dump.pendingApprovals.length, 1);
+    assert.equal(dump.pendingApprovals[0].description, 'ls -la');
+
+    const selectorPath = dump.pendingApprovals[0].actions![0].selectorPath;
+    const expectedBtn = dom.window.document.querySelector('[data-tab="2"]');
+    const resolvedBtn = dom.window.document.querySelector(selectorPath);
+    assert.ok(expectedBtn);
+    assert.equal(resolvedBtn, expectedBtn, 'selectorPath must resolve strictly to Tab 2 Run item');
+  });
+
+  it('setMode, setModel, getModelOptions, and approveAll click the active slot while reading portals from root', async () => {
+    const dom = new JSDOM(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true" style="visibility: hidden">
+        <button id="m1-mode" class="mode-selector-module_modeButton_x">Plan</button>
+        <button id="m1-model" class="model-select-module_trigger_x">HiddenModel</button>
+        <div class="assistant-message-tool">
+          <div class="tool-menu"><div class="menu-item" id="hidden-run">Run</div></div>
+        </div>
+        <button id="hidden-allow" class="execute-command-compact__btn--allow">Allow</button>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <button id="m2-mode" class="mode-selector-module_modeButton_x">Craft</button>
+        <button id="m2-model" class="model-select-module_trigger_x">GLM-5</button>
+        <div class="assistant-message-tool">
+          <div class="tool-menu"><div class="menu-item" id="active-run">Run</div></div>
+        </div>
+      </div>
+      <div class="portal">
+        <div id="portal-mode" class="mode-selector-dropdown-module_item_x">Ask</div>
+        <div id="portal-mode-standard" class="mode-selector-dropdown-module_item_x">Standard</div>
+        <div id="portal-model-1" class="model-select-module_modelItem_x">
+          <span class="model-select-module_modelName_x">GLM-5</span>
+        </div>
+        <div id="portal-model-2" class="model-select-module_modelItem_x">
+          <span class="model-select-module_modelName_x">DeepSeek-R1</span>
+        </div>
+      </div>
+    `, { runScripts: 'outside-only' });
+
+    const counts: Record<string, number> = {
+      'm1-mode': 0,
+      'm2-mode': 0,
+      'm1-model': 0,
+      'm2-model': 0,
+      'portal-mode': 0,
+      'portal-mode-standard': 0,
+      'portal-model-2': 0,
+      'hidden-run': 0,
+      'hidden-allow': 0,
+      'active-run': 0,
+    };
+    for (const id of Object.keys(counts)) {
+      dom.window.document.getElementById(id)?.addEventListener('click', () => {
+        counts[id] += 1;
+      });
+    }
+
+    const client = {
+      isConnected: () => true,
+      evaluate: async (expr: string) => dom.window.eval(expr),
+    } as unknown as CdpClient;
+    const exec = new CodeBuddyExecutor({ wait: async () => {} });
+    exec.setClient(client);
+
+    const modeRes = await exec.setMode('cmd-mode', 'Ask');
+    assert.equal(modeRes.ok, true);
+    assert.equal(counts['m1-mode'], 0);
+    assert.equal(counts['m2-mode'], 1);
+    assert.equal(counts['portal-mode'], 1);
+
+    // 5.0 keeps the `craft` id but labels the row Standard.
+    const craftRes = await exec.setMode('cmd-mode-5', 'craft');
+    assert.equal(craftRes.ok, true);
+    assert.equal(counts['m2-mode'], 2);
+    assert.equal(counts['portal-mode-standard'], 1);
+    assert.equal(counts['portal-mode'], 1);
+
+    const modelRes = await exec.setModel('cmd-model', 'DeepSeek-R1');
+    assert.equal(modelRes.ok, true);
+    assert.equal(counts['m1-model'], 0);
+    assert.equal(counts['m2-model'], 1);
+    assert.equal(counts['portal-model-2'], 1);
+
+    const optsRes = await exec.getModelOptions('cmd-opts');
+    assert.equal(optsRes.ok, true);
+    assert.deepEqual(JSON.parse(JSON.stringify((optsRes.data as { options?: unknown }).options)), [
+      { id: 'GLM-5', label: 'GLM-5' },
+      { id: 'DeepSeek-R1', label: 'DeepSeek-R1' },
+    ]);
+    assert.equal(counts['m1-model'], 0);
+    assert.equal(counts['m2-model'], 3, '1 from setModel + open + close');
+
+    const approveRes = await exec.approveAll('cmd-approve');
+    assert.equal(approveRes.ok, true);
+    assert.equal(counts['hidden-run'], 0);
+    assert.equal(counts['hidden-allow'], 0);
+    assert.equal(counts['active-run'], 1);
+  });
+});
+
+describe('5.0 ToolApprovalMenu approvals', () => {
+  it('classifies EN and ZH actions, skips disabled items/menus, and excludes .approval-menu-title-action', () => {
+    const html = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="tool-approval-menu">
+          <div class="approval-menu-title">
+            <span class="approval-menu-title-text" aria-label="Allow write to workspace">Write file</span>
+            <span class="approval-menu-title-action">Settings</span>
+          </div>
+          <div class="approval-menu-subtitle">src/app.ts</div>
+          <div class="approval-menu-items">
+            <div class="approval-menu-item">Allow write</div>
+            <div class="approval-menu-item">Allow this directory in this session</div>
+            <div class="approval-menu-item">Deny</div>
+            <div class="approval-menu-item">Skip</div>
+          </div>
+        </div>
+        <div class="tool-approval-menu">
+          <div class="approval-menu-title">
+            <span class="approval-menu-title-text">运行命令？</span>
+          </div>
+          <div class="approval-menu-items">
+            <div class="approval-menu-item">运行</div>
+            <div class="approval-menu-item">本次会话内始终允许</div>
+            <div class="approval-menu-item">本次会话始终允许</div>
+            <div class="approval-menu-item">本会话内允许此目录</div>
+            <div class="approval-menu-item">确认</div>
+            <div class="approval-menu-item">拒绝</div>
+            <div class="approval-menu-item">取消</div>
+            <div class="approval-menu-item">跳过</div>
+            <div class="approval-menu-item">更多选项</div>
+            <div class="approval-menu-item approval-menu-item--disabled">Allow</div>
+            <div class="approval-menu-item" aria-disabled="true">Run</div>
+          </div>
+        </div>
+        <div class="tool-approval-menu tool-approval-menu--disabled">
+          <div class="approval-menu-title">
+            <span class="approval-menu-title-text">Disabled approval</span>
+          </div>
+          <div class="approval-menu-items">
+            <div class="approval-menu-item">Allow</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    assert.equal(dump.agentStatus, 'waiting_approval');
+    assert.equal(dump.pendingApprovals.length, 2);
+
+    const en = dump.pendingApprovals[0];
+    assert.equal(en.description, 'Allow write to workspace — src/app.ts');
+    assert.equal(en.description.includes('Settings'), false);
+    assert.deepEqual(
+      en.actions?.map(a => [a.label, a.type]),
+      [
+        ['Allow write', 'approve'],
+        ['Allow this directory in this session', 'approve'],
+        ['Deny', 'reject'],
+        ['Skip', 'reject'],
+      ],
+    );
+
+    const zh = dump.pendingApprovals[1];
+    assert.equal(zh.description, '运行命令？');
+    assert.deepEqual(
+      zh.actions?.map(a => [a.label, a.type]),
+      [
+        ['运行', 'approve'],
+        ['本次会话内始终允许', 'approve'],
+        ['本次会话始终允许', 'approve'],
+        ['本会话内允许此目录', 'approve'],
+        ['确认', 'approve'],
+        ['拒绝', 'reject'],
+        ['取消', 'reject'],
+        ['跳过', 'reject'],
+        ['更多选项', 'reject'],
+      ],
+    );
+  });
+
+  it('scopes Bash command fallback to .execute-command and prevents non-Bash <pre> leak', () => {
+    const cmd = `npm run build && echo ${'a'.repeat(230)}`;
+    assert.ok(cmd.length > 200);
+    const html = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="ide-tool-content execute-command">
+          <div class="command-text">${cmd}</div>
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">Run Command?</span>
+            <div class="approval-menu-item">Run</div>
+            <div class="approval-menu-item">Deny</div>
+          </div>
+        </div>
+        <div class="ide-tool-content">
+          <pre>{"huge":"json payload"}</pre>
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">Allow tool?</span>
+            <div class="approval-menu-item">Allow</div>
+            <div class="approval-menu-item">Deny</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    assert.equal(dump.pendingApprovals.length, 2);
+    assert.equal(dump.pendingApprovals[0].description, `Run Command? — ${cmd.slice(0, 200)}`);
+    assert.equal(dump.pendingApprovals[1].description, 'Allow tool?');
+  });
+
+  it('extracts <pre> command when .execute-command is on .ide-tool-content or an ancestor without leaking non-Bash JSON', () => {
+    const html = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="ide-tool-content execute-command">
+          <pre>echo hi</pre>
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">Run Command?</span>
+            <div class="approval-menu-item">Run</div>
+            <div class="approval-menu-item">Deny</div>
+          </div>
+        </div>
+        <div class="assistant-message-tool execute-command">
+          <div class="ide-tool-content">
+            <pre>pwd</pre>
+            <div class="tool-approval-menu">
+              <span class="approval-menu-title-text">Run Command?</span>
+              <div class="approval-menu-item">Run</div>
+              <div class="approval-menu-item">Deny</div>
+            </div>
+          </div>
+        </div>
+        <div class="ide-tool-content execute-command">
+          <pre>stale output</pre>
+          <div class="command-text">echo preferred</div>
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">Run Command?</span>
+            <div class="approval-menu-item">Run</div>
+            <div class="approval-menu-item">Deny</div>
+          </div>
+        </div>
+        <div class="ide-tool-content">
+          <pre>{"huge":"json"}</pre>
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">Allow tool?</span>
+            <div class="approval-menu-item">Allow</div>
+            <div class="approval-menu-item">Deny</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    assert.equal(dump.pendingApprovals.length, 4);
+    assert.equal(dump.pendingApprovals[0].description, 'Run Command? — echo hi');
+    assert.equal(dump.pendingApprovals[1].description, 'Run Command? — pwd');
+    assert.equal(dump.pendingApprovals[2].description, 'Run Command? — echo preferred');
+    assert.equal(dump.pendingApprovals[3].description, 'Allow tool?');
+  });
+
+  it('ignores approvals inside .chat-body-slot--hidden[inert] when no active slot is mounted', () => {
+    const html = `
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true">
+        <div class="tool-approval-menu">
+          <span class="approval-menu-title-text">Hidden approval</span>
+          <div class="approval-menu-item">Allow</div>
+          <div class="approval-menu-item">Deny</div>
+        </div>
+        <div class="assistant-message-tool execute-command">
+          <div class="card-header"><span class="command-text">echo hidden</span></div>
+          <div class="tool-menu">
+            <div class="menu-content">
+              <div class="menu-item">Run</div>
+            </div>
+          </div>
+        </div>
+        <div class="high-credit-approval-floating-module_highCreditApproval_abc12">
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">Hidden floating</span>
+            <div class="approval-menu-item">确认</div>
+          </div>
+        </div>
+        <button class="execute-command-compact__btn--allow">Allow</button>
+      </div>
+    `;
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    assert.equal(dump.pendingApprovals.length, 0);
+    assert.notEqual(dump.agentStatus, 'waiting_approval');
+  });
+
+  it('deduplicates dual-mounted inline + floating high-credit approvals and keeps lone inline copy', () => {
+    const dualHtml = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div data-high-credit-inline="true">
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">High credit inline</span>
+            <div class="approval-menu-item">确认</div>
+            <div class="approval-menu-item">取消</div>
+          </div>
+        </div>
+        <div class="high-credit-approval-floating-module_highCreditApproval_abc12">
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">High credit floating</span>
+            <div class="approval-menu-item">确认</div>
+            <div class="approval-menu-item">取消</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const dualDump = withDom(dualHtml, () => dumpCodeBuddyLive());
+    assert.ok(dualDump);
+    assert.equal(dualDump.pendingApprovals.length, 1);
+    assert.equal(dualDump.pendingApprovals[0].description, 'High credit floating');
+
+    const inlineOnlyHtml = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div data-high-credit-inline="true">
+          <div class="tool-approval-menu">
+            <span class="approval-menu-title-text">High credit inline</span>
+            <div class="approval-menu-item">确认</div>
+            <div class="approval-menu-item">取消</div>
+          </div>
+        </div>
+      </div>
+    `;
+    const inlineDump = withDom(inlineOnlyHtml, () => dumpCodeBuddyLive());
+    assert.ok(inlineDump);
+    assert.equal(inlineDump.pendingApprovals.length, 1);
+    assert.equal(inlineDump.pendingApprovals[0].description, 'High credit inline');
+  });
+
+  it('disambiguates duplicate approval: ids with #N suffix', () => {
+    const html = `
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="tool-approval-menu">
+          <span class="approval-menu-title-text">Confirm</span>
+          <div class="approval-menu-item">Allow</div>
+        </div>
+        <div class="tool-approval-menu">
+          <span class="approval-menu-title-text">Confirm</span>
+          <div class="approval-menu-item">Allow</div>
+        </div>
+      </div>
+    `;
+    const dump = withDom(html, () => dumpCodeBuddyLive());
+    assert.ok(dump);
+    assert.equal(dump.pendingApprovals.length, 2);
+    assert.deepEqual(
+      dump.pendingApprovals.map(a => a.id),
+      ['approval:Confirm', 'approval:Confirm#1'],
+    );
+  });
+
+  it('approveAll clicks single-shot items once per 5.0 menu, skips hidden slots, and deduplicates high-credit pairs', async () => {
+    const dom = new JSDOM(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert aria-hidden="true">
+        <div class="tool-approval-menu">
+          <div id="hidden-allow" class="approval-menu-item">Allow</div>
+        </div>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="tool-approval-menu tool-approval-menu--disabled">
+          <div id="disabled-menu-allow" class="approval-menu-item">Allow</div>
+        </div>
+        <div class="tool-approval-menu">
+          <div id="en-disabled-allow" class="approval-menu-item approval-menu-item--disabled">Allow</div>
+          <div id="en-aria-disabled-allow" class="approval-menu-item" aria-disabled="true">Run</div>
+          <div id="en-session" class="approval-menu-item">Allow this directory in this session</div>
+          <div id="en-allow" class="approval-menu-item">Allow</div>
+          <div id="en-deny" class="approval-menu-item">Deny</div>
+        </div>
+        <div class="tool-approval-menu">
+          <div id="zh-session" class="approval-menu-item">本次会话内始终允许</div>
+          <div id="zh-run" class="approval-menu-item">运行</div>
+          <div id="zh-reject" class="approval-menu-item">拒绝</div>
+        </div>
+        <div class="tool-approval-menu">
+          <div id="session-only-allow" class="approval-menu-item">本次会话内始终允许</div>
+          <div id="session-only-reject" class="approval-menu-item">拒绝</div>
+        </div>
+        <div data-high-credit-inline="true">
+          <div class="tool-approval-menu">
+            <div id="hc-inline-confirm" class="approval-menu-item">确认</div>
+            <div id="hc-inline-cancel" class="approval-menu-item">取消</div>
+          </div>
+        </div>
+        <div class="high-credit-approval-floating-module_highCreditApproval_abc12">
+          <div class="tool-approval-menu">
+            <div id="hc-floating-confirm" class="approval-menu-item">确认</div>
+            <div id="hc-floating-cancel" class="approval-menu-item">取消</div>
+          </div>
+        </div>
+      </div>
+    `, { runScripts: 'outside-only' });
+
+    const clicked: string[] = [];
+    for (const el of Array.from(dom.window.document.querySelectorAll('.approval-menu-item'))) {
+      el.addEventListener('click', () => {
+        clicked.push(el.id);
+      });
+    }
+
+    const client = {
+      isConnected: () => true,
+      evaluate: async (expr: string) => dom.window.eval(expr),
+    } as unknown as CdpClient;
+    const exec = new CodeBuddyExecutor({ wait: async () => {} });
+    exec.setClient(client);
+
+    const res = await exec.approveAll('a-50');
+    assert.equal(res.ok, true);
+    assert.deepEqual(clicked, ['en-allow', 'zh-run', 'session-only-allow', 'hc-floating-confirm']);
+  });
+
+  it('dumpCodeBuddyLive serializes cleanly via fn.toString() for 5.0 .tool-approval-menu markup', () => {
+    const html = `
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="s-50" aria-selected="true">
+        <span class="cb-tab-strip__name-text">Session 5.0</span>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+        <div class="tool-approval-menu">
+          <span class="approval-menu-title-text" aria-label="Allow edit">Edit</span>
+          <div class="approval-menu-subtitle">index.ts</div>
+          <div class="approval-menu-item">Allow</div>
+          <div class="approval-menu-item">Deny</div>
+        </div>
+      </div>
+    `;
+    const dom = new JSDOM(html, { runScripts: 'outside-only' });
+    const shim = 'var __name = function(fn, _n){ return fn; };';
+    const raw = dom.window.eval(`${shim}(${dumpCodeBuddyLive.toString()})()`) as CodeBuddyLiveDump | null;
+    assert.ok(raw);
+    const dump = JSON.parse(JSON.stringify(raw)) as CodeBuddyLiveDump;
+    assert.equal(dump.pendingApprovals.length, 1);
+    assert.equal(dump.pendingApprovals[0].id, 'approval:Allow edit — index.ts');
+    assert.equal(dump.pendingApprovals[0].description, 'Allow edit — index.ts');
+    assert.deepEqual(
+      dump.pendingApprovals[0].actions?.map(a => [a.label, a.type]),
+      [['Allow', 'approve'], ['Deny', 'reject']],
+    );
   });
 });

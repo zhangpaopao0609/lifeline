@@ -9,8 +9,14 @@ export const FIBER_HELPERS_JS = `
     const shell = document.getElementById('active-frame');
     let root = document;
     try { const cd = shell && shell.contentDocument; if (cd && cd.body) root = cd; } catch (e) {}
+    const pane = () => {
+      const activeGroup = root.querySelector('.chat-group--focused');
+      return (activeGroup && activeGroup.querySelector('.chat-body-slot[data-chat-slot-active="true"]'))
+        || root.querySelector('.chat-body-slot[data-chat-slot-active="true"]')
+        || root;
+    };
     const api = { root };
-    api.host = () => root.querySelector('[class*="chat-input-module_container"]');
+    api.host = () => pane().querySelector('[class*="chat-input-module_container"]');
     api.input = () => { const h = api.host(); return h ? h.querySelector('[data-slate-editor="true"]') : null; };
     api.walk = () => {
       const INPUT = api.input();
@@ -40,7 +46,7 @@ export const FIBER_HELPERS_JS = `
       }
       return null;
     };
-    api.users = () => Array.from(root.querySelectorAll('[id^="user-message-"]'))
+    api.users = () => Array.from(pane().querySelectorAll('[id^="user-message-"]'))
       .map((e) => (e.textContent || '').trim().slice(0, 70));
     return api;
   })();

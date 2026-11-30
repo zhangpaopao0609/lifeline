@@ -117,4 +117,17 @@ describe('content watermark', () => {
     const next = mergeIde(all, 'cursor', { s3: wm(3, 3) });
     assert.deepEqual(Object.keys(next).sort(), ['codebuddy:s2', 'cursor:s3']);
   });
+
+  it('preserves optional sourceKey and accepts older v2 entries without sourceKey', () => {
+    const parsed = parseWatermark({
+      sessions: {
+        withKey: { seq: 1, headers: [], diskSig: 's', updatedAt: 1, sourceKey: '1' },
+        withoutKey: { seq: 1, headers: [], diskSig: 's', updatedAt: 1 },
+        badKey: { seq: 1, headers: [], diskSig: 's', updatedAt: 1, sourceKey: 1 },
+      },
+    });
+    assert.equal(parsed.withKey.sourceKey, '1');
+    assert.equal('sourceKey' in parsed.withoutKey, false);
+    assert.equal('sourceKey' in parsed.badKey, false);
+  });
 });

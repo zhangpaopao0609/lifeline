@@ -78,7 +78,12 @@ export function pasteAttachmentsExpression(files: PasteFile[]): string {
   const specs = ${JSON.stringify(specs)};
   const SELECTORS = ${JSON.stringify(COMPOSER_SELECTORS)};
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const visible = el => !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
+  const visible = el => !!(
+    el
+    && !el.closest('[inert], .chat-body-slot--hidden')
+    && (typeof getComputedStyle !== 'function' || getComputedStyle(el).visibility !== 'hidden')
+    && (el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+  );
 
   // CodeBuddy renders its chat inside #active-frame (same shell the driver's fiber scripts read).
   const roots = [];
@@ -92,9 +97,17 @@ export function pasteAttachmentsExpression(files: PasteFile[]): string {
   // The panel mounts a beat after the window is raised: poll instead of sampling once.
   const findComposer = () => {
     for (const root of roots) {
-      for (const sel of SELECTORS) {
-        const hit = [...root.querySelectorAll(sel)].find(visible);
-        if (hit) return hit;
+      const activeGroup = root.querySelector('.chat-group--focused');
+      const activeSlot = (activeGroup && activeGroup.querySelector('.chat-body-slot[data-chat-slot-active="true"]'))
+        || root.querySelector('.chat-body-slot[data-chat-slot-active="true"]');
+      const scopes = [];
+      if (activeSlot) scopes.push(activeSlot);
+      scopes.push(root);
+      for (const scope of scopes) {
+        for (const sel of SELECTORS) {
+          const hit = [...scope.querySelectorAll(sel)].find(visible);
+          if (hit) return hit;
+        }
       }
     }
     return null;

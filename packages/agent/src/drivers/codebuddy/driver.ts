@@ -265,7 +265,7 @@ function createCodeBuddyDriver(kind: 'codebuddy' | 'codebuddy-insiders'): IdeDri
     },
 
     createExecutor(_ctx: ExecutorFactoryContext) {
-      return new CodeBuddyExecutor();
+      return new CodeBuddyExecutor({ allowNativeChat: true });
     },
 
     attachLive(slot) {

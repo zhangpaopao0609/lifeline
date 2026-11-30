@@ -28,6 +28,12 @@ export interface ContentSource {
    * Default (adapter without this method / single-machine) is "has it".
    */
   hasSession?: (sessionId: string) => boolean;
+  /**
+   * Key identifying which backing child/storage owns `sessionId` (e.g. `'0'` / `'1'`
+   * in a composite source). When it changes across ticks or restarts, the runtime
+   * forces an authoritative `session:full` instead of diffing incompatible IDs.
+   */
+  sessionSourceKey?: (sessionId: string) => string;
   /** PK `length(value)` per index bubble — skip projectSession when unchanged. */
   bubbleSizes?: (sessionId: string) => Map<string, number>;
   /** Fallback fingerprint when `bubbleSizes` is absent (e.g. CodeBuddy mtimes). */
