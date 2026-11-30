@@ -384,6 +384,69 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
     );
   });
 
+  it('machines:reorder applies the order and broadcasts it to every viewer', async () => {
+    await connectAgent({ agentId: 'agent-a', hostname: 'A' });
+    await connectAgent({ agentId: 'agent-b', hostname: 'B' });
+    await connectAgent({ agentId: 'agent-c', hostname: 'C' });
+    const viewerA = await connectBrowser();
+    const viewerB = await connectBrowser();
+    await waitUntil(() =>
+      (viewerB.events['machines:list'] as Array<{ machines: MachineRow[] }>).some(
+        p => p.machines.length === 3,
+      ),
+    );
+    const listOf = (v: { events: Record<string, unknown[]> }) =>
+      (v.events['machines:list'].at(-1) as { machines: MachineRow[] }).machines.map(m => m.agentId);
+    assert.deepEqual(listOf(viewerB), ['agent-a', 'agent-b', 'agent-c'], '默认 = 注册顺序');
+
+    const ack = await new Promise<{ ok: boolean }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no machines:reorder ack')), 1500);
+      viewerA.sock.emit('machines:reorder', { agentIds: ['agent-c', 'agent-a', 'agent-b'] }, (r: { ok: boolean }) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+    });
+    assert.equal(ack.ok, true);
+
+    // The reorder broadcasts to every open web client (not just the initiator)
+    await waitUntil(() => {
+      const list = listOf(viewerB);
+      return list.length === 3 && list[0] === 'agent-c';
+    });
+    assert.deepEqual(listOf(viewerA), ['agent-c', 'agent-a', 'agent-b']);
+    assert.deepEqual(listOf(viewerB), ['agent-c', 'agent-a', 'agent-b']);
+  });
+
+  it('machines:reorder refuses a payload that is not the viewer\'s exact machine set', async () => {
+    await connectAgent({ agentId: 'agent-a', hostname: 'A' });
+    await connectAgent({ agentId: 'agent-b', hostname: 'B' });
+    const { sock, events } = await connectBrowser();
+    await waitUntil(() =>
+      (events['machines:list'] as Array<{ machines: MachineRow[] }>).some(p => p.machines.length === 2),
+    );
+    const order = () =>
+      (events['machines:list'].at(-1) as { machines: MachineRow[] }).machines.map(m => m.agentId);
+
+    // Timeout so a missing ack fails the test instead of hanging it.
+    const ack = async (agentIds: unknown) =>
+      new Promise<{ ok: boolean }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no machines:reorder ack')), 1500);
+        sock.emit('machines:reorder', { agentIds }, (r: { ok: boolean }) => {
+          clearTimeout(timer);
+          resolve(r);
+        });
+      });
+
+    assert.equal((await ack(['agent-b', 'agent-zzz'])).ok, false, '未知机器');
+    assert.equal((await ack(['agent-b'])).ok, false, '漏掉一台');
+    assert.equal((await ack(['agent-b', 'agent-a', 'agent-a'])).ok, false, '重复 id 凑数');
+    assert.equal((await ack('not-an-array')).ok, false, '非数组');
+    assert.equal((await ack([1, 2])).ok, false, '非字符串元素');
+
+    await new Promise(r => setTimeout(r, 80));
+    assert.deepEqual(order(), ['agent-a', 'agent-b'], '被拒的请求不改动顺序');
+  });
+
   it('machine:rename refuses another account and non-string names', async () => {
     await connectAgent({ agentId: 'agent-a', hostname: 'mbp' });
     const owner = await connectBrowser();

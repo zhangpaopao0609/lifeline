@@ -576,6 +576,30 @@ export class Relay {
         },
       );
 
+      // Drag sorting (machine-rail handle): the payload must be exactly this viewer's machines —
+      // a stale or tampered list is refused whole, never partially applied.
+      socket.on(
+        'machines:reorder',
+        (payload: { agentIds?: unknown }, ack?: (r: { ok: boolean }) => void) => {
+          const reply = (ok: boolean) => {
+            if (typeof ack === 'function')
+              ack({ ok });
+          };
+          const raw = payload?.agentIds;
+          if (!Array.isArray(raw) || raw.length === 0 || !raw.every(id => typeof id === 'string')) {
+            reply(false);
+            return;
+          }
+          const ids = raw as string[];
+          const mine = this.agentHub.listMachines(viewer).map(m => m.agentId);
+          if (ids.length !== mine.length || !mine.every(id => ids.includes(id))) {
+            reply(false);
+            return;
+          }
+          reply(this.agentHub.reorderMachines(ids));
+        },
+      );
+
       for (const event of browserCommandEventNames()) {
         socket.on(event, (payload: unknown) => {
           const command = payload && typeof payload === 'object' ? payload as CommandPayload : undefined;
