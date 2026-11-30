@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DRIVERS } from '../packages/agent/src/drivers/index.js';
+import { isCodeBuddyInsidersPresent } from '../packages/agent/src/drivers/codebuddy/driver.js';
+import { DRIVERS, readSessionsForThisSlot } from '../packages/agent/src/drivers/index.js';
 import { IDE_KINDS } from '../packages/protocol/src/index.js';
 
 function configWith(cdpUrl: string, codebuddyCdpUrl: string, vscodeCdpUrl: string) {
@@ -104,5 +105,79 @@ describe('slot split: codebuddy vs vscode', () => {
     const { SURFACE_OF, SURFACES } = await import('../packages/agent/src/drivers/index.js');
     for (const kind of IDE_KINDS)
       assert.ok(SURFACE_OF[kind] in SURFACES, kind);
+  });
+});
+
+describe('codebuddy-insiders presence gate', () => {
+  it('returns true on darwin when CodeBuddy CN Insiders.app exists', () => {
+    assert.equal(
+      isCodeBuddyInsidersPresent({
+        exists: p => p === '/Applications/CodeBuddy CN Insiders.app',
+        home: '/u',
+        platform: 'darwin',
+        env: {},
+      }),
+      true,
+    );
+  });
+
+  it('returns true on win32 when CodeBuddy CN Insiders.exe exists', () => {
+    assert.equal(
+      isCodeBuddyInsidersPresent({
+        exists: p => p === 'C:\\u\\AppData\\Local\\Programs\\CodeBuddy CN Insiders\\CodeBuddy CN Insiders.exe',
+        home: 'C:\\u',
+        platform: 'win32',
+        env: { LOCALAPPDATA: 'C:\\u\\AppData\\Local' },
+      }),
+      true,
+    );
+  });
+
+  it('returns true on linux when CODEBUDDY_INSIDERS_CDP_URL is configured', () => {
+    assert.equal(
+      isCodeBuddyInsidersPresent({
+        exists: () => false,
+        home: '/u',
+        platform: 'linux',
+        env: { CODEBUDDY_INSIDERS_CDP_URL: 'http://127.0.0.1:9226' },
+      }),
+      true,
+    );
+  });
+
+  it('returns false when only residual user-data directories or stable CodeBuddy CN exist', () => {
+    const residual = new Set([
+      '/u/.codebuddycn-insiders',
+      '/u/Library/Application Support/CodeBuddy CN Insiders',
+      '/Applications/CodeBuddy CN.app',
+    ]);
+    assert.equal(
+      isCodeBuddyInsidersPresent({
+        exists: p => residual.has(p),
+        home: '/u',
+        platform: 'darwin',
+        env: {},
+      }),
+      false,
+    );
+  });
+
+  it('returns false on linux without CODEBUDDY_INSIDERS_CDP_URL', () => {
+    assert.equal(
+      isCodeBuddyInsidersPresent({
+        exists: () => true,
+        home: '/u',
+        platform: 'linux',
+        env: {},
+      }),
+      false,
+    );
+  });
+
+  it('wires isEnabled on codebuddy-insiders only and drops disabled slots with no content', () => {
+    assert.equal(typeof DRIVERS['codebuddy-insiders']!.isEnabled, 'function');
+    assert.equal(DRIVERS.codebuddy!.isEnabled, undefined);
+    const disabledNoContent = { isEnabled: () => false, hasContent: () => false } as never;
+    assert.equal(readSessionsForThisSlot(disabledNoContent), false);
   });
 });

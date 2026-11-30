@@ -360,6 +360,56 @@ export class AgentDirectory extends EventEmitter {
   }
 
   /**
+   * When an upgraded agent reports non-empty `slots`, drop any IDE slots no longer declared
+   * across SQLite, in-memory state, and the missing-session cache, then notify browsers.
+   * Never runs when `slots` is omitted or empty (old agents).
+   */
+  private pruneOrphanedSlots(conn: AgentConn): void {
+    if (conn.slots === undefined || conn.slots.length === 0)
+      return;
+    const { agentId } = conn;
+    const allowed = new Set<IdeKind>(conn.slots);
+    const pruned = new Set<IdeKind>();
+
+    try {
+      for (const ide of this.sessionStore?.pruneSlotsNotIn(agentId, allowed) ?? [])
+        pruned.add(ide);
+    }
+    catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[agent-hub] pruneSlotsNotIn failed for ${agentId}: ${message}`);
+    }
+
+    for (const ide of conn.contentIdes) {
+      if (!allowed.has(ide)) {
+        conn.contentIdes.delete(ide);
+        pruned.add(ide);
+      }
+    }
+
+    for (const ide of Object.keys(conn.latestState.ides)) {
+      if (isIdeKind(ide) && !allowed.has(ide)) {
+        if (conn.latestState.ides[ide] !== undefined)
+          pruned.add(ide);
+        delete conn.latestState.ides[ide];
+      }
+    }
+
+    for (const ide of pruned) {
+      const prefix = `${agentId}\0${ide}\0`;
+      for (const key of this.missingSessionsAt.keys()) {
+        if (key.startsWith(prefix))
+          this.missingSessionsAt.delete(key);
+      }
+    }
+
+    if (pruned.size > 0) {
+      this.emit('sessions:index', agentId, { sessions: [], reportedIdes: [...pruned] });
+      this.emit('state:full', agentId, this.outwardState(conn));
+    }
+  }
+
+  /**
    * `userId` omitted = no isolation (local mode / internal callers such as probes); if passed, "only this person's machines".
    * Unowned rows (should not normally appear: machines only come from enroll) are shown to nobody —
    * better invisible than leaked to someone unrelated.
@@ -639,6 +689,7 @@ export class AgentDirectory extends EventEmitter {
     this.agents.set(agentId, conn);
     this.socketToAgent.set(socket.id, agentId);
     this.restoreContentIdes(conn);
+    this.pruneOrphanedSlots(conn);
 
     // Socket takeover needs a sync; a **new ledger** (first enroll / deleted then returning) does too: the server
     // has no books for this machine, so the agent must re-report state and census in full, or the page sees an empty shell.

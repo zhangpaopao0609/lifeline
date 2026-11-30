@@ -63,7 +63,7 @@ export function enabledDrivers(
 }
 
 /** Every registered driver in IDE_KINDS order, ungated. */
-function allDrivers(): Array<{ kind: IdeKind; driver: IdeDriver }> {
+export function allDrivers(): Array<{ kind: IdeKind; driver: IdeDriver }> {
   const out: Array<{ kind: IdeKind; driver: IdeDriver }> = [];
   for (const kind of IDE_KINDS) {
     const driver = DRIVERS[kind];

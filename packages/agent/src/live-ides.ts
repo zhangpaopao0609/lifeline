@@ -1,7 +1,7 @@
 import type { IdeKind } from './types.js';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { registeredDrivers } from './drivers/index.js';
+import { allDrivers } from './drivers/index.js';
 
 /**
  * Whether this machine can "control an IDE" (connect CDP, take over input, approvals).
@@ -54,7 +54,7 @@ export function detectLiveIdes(
   env: NodeJS.ProcessEnv = process.env,
 ): IdeKind[] {
   const found: IdeKind[] = [];
-  for (const { kind, driver } of registeredDrivers()) {
+  for (const { kind, driver } of allDrivers()) {
     if (driver.hasLiveApp(exists, home, platform, env))
       found.push(kind);
   }

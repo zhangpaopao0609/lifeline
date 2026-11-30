@@ -144,5 +144,17 @@ describe('detectLiveIdes', () => {
         ['codebuddy', 'codebuddy-insiders'],
       );
     });
+
+    it('detects CodeBuddy CN Insiders on win32 regardless of host installs', () => {
+      assert.deepEqual(
+        detectLiveIdes(
+          p => p === 'C:\\u\\AppData\\Local\\Programs\\CodeBuddy CN Insiders\\CodeBuddy CN Insiders.exe',
+          'C:\\u',
+          'win32',
+          { LOCALAPPDATA: 'C:\\u\\AppData\\Local' },
+        ),
+        ['codebuddy-insiders'],
+      );
+    });
   });
 });

@@ -295,6 +295,32 @@ export class SessionStore {
     apply();
   }
 
+  /**
+   * Atomically remove all rows for `agentId` whose `ide` is not in `keepIdes` across
+   * `sessions`, `messages`, and `session_seq`. Returns the deduplicated list of pruned slots.
+   */
+  pruneSlotsNotIn(agentId: string, keepIdes: ReadonlySet<IdeKind>): IdeKind[] {
+    const pruned = new Set<IdeKind>();
+    const apply = this.sqlite.transaction(() => {
+      const collect = (rows: Array<{ ide: string }>): void => {
+        for (const row of rows) {
+          if (isIdeKind(row.ide) && !keepIdes.has(row.ide))
+            pruned.add(row.ide);
+        }
+      };
+      collect(this.orm.selectDistinct({ ide: sessions.ide }).from(sessions).where(eq(sessions.agentId, agentId)).all());
+      collect(this.orm.selectDistinct({ ide: messages.ide }).from(messages).where(eq(messages.agentId, agentId)).all());
+      collect(this.orm.selectDistinct({ ide: sessionSeq.ide }).from(sessionSeq).where(eq(sessionSeq.agentId, agentId)).all());
+      for (const ide of pruned) {
+        this.orm.delete(messages).where(and(eq(messages.agentId, agentId), eq(messages.ide, ide))).run();
+        this.orm.delete(sessions).where(and(eq(sessions.agentId, agentId), eq(sessions.ide, ide))).run();
+        this.orm.delete(sessionSeq).where(and(eq(sessionSeq.agentId, agentId), eq(sessionSeq.ide, ide))).run();
+      }
+    });
+    apply();
+    return [...pruned];
+  }
+
   writeSession(
     agentId: string,
     sessionId: string,

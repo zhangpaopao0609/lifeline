@@ -1,13 +1,14 @@
 import type { IdeKind } from '../../../../protocol/src/index.js';
 import type { CdpClient } from '../../cdp/client.js';
 import type { ExecutorFactoryContext, ExtractorFactoryContext, IdeDriver, LiveSlotHandle } from '../types.js';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { codeBuddyArgvCandidates } from '../../../../cli/src/cdp-argv-file.js';
 import { CODEBUDDY_TITLE_SUFFIXES } from '../../cdp/bridge.js';
 import { codeBuddyActivePortCandidates, codeBuddyInsidersActivePortCandidates } from '../../cdp/endpoint.js';
 import { cdpPortFromUrl, nextReconnectDelay } from '../../cdp/relaunch-engine.js';
-import { codeBuddyContentExists, openCodeBuddySource } from '../../content-runtime.js';
+import { codeBuddyContentExists, codeBuddyJsonlShardExists, openCodeBuddySource } from '../../content-runtime.js';
 import { codeBuddyExeCandidates } from '../../win-paths.js';
 import { CodeBuddyExecutor } from './executor.js';
 import { CodeBuddyExtractor, pickCodingCopilotTarget } from './extractor.js';
@@ -130,6 +131,55 @@ async function attachCodingCopilot(slot: LiveSlotHandle, gen: number): Promise<v
   slot.executor.setClient(client);
 }
 
+function hasStandaloneApp(
+  appCandidates: readonly string[],
+  exists: (path: string) => boolean,
+  home: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  // Slot split: the VSCode plugin host answers through its own slot's
+  // `hasLiveApp`; this predicate is the standalone IDE again (no plugin gate,
+  // so nothing here reads the real `homedir()` either).
+  if (platform === 'darwin') {
+    return appCandidates.some(
+      name => exists(`/Applications/${name}.app`) || exists(join(home, 'Applications', `${name}.app`)),
+    );
+  }
+  if (platform === 'win32') {
+    // ⚠️ `codeBuddyExeCandidates()` returns **all three** products' exes, so the
+    // Insiders slot would claim a stable install as its own (measured: a machine
+    // with only CodeBuddy CN installed reported both slots). Filter to this
+    // channel's own exe names.
+    const own = appCandidates.map(name => `${name}.exe`);
+    return codeBuddyExeCandidates(env, home)
+      .filter(p => own.some(exe => p.endsWith(`\\${exe}`)))
+      .some(exists);
+  }
+  return false;
+}
+
+/**
+ * Whether CodeBuddy CN Insiders is present on this machine (installed bundle/exe
+ * or explicit `CODEBUDDY_INSIDERS_CDP_URL`), keeping uninstalled machines free of
+ * a ghost `codebuddy-insiders` slot.
+ */
+export function isCodeBuddyInsidersPresent(opts: {
+  exists?: (p: string) => boolean;
+  home?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+} = {}): boolean {
+  const {
+    exists = existsSync,
+    home = homedir(),
+    platform = process.platform,
+    env = process.env,
+  } = opts;
+  return Boolean(env.CODEBUDDY_INSIDERS_CDP_URL?.trim())
+    || hasStandaloneApp(CODEBUDDY_INSIDERS_APP_CANDIDATES, exists, home, platform, env);
+}
+
 /**
  * Build the driver for **one** standalone CodeBuddy channel.
  *
@@ -171,26 +221,9 @@ function createCodeBuddyDriver(kind: 'codebuddy' | 'codebuddy-insiders'): IdeDri
     ),
 
     hasLiveApp(exists, home, platform, env) {
-    // Slot split: the VSCode plugin host answers through its own slot's
-    // `hasLiveApp`; this predicate is the standalone IDE again (no plugin gate,
-    // so nothing here reads the real `homedir()` either).
-      if (platform === 'darwin') {
-        return appCandidates().some(
-          name => exists(`/Applications/${name}.app`) || exists(join(home, 'Applications', `${name}.app`)),
-        );
-      }
-      if (platform === 'win32') {
-      // ⚠️ `codeBuddyExeCandidates()` returns **all three** products' exes, so the
-      // Insiders slot would claim a stable install as its own (measured: a machine
-      // with only CodeBuddy CN installed reported both slots). Filter to this
-      // channel's own exe names.
-        const own = appCandidates().map(name => `${name}.exe`);
-        return codeBuddyExeCandidates(env, home)
-          .filter(p => own.some(exe => p.endsWith(`\\${exe}`)))
-          .some(exists);
-      }
-      return false;
+      return hasStandaloneApp(appCandidates(), exists, home, platform, env);
     },
+    ...(insiders ? { isEnabled: () => isCodeBuddyInsidersPresent() } : {}),
 
     bridgeOptions() {
     // Channel-scoped: the Insiders slot must never resolve/quit/reopen the stable
@@ -220,7 +253,9 @@ function createCodeBuddyDriver(kind: 'codebuddy' | 'codebuddy-insiders'): IdeDri
     // only when the attribution db proves it owns sessions, so a CLI-only projects
     // folder never shadows the legacy tree.
     openDiskAdapter: opts => openCodeBuddySource({ ...opts, ide: kind }),
-    hasContent: () => codeBuddyContentExists(kind),
+    hasContent: insiders
+      ? () => isCodeBuddyInsidersPresent() && codeBuddyJsonlShardExists()
+      : () => codeBuddyContentExists(kind),
     capabilities: { getPlanFull: false },
 
     windowMonitor: { otherWindowsRequireWsUrl: false },

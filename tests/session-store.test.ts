@@ -295,4 +295,58 @@ describe('SessionStore', () => {
     assert.equal(store.readSessionPage('agent-a', 's1', 'codebuddy', { limit: 200 })?.messages.length, 4);
     assert.equal(store.readSessionPage('agent-a', 's1', 'cursor', { limit: 0 })?.messages.length, 1, 'limit 下限 1');
   });
+
+  it('pruneSlotsNotIn deletes orphaned ide rows across sessions, messages, and session_seq atomically', () => {
+    const msg = (id: string, text = id): ChatElement => ({ type: 'human', id, flatIndex: 0, text, mentions: [] });
+    store.writeIndex('agent-a', [
+      meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's-cur' }, title: 'cur' }),
+      meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb' }, title: 'cb' }),
+      meta({ ref: { ide: 'codebuddy-insiders', workspaceId: 'ws', sessionId: 's-ins-1' }, title: 'ins1' }),
+    ]);
+    store.writeSession('agent-a', 's-cur', [msg('h1', 'cur')], 'cursor', 3);
+    store.writeSession('agent-a', 's-cb', [msg('h2', 'cb')], 'codebuddy', 3);
+    store.writeSession('agent-a', 's-ins-1', [msg('h3', 'ins1')], 'codebuddy-insiders', 3);
+    // Message+seq-only session with no row in `sessions` for this sessionId.
+    store.writeSession('agent-a', 's-ins-msg-only', [msg('h4', 'ins2')], 'codebuddy-insiders', 5);
+
+    // Another agent that has ONLY messages + session_seq rows (no `sessions` row at all) to prove all 3 tables are scanned.
+    store.writeSession('agent-c', 's-orphan', [msg('h5', 'orphan')], 'codebuddy-insiders', 4);
+
+    // Unrelated machine's codebuddy-insiders rows must stay untouched.
+    store.writeIndex('agent-b', [
+      meta({ ref: { ide: 'codebuddy-insiders', workspaceId: 'ws', sessionId: 's-b' }, title: 'b' }),
+    ]);
+    store.writeSession('agent-b', 's-b', [msg('hb', 'b')], 'codebuddy-insiders', 7);
+
+    const pruned = store.pruneSlotsNotIn('agent-a', new Set(['cursor', 'codebuddy']));
+    assert.deepEqual(pruned, ['codebuddy-insiders']);
+
+    assert.deepEqual(
+      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`).sort(),
+      ['codebuddy:s-cb', 'cursor:s-cur'],
+    );
+    assert.equal(store.readSession('agent-a', 's-ins-1', 'codebuddy-insiders'), null);
+    assert.equal(store.readSessionSeq('agent-a', 's-ins-1', 'codebuddy-insiders'), null);
+    assert.equal(store.readSession('agent-a', 's-ins-msg-only', 'codebuddy-insiders'), null);
+    assert.equal(store.readSessionSeq('agent-a', 's-ins-msg-only', 'codebuddy-insiders'), null);
+
+    // Kept slots on agent-a remain intact.
+    assert.equal(store.readSession('agent-a', 's-cur', 'cursor')?.[0].id, 'h1');
+    assert.equal(store.readSessionSeq('agent-a', 's-cur', 'cursor'), 3);
+    assert.equal(store.readSession('agent-a', 's-cb', 'codebuddy')?.[0].id, 'h2');
+    assert.equal(store.readSessionSeq('agent-a', 's-cb', 'codebuddy'), 3);
+
+    // agent-b remains completely intact.
+    assert.deepEqual(store.readIndex('agent-b').map(r => r.ref.sessionId), ['s-b']);
+    assert.equal(store.readSession('agent-b', 's-b', 'codebuddy-insiders')?.[0].id, 'hb');
+    assert.equal(store.readSessionSeq('agent-b', 's-b', 'codebuddy-insiders'), 7);
+
+    // Calling again is a no-op.
+    assert.deepEqual(store.pruneSlotsNotIn('agent-a', new Set(['cursor', 'codebuddy'])), []);
+
+    // Table scan independence: agent-c has no `sessions` row at all, yet messages + session_seq are still discovered & deleted.
+    assert.deepEqual(store.pruneSlotsNotIn('agent-c', new Set(['cursor', 'codebuddy'])), ['codebuddy-insiders']);
+    assert.equal(store.readSession('agent-c', 's-orphan', 'codebuddy-insiders'), null);
+    assert.equal(store.readSessionSeq('agent-c', 's-orphan', 'codebuddy-insiders'), null);
+  });
 });

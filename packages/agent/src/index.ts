@@ -12,7 +12,7 @@ import { IDE_KINDS, IDE_LABELS, SYNC_REASON_PATCH_GAP } from '../../protocol/src
 import { staticCliAcp } from './cli-capability.js';
 import { attachIdeCommandHandlers } from './command-router.js';
 import { loadConfig, loadSelectors } from './config.js';
-import { applyContentSource, codeBuddyHostShardExists, ContentLiveRuntime } from './content-runtime.js';
+import { applyContentSource, ContentLiveRuntime } from './content-runtime.js';
 import {
   loadWatermarks,
   mergeIde,
@@ -139,11 +139,10 @@ async function main(): Promise<void> {
    * Cheap + sqlite-free on purpose: this runs before the handshake.
    */
   const routableSlots = (): IdeKind[] => {
-    const out = new Set<IdeKind>(drivers.map(({ kind }) => kind));
-    if (codeBuddyHostShardExists('vscode'))
-      out.add('vscode');
-    if (codeBuddyHostShardExists('codebuddy'))
-      out.add('codebuddy');
+    const out = new Set<IdeKind>([
+      ...drivers.map(({ kind }) => kind),
+      ...contentDrivers().map(({ kind }) => kind),
+    ]);
     return IDE_KINDS.filter(kind => out.has(kind));
   };
   const declaredSlots = routableSlots();

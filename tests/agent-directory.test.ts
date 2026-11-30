@@ -1,6 +1,7 @@
 import type { SessionMeta } from '../packages/agent/src/sources/types.js';
 import type { AgentPlatform } from '../packages/protocol/src/index.js';
-import type { AgentSocket } from '../packages/server/src/agent-hub.js';
+import type { AgentSocket, SessionsIndexPayload } from '../packages/server/src/agent-hub.js';
+import type { AgentIdesState } from '../packages/server/src/ide.js';
 import type { ChatElement, CommandPayload, CommandResult } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -1057,6 +1058,172 @@ describe('AgentDirectory', () => {
     d.register(fakeSocket('sb'), { agentId: 'agent-b', hostname: 'B' });
     assert.equal(d.reorderMachines(['agent-b']), true);
     assert.deepEqual(d.listMachines().map(m => m.agentId), ['agent-b', 'agent-a'], '手动排过的在前，没排过的按注册顺序殿后');
+  });
+
+  describe('orphaned slot pruning on register', () => {
+    it('cleans up SQLite, contentIdes, missingSessionsAt and emits sessions:index + unconditional state:full when Linux contentOnly drops contentIdes to empty', () => {
+      sessionStore.writeIndex('agent-linux', [
+        { ...sessionMeta('s-ins'), ref: { ide: 'codebuddy-insiders', workspaceId: 'ws1', sessionId: 's-ins' } },
+      ]);
+      sessionStore.writeSession('agent-linux', 's-ins', [human('h1')], 'codebuddy-insiders', 2);
+
+      const s1 = fakeSocket('s1');
+      d.register(s1, {
+        agentId: 'agent-linux',
+        hostname: 'linux-box',
+        contentSource: true,
+        liveIdes: [],
+        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+      });
+      d.applySessionMissing(s1, { sessionId: 's-miss', ide: 'codebuddy-insiders' });
+
+      const indexEvents: Array<[string, SessionsIndexPayload]> = [];
+      const fullEvents: Array<[string, AgentIdesState]> = [];
+      d.on('sessions:index', (agentId: string, payload: SessionsIndexPayload) => indexEvents.push([agentId, payload]));
+      d.on('state:full', (agentId: string, state: AgentIdesState) => fullEvents.push([agentId, state]));
+
+      const s2 = fakeSocket('s2');
+      d.register(s2, {
+        agentId: 'agent-linux',
+        hostname: 'linux-box',
+        contentSource: true,
+        liveIdes: [],
+        slots: ['cursor', 'codebuddy'],
+      });
+
+      assert.deepEqual(sessionStore.readIndex('agent-linux'), []);
+      assert.equal(sessionStore.readSession('agent-linux', 's-ins', 'codebuddy-insiders'), null);
+      assert.equal(sessionStore.readSessionSeq('agent-linux', 's-ins', 'codebuddy-insiders'), null);
+
+      assert.equal(indexEvents.length, 1);
+      assert.equal(indexEvents[0][0], 'agent-linux');
+      assert.deepEqual(indexEvents[0][1], { sessions: [], reportedIdes: ['codebuddy-insiders'] });
+
+      assert.equal(fullEvents.length, 1);
+      assert.equal(fullEvents[0][0], 'agent-linux');
+      assert.equal(fullEvents[0][1].ides['codebuddy-insiders'], undefined);
+
+      const listed = d.listMachines().find(m => m.agentId === 'agent-linux')!;
+      assert.equal(listed.ides['codebuddy-insiders'], undefined);
+      assert.equal(listed.contentIdes, undefined);
+
+      // Verify missingSessionsAt for the pruned slot was cleared: if a future register restores that slot,
+      // handleSessionGet must ask the agent instead of short-circuiting with cached session:unavailable.
+      const s3 = fakeSocket('s3');
+      d.register(s3, {
+        agentId: 'agent-linux',
+        hostname: 'linux-box',
+        contentSource: true,
+        liveIdes: [],
+        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+      });
+      const browser = fakeSocket('browser');
+      d.handleSessionGet('agent-linux', { sessionId: 's-miss', ide: 'codebuddy-insiders' }, browser);
+      assert.equal(browser.events.some(([ev]) => ev === 'session:unavailable'), false);
+      assert.equal(s3.events.some(([ev]) => ev === 'session:get'), true);
+    });
+
+    it('removes orphaned live slot from latestState.ides on Mac re-register and emits state:full', () => {
+      const mac1 = fakeSocket('mac-1');
+      d.register(mac1, {
+        agentId: 'agent-mac',
+        hostname: 'MBP',
+        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+      });
+      d.applyFull(mac1, {
+        ides: {
+          'cursor': { ...emptyCursorState(), connected: true },
+          'codebuddy': { ...emptyCursorState(), connected: true },
+          'codebuddy-insiders': { ...emptyCursorState(), connected: true },
+        },
+      });
+
+      const fullEvents: Array<[string, AgentIdesState]> = [];
+      d.on('state:full', (agentId: string, state: AgentIdesState) => fullEvents.push([agentId, state]));
+
+      const mac2 = fakeSocket('mac-2');
+      d.register(mac2, {
+        agentId: 'agent-mac',
+        hostname: 'MBP',
+        slots: ['cursor', 'codebuddy'],
+      });
+
+      assert.equal(fullEvents.length, 1);
+      assert.equal(fullEvents[0][0], 'agent-mac');
+      assert.equal(fullEvents[0][1].ides['codebuddy-insiders'], undefined);
+      assert.equal(fullEvents[0][1].ides.cursor?.connected, true);
+      assert.equal(fullEvents[0][1].ides.codebuddy?.connected, true);
+
+      const outward = d.getStateOrEmpty('agent-mac');
+      assert.equal(outward.ides['codebuddy-insiders'], undefined);
+      assert.equal(outward.ides.cursor?.connected, true);
+      assert.equal(outward.ides.codebuddy?.connected, true);
+    });
+
+    it('never prunes for old agents omitting slots or sending empty slots', () => {
+      sessionStore.writeIndex('agent-compat', [
+        { ...sessionMeta('s-ins'), ref: { ide: 'codebuddy-insiders', workspaceId: 'ws1', sessionId: 's-ins' } },
+      ]);
+      sessionStore.writeSession('agent-compat', 's-ins', [human('h1')], 'codebuddy-insiders', 1);
+
+      const s1 = fakeSocket('s1');
+      d.register(s1, { agentId: 'agent-compat', hostname: 'compat-box' });
+      assert.equal(sessionStore.readIndex('agent-compat').length, 1);
+      assert.deepEqual(d.listMachines().find(m => m.agentId === 'agent-compat')?.contentIdes, ['codebuddy-insiders']);
+
+      const s2 = fakeSocket('s2');
+      d.register(s2, { agentId: 'agent-compat', hostname: 'compat-box', slots: [] });
+      assert.equal(sessionStore.readIndex('agent-compat').length, 1);
+      assert.deepEqual(d.listMachines().find(m => m.agentId === 'agent-compat')?.contentIdes, ['codebuddy-insiders']);
+    });
+
+    it('tolerates SQLite failure during pruneSlotsNotIn without aborting registration', () => {
+      sessionStore.writeIndex('agent-err', [
+        { ...sessionMeta('s-ins'), ref: { ide: 'codebuddy-insiders', workspaceId: 'ws1', sessionId: 's-ins' } },
+      ]);
+      const s1 = fakeSocket('s1');
+      d.register(s1, {
+        agentId: 'agent-err',
+        hostname: 'err-box',
+        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+      });
+      d.applyFull(s1, {
+        ides: {
+          'cursor': { ...emptyCursorState(), connected: true },
+          'codebuddy-insiders': { ...emptyCursorState(), connected: true },
+        },
+      });
+
+      const originalPrune = sessionStore.pruneSlotsNotIn.bind(sessionStore);
+      sessionStore.pruneSlotsNotIn = () => {
+        throw new Error('SQLITE_BUSY');
+      };
+
+      let changedCount = 0;
+      d.on('machines:changed', () => {
+        changedCount += 1;
+      });
+
+      try {
+        const s2 = fakeSocket('s2');
+        const result = d.register(s2, {
+          agentId: 'agent-err',
+          hostname: 'err-box',
+          slots: ['cursor', 'codebuddy'],
+        });
+        assert.equal(result, 'agent-err');
+        assert.equal(changedCount, 1);
+
+        const listed = d.listMachines().find(m => m.agentId === 'agent-err')!;
+        assert.equal(listed.contentIdes, undefined);
+        assert.equal(listed.ides['codebuddy-insiders'], undefined);
+        assert.equal(listed.ides.cursor?.connected, true);
+        assert.equal(d.getStateOrEmpty('agent-err').ides['codebuddy-insiders'], undefined);
+      }
+      finally {
+        sessionStore.pruneSlotsNotIn = originalPrune;
+      }
+    });
   });
 });
 

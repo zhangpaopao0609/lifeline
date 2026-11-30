@@ -262,6 +262,10 @@ export function bindSocket(): void {
 
   socket.on('state:full', (wire: StateFullWire) => {
     useIdesStore.getState().applyStateFull(wire);
+    const { selectedIde } = useIdesStore.getState();
+    const ui = useUiStore.getState();
+    if (ui.activeTarget.kind === 'ide' && ui.activeTarget.ide !== selectedIde)
+      ui.showIde(selectedIde);
     ensureLiveBody();
     reconcilePendingState();
   });

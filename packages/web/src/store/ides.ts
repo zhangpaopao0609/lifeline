@@ -12,6 +12,7 @@ import type { PendingSwitch } from './ui';
 import { create } from 'zustand';
 import { cdpIssueCopy } from '../lib/cdp-issue-copy';
 import { currentViewHint } from '../lib/view-state';
+import { visibleSlots } from '../lib/visible-slots';
 import { IDE_KINDS, parseIde } from '../net/protocol';
 
 /** Production app.js: a synthetic composer id is not a real session (DOM placeholder tab-N) */
@@ -407,6 +408,22 @@ interface IdesStore {
 /** Which IDE was last viewed (URL query > localStorage); fall back to cursor only when there is no record */
 const initialIde: IdeKind = currentViewHint().ide ?? 'cursor';
 
+/**
+ * Re-pick `selectedIde` when `state:full` arrives without the currently selected slot
+ * (e.g. `codebuddy-insiders` consolidated into `codebuddy`). Empty `ides` leaves it
+ * unchanged so a loading or offline gap does not jump tabs prematurely.
+ */
+export function recoverSelectedIde(
+  selectedIde: IdeKind,
+  ides: Partial<Record<IdeKind, CursorState>>,
+): IdeKind {
+  if (Object.keys(ides).length === 0 || ides[selectedIde])
+    return selectedIde;
+  if (selectedIde === 'codebuddy-insiders' && ides.codebuddy)
+    return 'codebuddy';
+  return visibleSlots(Object.keys(ides))[0] ?? selectedIde;
+}
+
 export const useIdesStore = create<IdesStore>()(set => ({
   ides: {},
   selectedIde: initialIde,
@@ -420,7 +437,7 @@ export const useIdesStore = create<IdesStore>()(set => ({
       if (slot)
         ides[ide] = sanitizeIncomingLive(slot) as CursorState;
     }
-    set({ ides });
+    set(s => ({ ides, selectedIde: recoverSelectedIde(s.selectedIde, ides) }));
   },
 
   markLocalActive: (ide, windowId, composerId) => {
