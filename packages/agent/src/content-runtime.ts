@@ -11,12 +11,15 @@ import type { ChatElement } from './types.js';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isCodeBuddyIde } from '../../protocol/src/ide.js';
 import {
   pruneWatermarks,
 
   WATERMARK_MAX_HEADERS,
 } from './content-watermark.js';
 import { CodeBuddyAdapter } from './sources/codebuddy-adapter.js';
+import { CODEBUDDY_DB_DEFAULT, CODEBUDDY_JSONL_ROOT_DEFAULT, CodeBuddyJsonlAdapter } from './sources/codebuddy-jsonl-adapter.js';
+import { CompositeContentSource } from './sources/composite-content-source.js';
 import { CursorAdapter } from './sources/cursor-adapter.js';
 import { timingLastBubble, timingLog } from './timing-log.js';
 import { codeBuddyDataRoot, cursorVscdbPath } from './win-paths.js';
@@ -70,6 +73,9 @@ export function defaultCodeBuddyRoot(
  * A unit test pins "constant === calling the function with defaults"; do not
  * revert to hardcoding.
  */
+/** The one CodeBuddy slot kind this file accepts (`vscode` = plugin host). */
+export type CodeBuddySlotKind = 'codebuddy' | 'codebuddy-insiders' | 'vscode';
+
 export const DEFAULT_CURSOR_VSCDB = defaultCursorVscdb();
 export const DEFAULT_CODEBUDDY_ROOT = defaultCodeBuddyRoot();
 
@@ -84,7 +90,7 @@ export const DEFAULT_CODEBUDDY_ROOT = defaultCodeBuddyRoot();
  * nor answers `session:missing`, so the page sits on a skeleton forever.
  */
 export function codeBuddyHostShardExists(
-  ide: 'codebuddy' | 'vscode',
+  ide: CodeBuddySlotKind,
   root = DEFAULT_CODEBUDDY_ROOT,
 ): boolean {
   const hostDir = ide === 'vscode' ? 'VSCode' : 'CodeBuddyIDE';
@@ -100,6 +106,40 @@ export function codeBuddyHostShardExists(
     return false;
   }
   return false;
+}
+
+/**
+ * Slot gate for the **standalone IDE** across both storage generations.
+ *
+ * A 1.122 machine has an empty (frozen) legacy tree but real sessions under
+ * `~/.codebuddy/projects`, so `codeBuddyHostShardExists` alone would switch the
+ * whole content side off there — no runtime, no projection, and the page waits
+ * on a skeleton forever. Either source counts.
+ */
+export function codeBuddyContentExists(ide: CodeBuddySlotKind): boolean {
+  if (codeBuddyHostShardExists(ide))
+    return true;
+  // The JSONL runtime belongs to the **standalone IDE** only — both channels,
+  // since 1.122 is the Insiders line but the runtime folder is shared. The VSCode
+  // plugin host keeps the legacy tree.
+  if (!isCodeBuddyIde(ide))
+    return false;
+  return codeBuddyJsonlShardExists();
+}
+
+/**
+ * Does the **new** CodeBuddy history generation have a shard here? Cheap +
+ * sqlite-free on purpose (same contract as `codeBuddyHostShardExists`): projects
+ * root + attribution db presence. The db is written by the 1.122+ IDE runtime, so
+ * its existence — not the projects folder's, which the `codebuddy` CLI also
+ * populates — is what makes a JSONL slot worth probing further. Actual session
+ * attribution happens in the adapter via `conversations.runtime_provider`.
+ */
+export function codeBuddyJsonlShardExists(
+  jsonlRoot: string = CODEBUDDY_JSONL_ROOT_DEFAULT,
+  dbPath: string = CODEBUDDY_DB_DEFAULT,
+): boolean {
+  return existsSync(jsonlRoot) && existsSync(dbPath);
 }
 
 /** Open Cursor's state.vscdb. On failure: log and return null — never crash. */
@@ -120,7 +160,7 @@ export function tryOpenCursorAdapter(
 /** Open CodeBuddy JSON history. Missing root: warn and return null — never throw. */
 export function tryOpenCodeBuddyAdapter(
   root = DEFAULT_CODEBUDDY_ROOT,
-  opts?: { includeProcess?: boolean; ide?: 'codebuddy' | 'vscode' },
+  opts?: { includeProcess?: boolean; ide?: CodeBuddySlotKind },
 ): CodeBuddyAdapter | null {
   try {
     if (!existsSync(root)) {
@@ -134,6 +174,105 @@ export function tryOpenCodeBuddyAdapter(
     console.warn(`[content-live] Failed to open CodeBuddy history at ${root}: ${message}`);
     return null;
   }
+}
+
+/**
+ * Open CodeBuddy's JSONL history. Missing root: return null — never throw.
+ *
+ * The adapter is opened **even when it currently owns nothing**, and that is the
+ * 2026-11-19 incident fix: ownership is enforced at **read time** (`providers`
+ * set + no readable attribution db = nothing is provably ours, see
+ * `keepByProvider`), so a projects folder full of CLI transcripts contributes an
+ * empty source instead of shadowing the legacy tree — and a db that appears
+ * after agent startup (first 1.122 conversation, restored file) starts feeding
+ * the census on the next tick without a restart. Gating at open time would
+ * freeze the slot empty until the agent restarts.
+ */
+export function tryOpenCodeBuddyJsonlAdapter(
+  root: string = CODEBUDDY_JSONL_ROOT_DEFAULT,
+  opts: {
+    includeProcess?: boolean;
+    providers?: readonly string[];
+    dbPath?: string;
+    ide?: 'codebuddy' | 'codebuddy-insiders';
+  } = {},
+): CodeBuddyJsonlAdapter | null {
+  try {
+    if (!existsSync(root))
+      return null;
+    return new CodeBuddyJsonlAdapter(root, opts);
+  }
+  catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[content-live] Failed to open CodeBuddy JSONL history at ${root}: ${message}`);
+    return null;
+  }
+}
+
+/**
+ * `runtime_provider` values that identify each channel's writer (measured 2026-11-13).
+ * Both channels write into the **same** `~/.codebuddy/projects` folder, so the
+ * attribution db is the only place that records the writer — the slot → providers
+ * mapping therefore lives here, next to the source picker.
+ */
+export const CODEBUDDY_PROVIDERS: Record<'codebuddy' | 'codebuddy-insiders', readonly string[]> = {
+  // Pre-1.122 standalone IDE (also the intl build's runtime).
+  'codebuddy': ['codebuddy-ide-4'],
+  // The 1.122 Insiders runtime.
+  'codebuddy-insiders': ['cbc'],
+};
+
+export interface OpenCodeBuddySourceOpts {
+  includeProcess?: boolean;
+  ide?: CodeBuddySlotKind;
+  /** Injectable roots/db for tests; production uses the platform defaults. */
+  jsonlRoot?: string;
+  jsonRoot?: string;
+  dbPath?: string;
+}
+
+/**
+ * The ONE place a CodeBuddy content adapter gets opened, across BOTH history
+ * generations: the legacy JSON tree (`CodeBuddyExtension/Data`) and the 1.122+
+ * JSONL folder (`~/.codebuddy/projects`).
+ *
+ * The JSONL side is **always opened when its root exists**, and enforces
+ * ownership at **read time**: with `providers` set and no readable attribution
+ * db, nothing is provably ours, so it answers empty instead of listing the
+ * `codebuddy` CLI transcripts that share the folder. Never gate the *listing* on
+ * "the folder has any transcripts": on a machine with a pre-1.122 IDE the
+ * unfiltered folder claimed the slot and every IDE session answered
+ * `session:missing` (2026-11-19 incident: CLI transcripts in
+ * `~/.codebuddy/projects` shadowed the legacy tree holding all the IDE chats).
+ * Opening instead of gating also means a db that appears after agent startup
+ * heals without a restart.
+ *
+ * When both generations hold sessions the composite answers for both, so a
+ * pre-upgrade session stays readable after the IDE moves to the JSONL runtime.
+ *
+ * The VSCode plugin host keeps the legacy tree: the JSONL runtime belongs to the
+ * standalone IDE, so a `vscode` slot must not surface the IDE's new sessions.
+ */
+export function openCodeBuddySource(opts?: OpenCodeBuddySourceOpts): ContentSource | null {
+  const ide = opts?.ide ?? 'codebuddy';
+  const jsonRoot = opts?.jsonRoot ?? DEFAULT_CODEBUDDY_ROOT;
+  // No data root at all: skip the attempt (no "history root missing" warning on
+  // a 1.122-only box). A root that exists but holds no shard still opens — an
+  // empty source reports `ok` + an empty list, not an error banner.
+  const legacy = existsSync(jsonRoot)
+    ? tryOpenCodeBuddyAdapter(jsonRoot, { includeProcess: opts?.includeProcess, ide })
+    : null;
+  if (!isCodeBuddyIde(ide))
+    return legacy;
+  const jsonl = tryOpenCodeBuddyJsonlAdapter(opts?.jsonlRoot, {
+    includeProcess: opts?.includeProcess,
+    providers: CODEBUDDY_PROVIDERS[ide],
+    ide,
+    dbPath: opts?.dbPath,
+  });
+  if (legacy && jsonl)
+    return new CompositeContentSource([legacy, jsonl]);
+  return jsonl ?? legacy;
 }
 
 /** Mark the outgoing CursorState when the disk source is down; probe once on success. */

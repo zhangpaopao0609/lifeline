@@ -25,6 +25,7 @@ import {
   CODEBUDDY_IMAGE_NAMES,
   codeBuddyExeCandidates,
   findIdeExe,
+  installedCodeBuddyImageNames,
   VSCODE_APP_PATHS_EXES,
 
   VSCODE_IMAGE_NAME,
@@ -36,8 +37,26 @@ const execFile = promisify(execFileCb);
 const QUIT_WAIT_MS = 25_000;
 const QUIT_POLL_MS = 250;
 
-/** First installed product wins: Chinese build, then international. */
+/**
+ * Standalone CodeBuddy desktop apps, in preference order: Chinese stable, then
+ * international, then the Chinese **Insiders** channel (measured 2026-11-13,
+ * `/Applications/CodeBuddy CN Insiders.app`, bundle id
+ * `com.tencent.codebuddycn.insiders`, product version 1.122.1).
+ *
+ * Insiders is deliberately last: it is a **second, simultaneously installable**
+ * channel, but when both exist the stable build is what the user works in, and
+ * the slot can only drive one (`isStartingNewerThan`-style hijack between two
+ * installs is out of scope). Reopen picks whichever this list — and therefore
+ * `isRunning` — resolved, so a machine with only Insiders still works.
+ */
 export const CODEBUDDY_APP_CANDIDATES = ['CodeBuddy CN', 'CodeBuddy'] as const;
+
+/**
+ * The Insiders channel is its **own** app name list: the `codebuddy` slot and the
+ * `codebuddy-insiders` slot run side by side, so neither may resolve, quit or
+ * reopen the other's bundle (`isRunning` is derived from the same list).
+ */
+export const CODEBUDDY_INSIDERS_APP_CANDIDATES = ['CodeBuddy CN Insiders'] as const;
 
 export interface CodeBuddyCdpRelaunchDeps {
   platform: NodeJS.Platform;
@@ -59,8 +78,11 @@ export interface CodeBuddyCdpRelaunchDeps {
   log: (msg: string) => void;
 }
 
-export function resolveCodeBuddyAppName(exists: (p: string) => boolean = existsSync): string | null {
-  for (const name of CODEBUDDY_APP_CANDIDATES) {
+export function resolveCodeBuddyAppName(
+  exists: (p: string) => boolean = existsSync,
+  candidates: readonly string[] = CODEBUDDY_APP_CANDIDATES,
+): string | null {
+  for (const name of candidates) {
     if (exists(`/Applications/${name}.app`))
       return name;
   }
@@ -122,8 +144,8 @@ function isNamedCodeBuddyRunning(name: string): boolean {
   return isDarwinProcessRunning(codeBuddyMainProcessPattern(name));
 }
 
-export function isCodeBuddyRunningDarwin(): boolean {
-  return CODEBUDDY_APP_CANDIDATES.some(isNamedCodeBuddyRunning);
+export function isCodeBuddyRunningDarwin(candidates: readonly string[] = CODEBUDDY_APP_CANDIDATES): boolean {
+  return candidates.some(isNamedCodeBuddyRunning);
 }
 
 /** VSCode main process (CodeBuddy plugin host) — same suffix-match shape as the CodeBuddy products. */
@@ -146,8 +168,11 @@ export interface FamilyQuitTarget {
  * (never quit VSCode while a CodeBuddy IDE is the one without the port), else
  * VSCode when it hosts the plugin. `null` = nothing to quit.
  */
-export function pickCodeBuddyFamilyQuitTargetDarwin(vscodePlugin: boolean): FamilyQuitTarget | null {
-  const running = CODEBUDDY_APP_CANDIDATES.find(isNamedCodeBuddyRunning);
+export function pickCodeBuddyFamilyQuitTargetDarwin(
+  vscodePlugin: boolean,
+  candidates: readonly string[] = CODEBUDDY_APP_CANDIDATES,
+): FamilyQuitTarget | null {
+  const running = candidates.find(isNamedCodeBuddyRunning);
   if (running)
     return { app: running, vscode: false };
   if (vscodePlugin && isVscodeRunningDarwin())
@@ -162,8 +187,9 @@ export function pickCodeBuddyFamilyQuitTargetDarwin(vscodePlugin: boolean): Fami
  */
 export async function quitCodeBuddyFamilyDarwin(
   vscodePlugin: boolean,
+  candidates: readonly string[] = CODEBUDDY_APP_CANDIDATES,
 ): Promise<{ ok: boolean; app: string | null }> {
-  const target = pickCodeBuddyFamilyQuitTargetDarwin(vscodePlugin);
+  const target = pickCodeBuddyFamilyQuitTargetDarwin(vscodePlugin, candidates);
   if (!target)
     return { ok: true, app: null };
   try {
@@ -184,16 +210,29 @@ export async function quitCodeBuddyFamilyDarwin(
 }
 
 /**
- * Family reopen: the product we just quit, else the first installed CodeBuddy
+ * Family reopen: **the product we just quit**, else the first installed CodeBuddy
  * IDE, else plugin-hosting VSCode. Quitting VSCode and reopening CodeBuddy (or
  * the reverse) would be worse than not self-healing at all.
+ *
+ * ⚠️ With more than one standalone channel installed, "first installed" is a
+ * **different app** from the one we quit — quitting CodeBuddy CN Insiders and
+ * reopening CodeBuddy CN leaves the user's editor closed and a different one
+ * open, and the slot then chases the wrong bundle forever. `lastQuitApp` is
+ * therefore the primary input; the candidate order is only the fallback for
+ * "nothing was running" (a cold `lifeline start`).
  */
 export async function openCodeBuddyFamilyWithCdpDarwin(
   port: number,
-  opts: { lastQuitVscode?: boolean; vscodePlugin: boolean },
+  opts: {
+    lastQuitVscode?: boolean;
+    lastQuitApp?: string | null;
+    vscodePlugin: boolean;
+    appCandidates?: readonly string[];
+  },
 ): Promise<void> {
   const app = (opts.lastQuitVscode ? VSCODE_APP_NAME : null)
-    ?? resolveCodeBuddyAppName()
+    ?? opts.lastQuitApp
+    ?? resolveCodeBuddyAppName(undefined, opts.appCandidates ?? CODEBUDDY_APP_CANDIDATES)
     ?? (opts.vscodePlugin ? VSCODE_APP_NAME : null);
   if (!app)
     return;
@@ -208,14 +247,33 @@ export async function openCodeBuddyFamilyWithCdpDarwin(
  * plugin gate (`defaultCodeBuddyCdpRelaunchDeps` owns it — no default IO here so
  * tests stay deterministic).
  */
-export function isCodeBuddyRunningWin(deps: WinProcDeps = {}, opts: { vscodePlugin?: boolean } = {}): boolean {
-  const images = codeBuddyFamilyImageNames(opts.vscodePlugin === true);
+export function isCodeBuddyRunningWin(
+  deps: WinProcDeps = {},
+  opts: { vscodePlugin?: boolean; images?: readonly string[] } = {},
+): boolean {
+  const images = codeBuddyFamilyImageNames(opts.vscodePlugin === true, opts.images);
   return images.some(n => isProcessRunningWin(n, deps));
 }
 
 /** Family image names: both CodeBuddy products, plus `Code.exe` when plugin-gated in. */
-export function codeBuddyFamilyImageNames(vscodePlugin: boolean): string[] {
-  return vscodePlugin ? [...CODEBUDDY_IMAGE_NAMES, VSCODE_IMAGE_NAME] : [...CODEBUDDY_IMAGE_NAMES];
+/**
+ * Image names for **one** channel, plus `Code.exe` when the plugin gate is on.
+ *
+ * ⚠️ `images` must be the channel's own (`appCandidates` → `<name>.exe`). Both
+ * standalone products can run at once and each has its own slot, so the global
+ * three-product list makes one slot see the other's process as "running" and
+ * `taskkill` it — the Windows twin of the macOS bundle leak.
+ */
+export function codeBuddyFamilyImageNames(
+  vscodePlugin: boolean,
+  images: readonly string[] = CODEBUDDY_IMAGE_NAMES,
+): string[] {
+  return vscodePlugin ? [...images, VSCODE_IMAGE_NAME] : [...images];
+}
+
+/** Exe names for a channel, from its app names (`CodeBuddy CN` → `CodeBuddy CN.exe`). */
+export function imageNamesOf(apps: readonly string[]): string[] {
+  return apps.map(name => `${name}.exe`);
 }
 
 /**
@@ -232,8 +290,9 @@ export function codeBuddyFamilyImageNames(vscodePlugin: boolean): string[] {
 export function pickCodeBuddyQuitImagesWin(
   isRunning: (image: string) => boolean,
   vscodePlugin: boolean,
+  images: readonly string[] = CODEBUDDY_IMAGE_NAMES,
 ): string[] {
-  const codebuddy = CODEBUDDY_IMAGE_NAMES.filter(isRunning);
+  const codebuddy = images.filter(isRunning);
   if (codebuddy.length > 0)
     return codebuddy;
   // `Code.exe` joins only through the gate: an ungated quit would close plain
@@ -259,6 +318,8 @@ export function createWinFamilyQuit(opts: {
   vscodePlugin: boolean;
   isRunning: (image: string) => boolean;
   quit: (images: readonly string[]) => Promise<boolean>;
+  /** This channel's own exe names (default: all products, for legacy callers). */
+  images?: readonly string[];
 }): { quit: () => Promise<boolean>; lastQuitVscode: () => boolean } {
   let lastQuitVscode = false;
   return {
@@ -267,7 +328,7 @@ export function createWinFamilyQuit(opts: {
       // One detection, two uses: what to kill, and which product to reopen. Two
       // separate probes can disagree (a process exiting in between) and reopen the
       // wrong product.
-      const images = pickCodeBuddyQuitImagesWin(opts.isRunning, opts.vscodePlugin);
+      const images = pickCodeBuddyQuitImagesWin(opts.isRunning, opts.vscodePlugin, opts.images);
       lastQuitVscode = images.length === 1 && images[0] === VSCODE_IMAGE_NAME;
       if (images.length === 0)
         return true;
@@ -278,11 +339,17 @@ export function createWinFamilyQuit(opts: {
 
 export function defaultFindCodeBuddyExe(
   deps: ExeLookupDeps = {},
-  opts: { vscodePlugin?: boolean } = {},
+  opts: { vscodePlugin?: boolean; images?: readonly string[] } = {},
 ): string | undefined {
   const vscodePlugin = opts.vscodePlugin === true;
+  // `codeBuddyExeCandidates()` lists every product's install path; narrow it to
+  // this channel, or the Insiders slot finds (and later relaunches) the stable exe.
+  const own = opts.images;
+  const candidates = codeBuddyExeCandidates().filter(
+    p => !own || own.some(exe => p.toLowerCase().endsWith(`\\${exe.toLowerCase()}`)),
+  );
   return findIdeExe(
-    [...codeBuddyExeCandidates(), ...(vscodePlugin ? vscodeExeCandidates() : [])],
+    [...candidates, ...(vscodePlugin ? vscodeExeCandidates() : [])],
     [...CODEBUDDY_APP_PATHS_EXES, ...(vscodePlugin ? VSCODE_APP_PATHS_EXES : [])],
     {
       queryRegistry: defaultQueryRegistry,
@@ -309,11 +376,28 @@ export async function openCodeBuddyWithCdpWin(
   );
 }
 
-export function defaultCodeBuddyCdpRelaunchDeps(opts: { exeTtlMs?: number; vscodePlugin?: boolean } = {}): CodeBuddyCdpRelaunchDeps {
+export function defaultCodeBuddyCdpRelaunchDeps(
+  opts: { exeTtlMs?: number; vscodePlugin?: boolean; appCandidates?: readonly string[] } = {},
+): CodeBuddyCdpRelaunchDeps {
   const win = process.platform === 'win32';
   const vscodePlugin = opts.vscodePlugin ?? vscodeCodeBuddyPluginInstalled();
+  /** Channel-scoped: quit/open/isRunning all read this same list, or the slots fight. */
+  const apps = opts.appCandidates ?? CODEBUDDY_APP_CANDIDATES;
+  /**
+   * This channel's exe names — what "the product is running" and "quit it" mean
+   * here.
+   *
+   * On Windows keep only images a real install owns: `tasklist`/`taskkill` match
+   * image names case-insensitively, so an uninstalled `CodeBuddy.exe` can only be
+   * the CodeBuddy CLI (`codebuddy.exe`) — quitting it would kill the user's CLI
+   * session. Falls back to the loose list when nothing is inventoried.
+   */
+  const installed = win ? installedCodeBuddyImageNames() : undefined;
+  const images = installed
+    ? imageNamesOf(apps).filter(i => installed.includes(i))
+    : imageNamesOf(apps);
   const resolveExe = memoizeExeWithTtl(
-    (deps?: ExeLookupDeps) => defaultFindCodeBuddyExe(deps, { vscodePlugin }),
+    (deps?: ExeLookupDeps) => defaultFindCodeBuddyExe(deps, { vscodePlugin, images }),
     opts.exeTtlMs ?? 60_000,
   );
 
@@ -328,7 +412,9 @@ export function defaultCodeBuddyCdpRelaunchDeps(opts: { exeTtlMs?: number; vscod
         // No `isRunning` here on purpose: `quitProcessWin` derives the poll from the
         // images it killed. An independent predicate is what let a live `Code.exe`
         // hold the poll true forever (`skipped-quit-pending`, never relaunched).
-        quit: images => quitProcessWin(images),
+        quit: killed => quitProcessWin(killed),
+        // Channel-scoped: never a kill set spanning both standalone products.
+        images,
       })
     : null;
 
@@ -339,24 +425,32 @@ export function defaultCodeBuddyCdpRelaunchDeps(opts: { exeTtlMs?: number; vscod
    * (Windows gets the same handoff from `createWinFamilyQuit`.)
    */
   let lastQuitVscode = false;
+  /** The standalone app the last quit closed (Insiders / CN / intl), if any. */
+  let lastQuitApp: string | null = null;
 
   return {
     platform: process.platform,
     now: () => Date.now(),
     isCodeBuddyRunning: win
-      ? () => isCodeBuddyRunningWin(undefined, { vscodePlugin })
-      : () => isCodeBuddyFamilyRunningDarwin(vscodePlugin),
+      // Channel-scoped: the global three-product image list made the Insiders slot
+      // treat a running stable build as its own (Windows twin of the bundle leak).
+      ? () => isCodeBuddyRunningWin(undefined, { vscodePlugin, images })
+      : () => isCodeBuddyRunningDarwin(apps) || (vscodePlugin && isVscodeRunningDarwin()),
     // macOS only (same rationale as Cursor): ShipIt resident = staged update waiting.
     // VSCode is deliberately absent: its macOS builds do not use Squirrel/ShipIt.
     isCodeBuddyUpdaterRunning: win
       ? undefined
-      : () => CODEBUDDY_APP_CANDIDATES.some(name => isIdeUpdaterRunningDarwin(name)),
+      : () => apps.some(name => isIdeUpdaterRunningDarwin(name)),
     canRelaunch: win ? () => resolveExe() !== undefined : undefined,
     quitCodeBuddy: winQuit
       ? winQuit.quit
       : async () => {
-        const { ok, app } = await quitCodeBuddyFamilyDarwin(vscodePlugin);
+        const { ok, app } = await quitCodeBuddyFamilyDarwin(vscodePlugin, apps);
         lastQuitVscode = app !== null && app === VSCODE_APP_NAME;
+        // Remember **which** standalone app was closed: with CN, intl and
+        // Insiders all installable side by side, "first installed" is not
+        // necessarily the one we just quit.
+        lastQuitApp = app !== null && !lastQuitVscode ? app : null;
         return ok;
       },
     openCodeBuddyWithCdp: win
@@ -373,7 +467,7 @@ export function defaultCodeBuddyCdpRelaunchDeps(opts: { exeTtlMs?: number; vscod
           return resolveExe();
         },
       }, { vscodePlugin })
-      : p => openCodeBuddyFamilyWithCdpDarwin(p, { lastQuitVscode, vscodePlugin }),
+      : p => openCodeBuddyFamilyWithCdpDarwin(p, { lastQuitVscode, lastQuitApp, vscodePlugin, appCandidates: apps }),
     log: msg => console.log(`[cdp-bridge] ${msg}`),
   };
 }

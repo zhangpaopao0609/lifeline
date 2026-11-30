@@ -165,10 +165,16 @@ argv_stripped=0
 for argv_path in \
   "$HOME/.cursor/argv.json" \
   "$HOME/.config/Cursor/argv.json" \
+  "$HOME/.vscode/argv.json" \
+  "$HOME/.codebuddycn/argv.json" \
+  "$HOME/.codebuddy/argv.json" \
+  "$HOME/.codebuddycn-insiders/argv.json" \
   "$HOME/Library/Application Support/CodeBuddy CN/argv.json" \
   "$HOME/Library/Application Support/CodeBuddy/argv.json" \
+  "$HOME/Library/Application Support/CodeBuddy CN Insiders/argv.json" \
   "$HOME/.config/CodeBuddy CN/argv.json" \
-  "$HOME/.config/CodeBuddy/argv.json"
+  "$HOME/.config/CodeBuddy/argv.json" \
+  "$HOME/.config/CodeBuddy CN Insiders/argv.json"
 do
   if strip_managed_cdp_argv "$argv_path"; then
     argv_stripped=$((argv_stripped + 1))

@@ -70,7 +70,7 @@ interface LocatedSession {
 const SCHEMA_FP = 'index.messages+requests;file.message+extra';
 
 export class CodeBuddyAdapter implements ContentSource {
-  readonly ide: 'codebuddy' | 'vscode';
+  readonly ide: 'codebuddy' | 'codebuddy-insiders' | 'vscode';
   readonly rootPath: string;
   private readonly includeProcess: boolean;
   /** Which extension-host directory this adapter scans (see the host-dir note). */
@@ -86,7 +86,7 @@ export class CodeBuddyAdapter implements ContentSource {
      * `'vscode'` scans `VSCode/`. Defaults to the standalone IDE's shard —
      * callers that don't pass it only ever meant the IDE.
      */
-    ide?: 'codebuddy' | 'vscode';
+    ide?: 'codebuddy' | 'codebuddy-insiders' | 'vscode';
   }) {
     this.rootPath = rootPath;
     this.includeProcess = opts?.includeProcess !== false;

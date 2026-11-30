@@ -10,11 +10,13 @@ import {
   resetDarwinProcessCache,
 } from '../packages/agent/src/cdp/relaunch-engine.js';
 import {
-
+  CODEBUDDY_APP_CANDIDATES,
+  CODEBUDDY_INSIDERS_APP_CANDIDATES,
   codeBuddyFamilyImageNames,
   createCodeBuddyCdpRelauncher,
   createWinFamilyQuit,
   defaultFindCodeBuddyExe,
+  imageNamesOf,
   isCodeBuddyMainCommand,
   isCodeBuddyRunningWin,
   openCodeBuddyWithCdpWin,
@@ -124,8 +126,8 @@ describe('isCodeBuddyRunningWin', () => {
 
 describe('codeBuddyFamilyImageNames', () => {
   it('gates Code.exe into the family image list', () => {
-    assert.deepEqual(codeBuddyFamilyImageNames(false), ['CodeBuddy CN.exe', 'CodeBuddy.exe']);
-    assert.deepEqual(codeBuddyFamilyImageNames(true), ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'Code.exe']);
+    assert.deepEqual(codeBuddyFamilyImageNames(false), ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe']);
+    assert.deepEqual(codeBuddyFamilyImageNames(true), ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe', 'Code.exe']);
   });
 });
 
@@ -405,5 +407,49 @@ describe('isDarwinProcessRunning', () => {
     });
     assert.equal(isIdeUpdaterRunningDarwin('Cursor', { run }), true);
     assert.equal(isIdeUpdaterRunningDarwin('CodeBuddy', { run }), false);
+  });
+});
+
+/**
+ * Two standalone channels can run side by side on Windows, each with its own slot.
+ * Every Windows helper must therefore take the channel's **own** exe names:
+ * passing the global three-product list made one slot see the other's process as
+ * "running", and `taskkill` then closed the user's other IDE.
+ */
+describe('Windows channel isolation', () => {
+  const stable = imageNamesOf(CODEBUDDY_APP_CANDIDATES);
+  const insiders = imageNamesOf(CODEBUDDY_INSIDERS_APP_CANDIDATES);
+
+  const tasklistFor = (running: readonly string[]) => ({
+    run: (_cmd: string, args: string[]) => {
+      const img = args[1]!.replace('IMAGENAME eq ', '');
+      const hit = running.some(n => n.toLowerCase() === img.toLowerCase());
+      return { status: 0, stdout: hit ? `"${img}","1234"` : 'INFO: No tasks are running', stderr: '' };
+    },
+  });
+
+  it('derives image names from the channel app list', () => {
+    assert.deepEqual(stable, ['CodeBuddy CN.exe', 'CodeBuddy.exe']);
+    assert.deepEqual(insiders, ['CodeBuddy CN Insiders.exe']);
+  });
+
+  it('does not see the other channel as running', () => {
+    const onlyStable = tasklistFor(['CodeBuddy CN.exe']) as never;
+    const onlyInsiders = tasklistFor(['CodeBuddy CN Insiders.exe']) as never;
+    assert.equal(isCodeBuddyRunningWin(onlyStable, { images: stable }), true);
+    assert.equal(isCodeBuddyRunningWin(onlyStable, { images: insiders }), false);
+    assert.equal(isCodeBuddyRunningWin(onlyInsiders, { images: stable }), false);
+    assert.equal(isCodeBuddyRunningWin(onlyInsiders, { images: insiders }), true);
+  });
+
+  it('quits only its own exe when both products are running', () => {
+    const both = (n: string) => ['CodeBuddy CN.exe', 'CodeBuddy CN Insiders.exe'].includes(n);
+    assert.deepEqual(pickCodeBuddyQuitImagesWin(both, false, stable), ['CodeBuddy CN.exe']);
+    assert.deepEqual(pickCodeBuddyQuitImagesWin(both, false, insiders), ['CodeBuddy CN Insiders.exe']);
+  });
+
+  it('keeps Code.exe gated per channel', () => {
+    assert.deepEqual(codeBuddyFamilyImageNames(false, insiders), ['CodeBuddy CN Insiders.exe']);
+    assert.deepEqual(codeBuddyFamilyImageNames(true, insiders), ['CodeBuddy CN Insiders.exe', 'Code.exe']);
   });
 });

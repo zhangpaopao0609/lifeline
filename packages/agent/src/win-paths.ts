@@ -95,16 +95,22 @@ export function cursorActivePortFileCandidates(env: WinEnv = process.env, home: 
 }
 
 /**
- * CodeBuddy has two product names (CN / international); **use whichever
- * userDataDir is installed**.
+ * CodeBuddy desktop channel names, in preference order: Chinese stable, then
+ * international, then the Chinese **Insiders** channel.
  *
  * CN first: machines in CN measured the CN build
  * (`--user-data-dir=%APPDATA%\CodeBuddy CN`), same order as macOS
  * `CODEBUDDY_APP_CANDIDATES`.
- * **Keep both names**: uninstall must clean the other copy too, and a
- * rename / edition switch will not miss.
+ * **Keep every name**: uninstall must clean the other copies too, and a
+ * rename / edition switch will not miss. Insiders is a *second* installable
+ * channel, not a replacement — see `CODEBUDDY_APP_CANDIDATES`.
+ *
+ * ⚠️ Windows Insiders was **not** measured (no Windows machine here): the names
+ * follow the macOS bundle (`CodeBuddy CN Insiders`, installer image
+ * `CodeBuddy CN Insiders.exe`). A wrong guess only costs a miss, which is the
+ * same asymmetry as the rest of this table.
  */
-export const CODEBUDDY_PRODUCT_NAMES = ['CodeBuddy CN', 'CodeBuddy'] as const;
+export const CODEBUDDY_PRODUCT_NAMES = ['CodeBuddy CN', 'CodeBuddy', 'CodeBuddy CN Insiders'] as const;
 
 export function codeBuddyUserDataDirs(env: WinEnv = process.env, home: string = homedir()): string[] {
   return CODEBUDDY_PRODUCT_NAMES.map(n => win32.join(appDataDir(env, home), n));
@@ -183,15 +189,53 @@ export function codeBuddyExeCandidates(env: WinEnv = process.env, home: string =
   return out;
 }
 
+/**
+ * Image names that a **real IDE install** can own on this machine.
+ *
+ * The CodeBuddy *CLI* is `codebuddy.exe` (`%LOCALAPPDATA%\codebuddy\bin`), and
+ * Windows `tasklist` / `taskkill` match image names case-insensitively — so the
+ * bare `CodeBuddy.exe` entry also matches the CLI. Quitting "the IDE" then
+ * kills the user's running CLI session. An image nobody installed must never be
+ * a quit target: if the international build is absent, `CodeBuddy.exe` can only
+ * be the CLI.
+ *
+ * Returns `undefined` when nothing is found, so callers can fall back to the
+ * loose list instead of losing self-heal on a machine we failed to inventory.
+ */
+export function installedCodeBuddyImageNames(
+  deps: ExeLookupDeps = {},
+  env: WinEnv = process.env,
+  home: string = homedir(),
+): string[] | undefined {
+  const exists = deps.exists ?? existsSync;
+  const found: string[] = [];
+  for (const n of CODEBUDDY_PRODUCT_NAMES) {
+    const exe = `${n}.exe`;
+    const installed = codeBuddyExeCandidates(env, home)
+      .filter(p => p.toLowerCase().endsWith(`${win32.sep}${n}${win32.sep}${exe}`.toLowerCase()))
+      .some((p) => {
+        try {
+          return exists(p);
+        }
+        catch {
+          return false;
+        }
+      });
+    if (installed)
+      found.push(exe);
+  }
+  return found.length > 0 ? found : undefined;
+}
+
 /** Image name in `tasklist /FI "IMAGENAME eq <name>"`. */
 export const CURSOR_IMAGE_NAME = 'Cursor.exe';
-export const CODEBUDDY_IMAGE_NAMES = ['CodeBuddy CN.exe', 'CodeBuddy.exe'];
+export const CODEBUDDY_IMAGE_NAMES = ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe'];
 /** VSCode's image name (CodeBuddy plugin host). */
 export const VSCODE_IMAGE_NAME = 'Code.exe';
 
 /** Executable names that may be registered under `App Paths`. */
 export const CURSOR_APP_PATHS_EXES = ['Cursor.exe'];
-export const CODEBUDDY_APP_PATHS_EXES = ['CodeBuddy CN.exe', 'CodeBuddy.exe'];
+export const CODEBUDDY_APP_PATHS_EXES = ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe'];
 export const VSCODE_APP_PATHS_EXES = ['Code.exe'];
 
 /**

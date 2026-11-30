@@ -14,6 +14,9 @@ export function loadConfig(): AgentConfig {
     // 9222 cursor / 9223 codebuddy / 9225 vscode — 9224 is taken by a WeChat client on
     // real machines, so it is skipped rather than reused.
     vscodeCdpUrl: process.env.VSCODE_CDP_URL ?? 'http://127.0.0.1:9225',
+    // Insiders is a separate product with its own port file; it must not share
+    // the stable slot's fallback port (9226 is free on real machines).
+    codebuddyInsidersCdpUrl: process.env.CODEBUDDY_INSIDERS_CDP_URL ?? 'http://127.0.0.1:9226',
     pollIntervalMs: parseInt(process.env.POLL_INTERVAL_MS ?? '300', 10),
     debounceMs: parseInt(process.env.DEBOUNCE_MS ?? '150', 10),
     // Repo-relative: dev entry points (`pnpm run agent`, probes, tests) run with cwd = repo root.

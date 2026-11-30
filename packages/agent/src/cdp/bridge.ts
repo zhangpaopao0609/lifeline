@@ -183,6 +183,12 @@ export const DEFAULT_TITLE_SUFFIXES = [' - Cursor'];
  * `parseCdpTitle` sorts by length desc and stops at the first match.
  */
 export const CODEBUDDY_TITLE_SUFFIXES = [
+  // Insiders must come **before** the stable suffixes' common prefix, and it is
+  // longer, so `parseCdpTitle`'s length-desc sort already puts it first; listing it
+  // first as well keeps the intent obvious. Measured 2026-11-13: the Insiders
+  // workbench window title is `CodeBuddy CN Insiders` (` – CodeBuddy CN Insiders`
+  // when a folder is open).
+  ' - CodeBuddy CN Insiders',
   ' - CodeBuddy CN',
   ' - CodeBuddy',
   ' — Visual Studio Code',

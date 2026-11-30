@@ -7,6 +7,20 @@ export interface AgentIdesState {
 }
 
 /**
+ * Is this slot one of the **standalone CodeBuddy desktop products** (as opposed to
+ * Cursor or the VSCode plugin host)?
+ *
+ * Adding `codebuddy-insiders` (2026-11-13) made "the CodeBuddy IDE" two kinds, as
+ * separate slots precisely because both can run at once. Every place that used to
+ * say `ide === 'codebuddy'` and meant "the standalone IDE" must use this instead:
+ * the tab DOM, the JSONL history root and the relaunch targets are shared by both
+ * channels, while the port file, argv.json and install path are not.
+ */
+export function isCodeBuddyIde(ide: IdeKind): ide is 'codebuddy' | 'codebuddy-insiders' {
+  return ide === 'codebuddy' || ide === 'codebuddy-insiders';
+}
+
+/**
  * Patch sequencing (2026-09-30). `state:patch` is an incremental diff: the agent only sends a field when
  * its value changes, so ONE lost patch leaves that field wrong on the server until the next reconnect
  * (observed: a stuck window-level `agentStatus: 'generating'` for 8+ minutes while every tab row said idle).
@@ -46,9 +60,10 @@ export function isIdeKind(raw: unknown): raw is IdeKind {
 
 /** Console display name (shared label source of truth for machine rows / ⌘K / top bar, etc.). */
 export const IDE_LABELS: Record<IdeKind, string> = {
-  cursor: 'Cursor',
-  codebuddy: 'CodeBuddy',
-  vscode: 'VS Code',
+  'cursor': 'Cursor',
+  'codebuddy': 'CodeBuddy',
+  'codebuddy-insiders': 'CodeBuddy Insiders',
+  'vscode': 'VS Code',
 };
 
 export function emptyIdesState(): AgentIdesState {

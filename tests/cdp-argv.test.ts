@@ -35,11 +35,18 @@ describe('argv paths per platform', () => {
     assert.equal(cursorArgvPath('/home/x', 'linux', ENV), join('/home/x', '.config', 'Cursor', 'argv.json'));
   });
 
-  it('lists win32 CodeBuddy argv candidates first, keeping the other platforms', () => {
+  it('lists the native ~/.<dataFolderName> argv first, CN before the other channels', () => {
+    // Measured 2026-11-13: `out/main.js` reads
+    // `join(homedir(), product.dataFolderName, 'argv.json')`, NOT the Electron
+    // userDataDir. `.codebuddycn` = CN, `.codebuddy` = intl,
+    // `.codebuddycn-insiders` = the Insiders channel.
     const win = codeBuddyArgvCandidates('C:\\u', 'win32', ENV);
+    // win32 keeps %APPDATA%\<product> first (that is the measured Windows path).
     assert.equal(win[0], 'C:\\u\\AppData\\Roaming\\CodeBuddy CN\\argv.json');
     assert.equal(win[1], 'C:\\u\\AppData\\Roaming\\CodeBuddy\\argv.json');
-    assert.equal(win.length, 6, '其余平台的候选仍要列出（卸载时清得干净）');
+    assert.equal(win[2], 'C:\\u\\AppData\\Roaming\\CodeBuddy CN Insiders\\argv.json');
+    // The POSIX `<home>/.<dataFolderName>` shape follows for uninstall (win32 paths use backslashes).
+    assert.equal(win.includes('C:\\u\\.codebuddycn\\argv.json'), true);
     assert.equal(
       win.some(p => p.split(/[\\/]/).includes('.config')),
       true,
@@ -51,12 +58,11 @@ describe('argv paths per platform', () => {
     // ⚠️ VSCode reads argv.json from ~/.vscode on ALL platforms — not userDataDir
     // like Cursor / CodeBuddy (measured on macOS 2026-11-03).
     const win = codeBuddyArgvCandidates('C:\\u', 'win32', ENV, { includeVscode: true });
-    // host `join` on a POSIX test runner produces a mixed separator — same file, still first-after-CodeBuddy
-    assert.equal(win[2], join('C:\\u', '.vscode', 'argv.json'));
-    assert.equal(win.length, 7);
+    // Inserted after tier 0 — the three channels' native paths for this platform.
+    assert.equal(win[3], join('C:\\u', '.vscode', 'argv.json'));
 
     const darwin = codeBuddyArgvCandidates('/Users/x', 'darwin', ENV, { includeVscode: true });
-    assert.equal(darwin[2], join('/Users/x', '.vscode', 'argv.json'));
+    assert.equal(darwin[3], join('/Users/x', '.vscode', 'argv.json'));
   });
 
   // ~/.vscode exists on every machine where VSCode ever ran, plugin or not —
@@ -198,8 +204,12 @@ describe('setManagedRemoteDebuggingPort', () => {
   });
 });
 
-const CN_ARGV = join(homedir(), 'Library', 'Application Support', 'CodeBuddy CN', 'argv.json');
-const INTL_ARGV = join(homedir(), 'Library', 'Application Support', 'CodeBuddy', 'argv.json');
+// The path the app reads (measured 2026-11-13), and the legacy userDataDir copy
+// an earlier release wrote.
+const CN_ARGV = join(homedir(), '.codebuddycn', 'argv.json');
+const CN_LEGACY_ARGV = join(homedir(), 'Library', 'Application Support', 'CodeBuddy CN', 'argv.json');
+const INTL_ARGV = join(homedir(), '.codebuddy', 'argv.json');
+const INSIDERS_ARGV = join(homedir(), '.codebuddycn-insiders', 'argv.json');
 
 describe('resolveCodeBuddyArgvPath', () => {
   it('picks the CodeBuddy CN argv path when that product is present', () => {
@@ -207,9 +217,25 @@ describe('resolveCodeBuddyArgvPath', () => {
     assert.equal(path, CN_ARGV);
   });
 
+  it('prefers the native path over a stale legacy userDataDir copy', () => {
+    const path = resolveCodeBuddyArgvPath(p => p === CN_ARGV || p === dirname(CN_ARGV)
+      || p === CN_LEGACY_ARGV || p === dirname(CN_LEGACY_ARGV));
+    assert.equal(path, CN_ARGV);
+  });
+
+  it('still resolves a machine that only has the legacy userDataDir copy', () => {
+    const path = resolveCodeBuddyArgvPath(p => p === CN_LEGACY_ARGV || p === dirname(CN_LEGACY_ARGV));
+    assert.equal(path, CN_LEGACY_ARGV);
+  });
+
   it('falls back to CodeBuddy when CN is not installed', () => {
     const path = resolveCodeBuddyArgvPath(p => p === INTL_ARGV || p === dirname(INTL_ARGV));
     assert.equal(path, INTL_ARGV);
+  });
+
+  it('resolves the Insiders channel too', () => {
+    const path = resolveCodeBuddyArgvPath(p => p === INSIDERS_ARGV || p === dirname(INSIDERS_ARGV));
+    assert.equal(path, INSIDERS_ARGV);
   });
 
   it('returns null when neither product is installed', () => {
@@ -244,7 +270,7 @@ describe('removeCodeBuddyCdpArgv', () => {
 
   it('leaves a user-owned remote-debugging-port when the Lifeline marker is absent', () => {
     home = mkdtempSync(join(tmpdir(), 'cb-argv-'));
-    const cn = join(home, 'Library', 'Application Support', 'CodeBuddy CN', 'argv.json');
+    const cn = join(home, '.codebuddycn', 'argv.json');
     mkdirSync(dirname(cn), { recursive: true });
     writeFileSync(cn, USER_OWNED_ARGV);
 
@@ -279,10 +305,11 @@ describe('isVscodeArgvPath', () => {
 
 describe('cdpSummary', () => {
   // The note branches on `canControlIde()` (Linux = content source only) and on
-  // which argv.json we wrote. Telling a VSCode user "a manual restart is
-  // pointless" is backwards — VSCode does read `remote-debugging-port`.
+  // which argv.json we wrote. Telling a user "a manual restart is pointless" is
+  // backwards — VSCode **and** every CodeBuddy channel read `remote-debugging-port`
+  // (measured 2026-11-13; the number form is the part that is dropped).
   const VSCODE_ARGV = '/Users/x/.vscode/argv.json';
-  const IDE_ARGV = '/Users/x/Library/Application Support/CodeBuddy CN/argv.json';
+  const IDE_ARGV = '/Users/x/.codebuddycn/argv.json';
 
   it('never tells a VSCode user that a manual restart is pointless', () => {
     const s = cdpSummary('already', 'wrote', { codebuddyPaths: [VSCODE_ARGV] });
@@ -294,11 +321,22 @@ describe('cdpSummary', () => {
     assert.equal(s.notes.some(n => n.includes('VS Code')), true);
   });
 
-  it('still warns the standalone-IDE user', () => {
+  it('tells the standalone-IDE user the port was written and is read at startup', () => {
     if (!canControlIde())
       return;
     const s = cdpSummary('already', 'wrote', { codebuddyPaths: [IDE_ARGV] });
-    assert.equal(s.notes.some(n => n.includes('Do NOT restart CodeBuddy')), true);
+    // CodeBuddy applies argv.json at startup (measured), so the copy must NOT claim
+    // a manual restart is pointless — that was true only for the wrong file path.
+    assert.equal(s.notes.some(n => n.includes('Do NOT restart')), false);
+    assert.equal(s.notes.some(n => n.includes(IDE_ARGV)), true);
+    assert.equal(s.notes.some(n => n.includes('reads it at startup')), true);
+  });
+
+  it('still warns the Cursor user (Cursor is the build that ignores argv.json)', () => {
+    if (!canControlIde())
+      return;
+    const s = cdpSummary('wrote', 'already', { codebuddyPaths: [] });
+    assert.equal(s.notes.some(n => n.includes('Do NOT restart Cursor')), true);
   });
 
   it('says nothing when nothing was written', () => {
@@ -332,6 +370,24 @@ describe('resolveCodeBuddyArgvPaths (P3: one file per host)', () => {
     );
     assert.deepEqual(paths, [CN_ARGV]);
   });
+
+  // A machine with CN + Insiders + VSCode has three files to manage. The legacy
+  // userDataDir copy of an installed channel must NOT add a fourth: writing both
+  // copies would leave one of them stale.
+  it('manages one file per channel, skipping the legacy path when the native one exists', () => {
+    const installed = new Set([
+      CN_ARGV,
+      dirname(CN_ARGV),
+      INSIDERS_ARGV,
+      dirname(INSIDERS_ARGV),
+      CN_LEGACY_ARGV,
+      dirname(CN_LEGACY_ARGV),
+      VSCODE_ARGV,
+      dirname(VSCODE_ARGV),
+    ]);
+    const paths = resolveCodeBuddyArgvPaths(p => installed.has(p), undefined, { includeVscode: true });
+    assert.deepEqual(paths.sort(), [CN_ARGV, INSIDERS_ARGV, VSCODE_ARGV].sort());
+  });
 });
 
 describe('ensureCodeBuddyCdpArgv (P3: writes both hosts)', () => {
@@ -344,9 +400,10 @@ describe('ensureCodeBuddyCdpArgv (P3: writes both hosts)', () => {
 
   it('writes the port into the standalone IDE AND the VSCode host', () => {
     home = mkdtempSync(join(tmpdir(), 'cb-argv-'));
-    // The POSIX product layout is in the candidate list on every platform, so this
-    // stays platform-independent (win32 candidates come from the real APPDATA).
-    const cn = join(home, '.config', 'CodeBuddy CN', 'argv.json');
+    // The native `<home>/.<dataFolderName>` layout the app actually reads (measured
+    // 2026-11-13). The legacy `~/Library/Application Support/...` path is still a
+    // candidate for uninstall, but must not be preferred over this one.
+    const cn = join(home, '.codebuddycn', 'argv.json');
     const vscode = join(home, '.vscode', 'argv.json');
     mkdirSync(dirname(cn), { recursive: true });
     mkdirSync(dirname(vscode), { recursive: true });
@@ -357,10 +414,26 @@ describe('ensureCodeBuddyCdpArgv (P3: writes both hosts)', () => {
     assert.deepEqual([...outcome.paths].sort(), [cn, vscode].sort());
     assert.deepEqual([...outcome.written].sort(), [cn, vscode].sort());
     assert.equal(outcome.state, 'created');
-    // The IDE keeps the numeric form; VSCode's argv.json schema types this key as a
-    // string and silently drops a number (measured 2026-11-09 on VS Code 1.144).
-    assert.match(readFileSync(cn, 'utf-8'), /"remote-debugging-port": 0/);
+    // **Both** need the string form: CodeBuddy's `out/main.js` applies the switch
+    // only for `typeof value === 'string'`; a JSON number is dropped silently
+    // (measured 2026-11-13 on CodeBuddy CN 1.106.1 and CN Insiders 1.122.1 — with
+    // `9666` no port and no DevToolsActivePort appeared, with `"9666"` both did).
+    assert.match(readFileSync(cn, 'utf-8'), /"remote-debugging-port": "0"/);
     assert.match(readFileSync(vscode, 'utf-8'), /"remote-debugging-port": "0"/);
+  });
+
+  // Every release before this fix wrote the numeric form (and, for CodeBuddy, to
+  // the wrong file). Both halves must be repaired in place by the next
+  // `lifeline start`.
+  it('repairs a numeric remote-debugging-port already written into the CodeBuddy argv', () => {
+    home = mkdtempSync(join(tmpdir(), 'cb-argv-'));
+    const cn = join(home, '.codebuddycn', 'argv.json');
+    mkdirSync(dirname(cn), { recursive: true });
+    writeFileSync(cn, '{\n\t// Lifeline CDP\n\t"remote-debugging-port": 9223\n}\n');
+
+    const outcome = ensureCodeBuddyCdpArgv(9223, { includeVscode: false, home });
+    assert.deepEqual(outcome.written, [cn]);
+    assert.match(readFileSync(cn, 'utf-8'), /"remote-debugging-port": "9223"/);
   });
 
   // Every release before this fix wrote the numeric form into ~/.vscode/argv.json,

@@ -7,6 +7,7 @@ import { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
 import {
   clearEndpointCache,
   codeBuddyActivePortCandidates,
+  codeBuddyInsidersActivePortCandidates,
   cursorActivePortCandidates,
   parseDevToolsActivePort,
   parseDevToolsActivePortUuid,
@@ -151,7 +152,11 @@ describe('cursorActivePortCandidates', () => {
 });
 
 describe('codeBuddyActivePortCandidates', () => {
-  it('uses the same userDataDirs as argv, CN first', () => {
+  // Each channel owns only its own port file. A shared list made the first
+  // readable file win: measured 2026-11-13 with both products running, the
+  // `codebuddy` slot adopted the stable build's port while the console listed the
+  // Insiders build's history.
+  it('lists only the stable channels (CN, then international)', () => {
     const darwin = codeBuddyActivePortCandidates('/Users/me', 'darwin');
     assert.equal(
       darwin[0],
@@ -162,10 +167,23 @@ describe('codeBuddyActivePortCandidates', () => {
       join('/Users/me', 'Library', 'Application Support', 'CodeBuddy', 'DevToolsActivePort'),
     );
     assert.equal(darwin.every(p => p.endsWith('DevToolsActivePort')), true);
+    for (const p of darwin)
+      assert.equal(p.includes('Insiders'), false, `Insiders belongs to its own slot: ${p}`);
 
     const linux = codeBuddyActivePortCandidates('/home/me', 'linux');
     assert.equal(linux[0], join('/home/me', '.config', 'CodeBuddy CN', 'DevToolsActivePort'));
     assert.equal(linux[1], join('/home/me', '.config', 'CodeBuddy', 'DevToolsActivePort'));
+  });
+
+  it('gives the Insiders slot its own single channel', () => {
+    const paths = codeBuddyInsidersActivePortCandidates('/Users/me', 'darwin');
+    // Only the mac layout is a real candidate there; assert it comes first and
+    // that no stable-channel file leaks into this slot.
+    assert.equal(paths[0], join('/Users/me', 'Library', 'Application Support', 'CodeBuddy CN Insiders', 'DevToolsActivePort'));
+    for (const p of paths) {
+      assert.match(p, /CodeBuddy CN Insiders/, p);
+      assert.equal(/CodeBuddy CN(?! Insiders)/.test(p), false, `stable channel leaked in: ${p}`);
+    }
   });
 
   // Measured: CodeBuddy --user-data-dir = %APPDATA%\CodeBuddy CN → the port file lives there too
@@ -174,21 +192,25 @@ describe('codeBuddyActivePortCandidates', () => {
     const win = codeBuddyActivePortCandidates('C:\\u', 'win32', env);
     assert.equal(win[0], 'C:\\u\\AppData\\Roaming\\CodeBuddy CN\\DevToolsActivePort');
     assert.equal(win[1], 'C:\\u\\AppData\\Roaming\\CodeBuddy\\DevToolsActivePort');
-    // Other platforms' candidates are still listed (symmetric with the darwin/linux "each lists the other") but ranked later
+    // 2 channels x 3 platform layouts; only the Windows-shaped pair is a real
+    // candidate on a Windows machine (the other two never exist there).
     assert.equal(win.length, 6);
+    for (const p of win.slice(0, 2))
+      assert.equal(p.includes('/'), false, `win32 候选不该混进正斜杠: ${p}`);
   });
 
-  // Slot split: the codebuddy slot owns the standalone IDE only. VSCode's port
-  // file belongs to the `vscode` slot, so it must never appear here — otherwise
-  // the two slots race for one endpoint, which is the collision the split removes.
-  it('never contains the VSCode candidate (the vscode slot owns it)', () => {
-    assert.equal(codeBuddyActivePortCandidates('/Users/me', 'darwin', {}).length, 4);
+  // VSCode's port file belongs to the `vscode` slot; two slots racing for one
+  // endpoint is the collision the split removes.
+  it('never contains the VSCode or Insiders candidate', () => {
     const env = { APPDATA: 'C:\\u\\AppData\\Roaming' };
-    assert.equal(codeBuddyActivePortCandidates('C:\\u', 'win32', env).length, 6);
-    for (const p of codeBuddyActivePortCandidates('/Users/me', 'darwin', {}))
-      assert.equal(p.includes('/Code/DevToolsActivePort'), false, p);
-    for (const p of codeBuddyActivePortCandidates('C:\\u', 'win32', env))
-      assert.equal(p.replace(/\\/g, '/').includes('/Code/DevToolsActivePort'), false, p);
+    for (const [p, label] of [
+      ...codeBuddyActivePortCandidates('/Users/me', 'darwin', {}).map(x => [x, 'darwin'] as const),
+      ...codeBuddyActivePortCandidates('C:\\u', 'win32', env).map(x => [x, 'win32'] as const),
+    ]) {
+      const norm = p.replace(/\\/g, '/');
+      assert.equal(norm.includes('/Code/DevToolsActivePort'), false, `${label}: ${p}`);
+      assert.equal(norm.includes('Insiders'), false, `${label}: ${p}`);
+    }
   });
   // "Current platform first" is the **only** safety: `resolveEndpoint` takes the first readable file whose port parses
   // (including not-cdp / unknown), with no kinship check. So a cross-platform candidate, once read, is adopted —

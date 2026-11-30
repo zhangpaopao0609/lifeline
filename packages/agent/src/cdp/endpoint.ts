@@ -2,9 +2,9 @@ import type { CdpEndpointSource, IdeKind } from '../../../protocol/src/index.js'
 import type { ProbeResult } from './probe.js';
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import {
-  codeBuddyActivePortFileCandidates,
+  appDataDir,
   cursorActivePortFileCandidates,
   vscodeActivePortFileCandidates,
 } from '../win-paths.js';
@@ -40,34 +40,60 @@ export function cursorActivePortCandidates(
   return [join(home, '.config', 'Cursor', 'DevToolsActivePort')];
 }
 
+/**
+ * Port candidates for **one standalone CodeBuddy channel**.
+ *
+ * ⚠️ **Each slot lists only its own channels.** With two products installed and
+ * running (stable + Insiders), a shared candidate list makes the first readable
+ * file win — measured 2026-11-13: with both up, the `codebuddy` slot adopted the
+ * stable build's port and the Insiders one was never reachable, so the console
+ * showed one product's live state beside the other's history. The `codebuddy`
+ * slot (= CN stable + intl, mutually exclusive installs) and the
+ * `codebuddy-insiders` slot each own their own file.
+ */
 export function codeBuddyActivePortCandidates(
   home = homedir(),
   platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  const darwin = [
-    join(home, 'Library', 'Application Support', 'CodeBuddy CN', 'DevToolsActivePort'),
-    join(home, 'Library', 'Application Support', 'CodeBuddy', 'DevToolsActivePort'),
-  ];
-  const linux = [
-    join(home, '.config', 'CodeBuddy CN', 'DevToolsActivePort'),
-    join(home, '.config', 'CodeBuddy', 'DevToolsActivePort'),
-  ];
-  // win32: put the current platform **first**, still list the other platforms
-  // (same "list non-native candidates" style as the darwin / linux branches;
-  // note the three branches are not equal length: darwin/linux 4 each, win32 6).
+  return channelPortCandidates(home, platform, ['CodeBuddy CN', 'CodeBuddy'], env);
+}
+
+/** Same shape for the Insiders channel (`~/.codebuddycn-insiders` product, own userDataDir). */
+export function codeBuddyInsidersActivePortCandidates(
+  home = homedir(),
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return channelPortCandidates(home, platform, ['CodeBuddy CN Insiders'], env);
+}
+
+function channelPortCandidates(
+  home: string,
+  platform: NodeJS.Platform,
+  apps: readonly string[],
+  env: NodeJS.ProcessEnv,
+): string[] {
+  // All three layouts are built with `join` on the **host** only where the host is
+  // that platform; on a Windows-shaped input the POSIX branches must still render
+  // as POSIX (and vice versa), so `posix.join` / `win32.join` are used explicitly.
+  const darwin = apps.map(a => posix.join(home, 'Library', 'Application Support', a, 'DevToolsActivePort'));
+  const linux = apps.map(a => posix.join(home, '.config', a, 'DevToolsActivePort'));
+  // ⚠️ `win32.join`, not the host `join`: this module answers "where on Windows"
+  // independent of the host platform, and host `join` on macOS/Linux produces
+  // mixed separators (`C:\u\AppData\Roaming/CodeBuddy CN/...`). Same rule as
+  // `win-paths.ts`.
+  const win = apps.map(a => win32.join(appDataDir(env, home), a, 'DevToolsActivePort'));
+  // Current platform first; the other platforms are still listed (uninstall
+  // parity, and `readFile` skips what does not exist).
   //
   // ⚠️ **Order** is the only safety; it is not "kinship": `resolveEndpoint`
-  // walks candidates and `break`s on the first **readable, port-parseable**
-  // file — it is adopted unless judged `no-listener`, including `not-cdp` /
-  // `unknown` (that is the review-R3 trade: do not fall back to the configured
-  // port). So another platform's candidate is adopted if it is actually read.
-  // In practice `<home>\Library\...` / `<home>\.config\...` do not exist on
-  // Windows and `readFile` skips them, so putting the current platform first
-  // is enough.
+  // walks candidates and stops on the first **readable, port-parseable** file —
+  // it is adopted unless judged `no-listener`, including `not-cdp` / `unknown`
+  // (review-R3: do not fall back to the configured port).
   if (platform === 'win32')
-    return [...codeBuddyActivePortFileCandidates(env, home), ...linux, ...darwin];
-  return platform === 'darwin' ? [...darwin, ...linux] : [...linux, ...darwin];
+    return [...win, ...linux, ...darwin];
+  return platform === 'darwin' ? [...darwin, ...linux, ...win] : [...linux, ...darwin, ...win];
 }
 
 /**

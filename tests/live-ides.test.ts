@@ -130,5 +130,19 @@ describe('detectLiveIdes', () => {
       assert.deepEqual(detectLiveIdes(p => present.has(p), HOME, 'win32', ENV), ['cursor', 'codebuddy']);
       assert.deepEqual(detectLiveIdes(() => false, HOME, 'win32', ENV), []);
     });
+
+    // The two standalone CodeBuddy channels are separate slots and each must
+    // report only its own install (a shared exe list made the Insiders slot claim
+    // a stable install as its own).
+    it('tells the two CodeBuddy channels apart on macOS', () => {
+      const cn = '/Applications/CodeBuddy CN.app';
+      const insiders = '/Applications/CodeBuddy CN Insiders.app';
+      assert.deepEqual(detectLiveIdes(p => p === cn, '/Users/x', 'darwin', {}), ['codebuddy']);
+      assert.deepEqual(detectLiveIdes(p => p === insiders, '/Users/x', 'darwin', {}), ['codebuddy-insiders']);
+      assert.deepEqual(
+        detectLiveIdes(p => p === cn || p === insiders, '/Users/x', 'darwin', {}),
+        ['codebuddy', 'codebuddy-insiders'],
+      );
+    });
   });
 });

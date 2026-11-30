@@ -87,6 +87,8 @@ export interface AgentConfig {
   codebuddyCdpUrl: string;
   /** The VSCode host slot (ports belong to the process, not to a plugin). */
   vscodeCdpUrl: string;
+  /** Insiders channel fallback port — its own slot, never shared with `codebuddyCdpUrl`. */
+  codebuddyInsidersCdpUrl: string;
   pollIntervalMs: number;
   debounceMs: number;
   selectorsPath: string;

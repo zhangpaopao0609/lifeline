@@ -92,18 +92,55 @@ export interface CodingCopilotPickHint {
 }
 
 /**
+ * Is this CDP target **named** as the coding-copilot chat webview?
+ *
+ * Stable CN / international (and macOS) name the extension in the webview URL:
+ * `...&extensionId=Tencent-Cloud.coding-copilot&...`.
+ */
+export function isNamedCodingCopilotTargetUrl(url: string): boolean {
+  return url.includes('coding-copilot');
+}
+
+/**
+ * Is this CDP target the coding-copilot chat webview **on a build that dropped
+ * the extension id**?
+ *
+ * Measured on CodeBuddy CN Insiders: `...&swVersion=5&extensionId=&platform=...`
+ * — the id is empty, so the named check matches nothing and the slot never
+ * attaches: the console shows the window but no session and no send target,
+ * while the IDE itself is perfectly healthy. The companion webview in every
+ * product names itself (`extensionId=CodeBuddy.overlay`), so "a vscode-webview
+ * that does not claim the overlay id" identifies the panel here.
+ *
+ * ⚠️ This is deliberately **not** used on its own: other extension webviews can
+ * look like this too, so the picker only falls back to it when no target is
+ * named (see `pickCodingCopilotTarget`).
+ */
+export function isUnnamedCodingCopilotTargetUrl(url: string): boolean {
+  return url.startsWith('vscode-webview://') && !url.includes('extensionId=CodeBuddy.overlay');
+}
+
+/**
  * Pick the coding-copilot webview for one workbench.
  *
  * Heuristic, in order (Electron `/json` often omits parent links):
  * 1. `parentId` or `openerId` equals the active workbench id
  * 2. same `browserContextId` as that workbench target
  * 3. first coding-copilot target with a websocket (single-window fallback)
+ *
+ * Panel discovery is two-pass: targets that **name** the extension always win;
+ * the unnamed shape (Insiders) is only considered when nothing is named, so a
+ * second extension webview can never displace a real coding-copilot panel.
  */
 export function pickCodingCopilotTarget<T extends CodingCopilotTargetFields>(
   targets: T[],
   hint?: CodingCopilotPickHint,
 ): T | undefined {
-  const panels = targets.filter(t => t.url.includes('coding-copilot') && Boolean(t.webSocketDebuggerUrl));
+  const withSocket = targets.filter(t => Boolean(t.webSocketDebuggerUrl));
+  const named = withSocket.filter(t => isNamedCodingCopilotTargetUrl(t.url));
+  const panels = named.length > 0
+    ? named
+    : withSocket.filter(t => isUnnamedCodingCopilotTargetUrl(t.url));
   if (panels.length === 0)
     return undefined;
   const workbenchId = hint?.workbenchId;
@@ -424,10 +461,18 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
     // Session tabs: both sidebar row data and the source of "which session
     // owns the questionnaire" (the overlay hangs on the current composer).
     // Extract before the questionnaire block so the questionnaire can see activeTab.
-    const chatTabs = Array.from(root.querySelectorAll('.session-tab')).map((el) => {
+    //
+    // ⚠️ **Two tab generations**, measured 2026-11-13 on CodeBuddy CN Insiders
+    // 1.122.1: the pre-1.122 panel rendered `.session-tab` rows; the current one
+    // renders `.cb-tab-strip__tab`. Both keep `data-session-tab-id` and
+    // `aria-selected`, and neither class name is a prefix of the other, so a
+    // combined selector is safe — hard-coding either alone silently yields zero
+    // tabs, and the console then reads "暂无会话" while the disk index is full.
+    const chatTabs = Array.from(root.querySelectorAll('.session-tab, .cb-tab-strip__tab')).map((el) => {
       const id = el.getAttribute('data-session-tab-id') || '';
-      const titleEl = el.querySelector('.session-tab-name');
+      const titleEl = el.querySelector('.session-tab-name, .cb-tab-strip__name-text');
       const isActive = el.classList.contains('session-tab-active')
+        || el.classList.contains('cb-tab-strip__tab--active')
         || el.getAttribute('aria-selected') === 'true';
       return {
         id,

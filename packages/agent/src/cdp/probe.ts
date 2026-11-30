@@ -13,9 +13,12 @@ export type ProbeFetch = typeof fetch;
  * machine on a rename.
  */
 const OUR_UA_TOKEN: Record<IdeKind, RegExp> = {
-  cursor: /Cursor/i,
-  codebuddy: /CodeBuddy/i,
-  vscode: / Code\/\d/,
+  'cursor': /Cursor/i,
+  // Both CodeBuddy channels: `CodeBuddyCN/1.106.1` (stable) and
+  // `CodeBuddyCNInsiders/1.122.1` (Insiders). `/CodeBuddy/i` matches both.
+  'codebuddy': /CodeBuddy/i,
+  'codebuddy-insiders': /CodeBuddy/i,
+  'vscode': / Code\/\d/,
 };
 
 /**
@@ -81,7 +84,11 @@ export function identityOf(ua: string | undefined, ide: IdeKind): 'match' | 'for
  * must **not** be in its foreign list.
  */
 const CURSOR_FOREIGN_APP_PATH = /\/(Visual Studio Code|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
-const VSCODE_FOREIGN_APP_PATH = /\/(CodeBuddy CN|CodeBuddy|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
+// Insiders is listed separately: `CodeBuddy CN` alone does **not** match
+// `CodeBuddy CN Insiders.app` (the `.app` must follow the name immediately), so
+// without this entry an Insiders workbench on the vscode slot's fallback port
+// would be accepted as VSCode.
+const VSCODE_FOREIGN_APP_PATH = /\/(CodeBuddy CN Insiders|CodeBuddy CN|CodeBuddy|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
 
 function foreignAppPathRe(ide: IdeKind): RegExp {
   return ide === 'vscode' ? VSCODE_FOREIGN_APP_PATH : CURSOR_FOREIGN_APP_PATH;

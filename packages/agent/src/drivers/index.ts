@@ -1,7 +1,7 @@
 import type { IdeKind } from '../types.js';
 import type { IdeDriver } from './types.js';
 import { IDE_KINDS } from '../../../protocol/src/index.js';
-import { codebuddyDriver } from './codebuddy/driver.js';
+import { codebuddyDriver, codebuddyInsidersDriver } from './codebuddy/driver.js';
 import { cursorDriver } from './cursor/driver.js';
 import { vscodeDriver } from './vscode/driver.js';
 
@@ -18,9 +18,10 @@ import { vscodeDriver } from './vscode/driver.js';
  * plugin-less machines see zero change.
  */
 export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
-  cursor: cursorDriver,
-  codebuddy: codebuddyDriver,
-  vscode: vscodeDriver,
+  'cursor': cursorDriver,
+  'codebuddy': codebuddyDriver,
+  'codebuddy-insiders': codebuddyInsidersDriver,
+  'vscode': vscodeDriver,
 };
 
 /**
@@ -37,16 +38,17 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
  */
 export const SURFACES = {
   'cursor-composer': { kind: 'builtin', label: 'Cursor', hosts: ['cursor'] },
-  'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'vscode'] },
+  'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'codebuddy-insiders', 'vscode'] },
 } as const;
 
 export type SurfaceId = keyof typeof SURFACES;
 
 /** Which surface each slot hosts **today** (one per slot; Stage B makes it a set). */
 export const SURFACE_OF: Record<IdeKind, SurfaceId> = {
-  cursor: 'cursor-composer',
-  codebuddy: 'coding-copilot',
-  vscode: 'coding-copilot',
+  'cursor': 'cursor-composer',
+  'codebuddy': 'coding-copilot',
+  'codebuddy-insiders': 'coding-copilot',
+  'vscode': 'coding-copilot',
 };
 
 /**

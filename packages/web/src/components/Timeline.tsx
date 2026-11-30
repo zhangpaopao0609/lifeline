@@ -2,7 +2,7 @@ import { CloudArrowDown, FileDashed, Plug } from '@phosphor-icons/react';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useLiveSessionKey } from '../hooks/useLiveSessionKey';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
-import { ideSubject, isPluginHost } from '../lib/ide-label';
+import { ideSubject } from '../lib/ide-label';
 import { draftPaneBody } from '../lib/new-chat';
 import { socket } from '../net/socket';
 import { draftSessionKeyOf, isDraftTab, useIdesStore, viewedTabOf } from '../store/ides';
@@ -15,14 +15,14 @@ import { TIMELINE_PROBE_ON, TimelineProbe } from './TimelineProbe';
 import { TimelineVirtuoso } from './TimelineVirtuoso';
 
 function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; argvHonoured: boolean; error: string | null }) {
-  // VSCode (the CodeBuddy plugin host) is the one build that **does** read argv.json
-  // — measured in its `out/main.js`, `remote-debugging-port` is in the whitelist and
-  // goes through `app.commandLine.appendSwitch`. Cursor and the CodeBuddy IDE ignore
-  // it. Telling a VSCode user "a manual reopen is pointless" is backwards, and on
-  // Windows it is the only step that works: the plugin-only quit path cannot
-  // self-heal (`quitProcessWin` never sees the exit).
+  // Both hosts read argv.json as of the 2026-11-13 measurement: VSCode applies
+  // `remote-debugging-port` through `app.commandLine.appendSwitch`, and so do
+  // CodeBuddy CN / CodeBuddy CN Insiders — but only for a **string** value (a JSON
+  // number is dropped silently). Cursor is the one IDE that ignores it. On
+  // Windows this is also the only manual step that works: the plugin-only quit
+  // path cannot self-heal (`quitProcessWin` never sees the exit).
   const manual = argvHonoured
-    ? '手动完全退出再打开也有效：VS Code 会读 argv.json。'
+    ? '手动完全退出再打开也有效：这个版本会读 argv.json。'
     : '手动「退出再打开」没有用：这个版本不读 argv.json。';
   const fixText = `${ideLabel} 未连接：先确认它开着 —— lifeline 会自动退出并用调试参数重新打开它（约 2 秒），不需要手动操作。${manual}`;
   return (
@@ -43,7 +43,7 @@ function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; 
           {argvHonoured
             ? (
                 <>
-                  手动完全退出再打开也有效：VS Code 会读
+                  手动完全退出再打开也有效：这个版本会读
                   {' '}
                   <span className="mono">argv.json</span>
                   。
@@ -235,7 +235,9 @@ export function Timeline() {
     return (
       <IdeDisconnected
         ideLabel={ideSubject(selectedIde, state.host)}
-        argvHonoured={isPluginHost(selectedIde, state.host)}
+        // Every CodeBuddy host + the VSCode plugin host read argv.json; only
+        // Cursor ignores it. (See `IdeDisconnected`.)
+        argvHonoured={selectedIde !== 'cursor'}
         error={state.lastExtractionError ?? null}
       />
     );

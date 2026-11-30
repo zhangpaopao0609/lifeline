@@ -6,12 +6,14 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { parseCdpTitle, pickWorkbenchTarget } from '../packages/agent/src/cdp/bridge.js';
+import { CODEBUDDY_TITLE_SUFFIXES, parseCdpTitle, pickWorkbenchTarget } from '../packages/agent/src/cdp/bridge.js';
 import { CodeBuddyExecutor } from '../packages/agent/src/drivers/codebuddy/executor.js';
 import {
   codebuddyClickExpression,
   CodeBuddyExtractor,
   dumpCodeBuddyLive,
+  isNamedCodingCopilotTargetUrl,
+  isUnnamedCodingCopilotTargetUrl,
   pickCodingCopilotTarget,
 } from '../packages/agent/src/drivers/codebuddy/extractor.js';
 import {
@@ -216,6 +218,15 @@ describe('parseCdpTitle suffixes', () => {
     assert.equal(parseCdpTitle('demo-repo - CodeBuddy', suffixes), 'demo-repo');
     assert.equal(parseCdpTitle('demo-repo - CodeBuddy CN', suffixes), 'demo-repo');
   });
+
+  // Measured 2026-11-13: the Insiders workbench window title is
+  // `CodeBuddy CN Insiders`. Without its own suffix, ` - CodeBuddy CN` would not
+  // match (the title does not end with it) and the folder name would keep the
+  // product name attached.
+  it('strips the Insiders suffix with the real suffix list', () => {
+    assert.equal(parseCdpTitle('demo-repo - CodeBuddy CN Insiders', CODEBUDDY_TITLE_SUFFIXES), 'demo-repo');
+    assert.equal(parseCdpTitle('demo-repo - CodeBuddy CN', CODEBUDDY_TITLE_SUFFIXES), 'demo-repo');
+  });
 });
 
 describe('workbench windows exclude webviews', () => {
@@ -312,6 +323,31 @@ describe('dumpCodeBuddyLive', () => {
     // Live "generating" criterion = the current session tab is spinning (2026-09-18 probe: the old
     // `[class*="stop"]` lookup for the composer stop button never hit → always reported idle while generating)
     assert.equal(dump.agentStatus, 'generating');
+  });
+
+  // Measured 2026-11-13 on CodeBuddy CN Insiders 1.122.1: the panel renders
+  // `.cb-tab-strip__tab` (with `cb-tab-strip__name-text` and the
+  // `cb-tab-strip__tab--active` modifier) instead of `.session-tab`. Reading only
+  // the old name yields zero tabs, and the console then says "暂无会话" with the
+  // whole disk index filled — the exact symptom this case pins.
+  it('reads the 1.122 tab strip (cb-tab-strip__tab)', () => {
+    const dump = withDom(
+      `
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" role="tab" aria-selected="true"
+           data-session-tab-id="eedc909d-4b22-47dc-bbb0-d924d328244e">
+        <span class="cb-tab-strip__leading"></span>
+        <span class="cb-tab-strip__name"><span class="cb-tab-strip__name-text">新建 lifeline 测试会话</span></span>
+        <button class="cb-tab-strip__close"></button>
+      </div>
+      <div class="chat-input-module_container"><div data-slate-editor="true"></div></div>
+      `,
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(dump);
+    assert.equal(dump.chatTabs.length, 1);
+    assert.equal(dump.chatTabs[0].id, 'eedc909d-4b22-47dc-bbb0-d924d328244e');
+    assert.equal(dump.chatTabs[0].title, '新建 lifeline 测试会话');
+    assert.equal(dump.chatTabs[0].isActive, true);
   });
 
   it('reads one approval with Run / Skip / Reject from the transcript tool menu', () => {
@@ -508,5 +544,61 @@ describe('CodeBuddyExecutor clicks', () => {
     const result = await exec.approveAll('c-all');
     assert.equal(result.ok, true);
     assert.deepEqual(clicks, ['Allow']);
+  });
+});
+
+describe('coding-copilot panel discovery', () => {
+  const wsBase = 'ws://127.0.0.1:9226/devtools/page/';
+
+  it('names the stable build by extension id', () => {
+    const url = `${wsBase}ABC&extensionId=Tencent-Cloud.coding-copilot&platform=electron`;
+    assert.equal(isNamedCodingCopilotTargetUrl(url), true);
+    assert.equal(isUnnamedCodingCopilotTargetUrl(url), false);
+  });
+
+  it('recognises Insiders, whose extensionId is empty, only through the unnamed shape', () => {
+    // Measured on CodeBuddy CN Insiders: the chat webview ships
+    // `...&swVersion=5&extensionId=&platform=electron...`, so a
+    // `includes('coding-copilot')` filter finds nothing and the slot never
+    // attaches (console: window visible, no session, no send target).
+    const url = 'vscode-webview://0gkp486oo8gbe17i3o0akj9/index.html?id=2de2f7f8&swVersion=5&extensionId=&platform=electron';
+    assert.equal(isNamedCodingCopilotTargetUrl(url), false);
+    assert.equal(isUnnamedCodingCopilotTargetUrl(url), true);
+  });
+
+  it('rejects the companion overlay webview and the workbench page', () => {
+    const overlay = 'vscode-webview://0ekheo1nhrssrgm4u5cj10prs/index.html?id=636fae7d&swVersion=5&extensionId=CodeBuddy.overlay&platform=electron';
+    assert.equal(isUnnamedCodingCopilotTargetUrl(overlay), false);
+    assert.equal(isUnnamedCodingCopilotTargetUrl('vscode-file://vscode-app/c:/Programs/CodeBuddy CN/resources/app/out/vs/code/electron-main/main.js'), false);
+  });
+
+  it('picks the Insiders panel through the shared picker', () => {
+    const targets = [
+      { id: 'page1', url: 'vscode-file://vscode-app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/page1', title: 'CodeBuddy CN Insiders' },
+      { id: 'overlay', url: 'vscode-webview://x/index.html?extensionId=CodeBuddy.overlay', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/overlay' },
+      { id: 'panel', url: 'vscode-webview://y/index.html?swVersion=5&extensionId=', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/panel', parentId: 'page1' },
+    ];
+    assert.equal(pickCodingCopilotTarget(targets, { workbenchId: 'page1', requireUnique: true })?.id, 'panel');
+  });
+
+  it('never lets an unnamed webview displace a named panel (macOS / other extensions)', () => {
+    // A named coding-copilot panel plus an unrelated extension webview that also
+    // lacks the overlay id: the named one must still win, or macOS slots would
+    // bind to the wrong webview.
+    const targets = [
+      { id: 'page1', url: 'vscode-file://vscode-app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/page1', title: 'CodeBuddy CN' },
+      { id: 'other', url: 'vscode-webview://z/index.html?extensionId=Tencent-Cloud.something-else', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/other' },
+      { id: 'copilot', url: 'vscode-webview://w/index.html?extensionId=Tencent-Cloud.coding-copilot', webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/copilot', parentId: 'page1' },
+    ];
+    assert.equal(pickCodingCopilotTarget(targets, { workbenchId: 'page1', requireUnique: true })?.id, 'copilot');
+  });
+
+  it('falls back to the unnamed shape only when nothing is named', () => {
+    const targets = [
+      { id: 'page1', url: 'vscode-file://vscode-app/index.html', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/page1', title: 'CodeBuddy CN Insiders' },
+      { id: 'other', url: 'vscode-webview://z/index.html?extensionId=Tencent-Cloud.something-else', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/other' },
+      { id: 'panel', url: 'vscode-webview://y/index.html?swVersion=5&extensionId=', webSocketDebuggerUrl: 'ws://127.0.0.1:9226/devtools/page/panel', parentId: 'page1' },
+    ];
+    assert.equal(pickCodingCopilotTarget(targets, { workbenchId: 'page1', requireUnique: true })?.id, 'panel');
   });
 });

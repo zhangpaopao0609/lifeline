@@ -209,6 +209,20 @@ describe('probeCdpEndpoint', () => {
     assert.equal(r.kind, 'not-cdp');
     assert.equal(r.notCdpCause, 'foreign');
   });
+  // `CodeBuddy CN` does not match `CodeBuddy CN Insiders.app` (the `.app` must
+  // follow immediately), so the Insiders bundle needs its own foreign entry —
+  // otherwise an Insiders workbench on the vscode slot's fallback port is
+  // accepted as VSCode and the two slots fight over one endpoint.
+  it('rejects an Insiders workbench on the vscode slot', async () => {
+    const INSIDERS_WB = 'vscode-file://vscode-app/Applications/CodeBuddy%20CN%20Insiders.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/workbench.html';
+    const fetch = fetchMap({
+      [`${url}/json`]: () => jsonResp(200, [{ ...workbench, url: INSIDERS_WB }]),
+      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': VSCODE_UA }),
+    });
+    const r = await probeCdpEndpoint(url, 'vscode', { fetch });
+    assert.equal(r.kind, 'not-cdp');
+    assert.equal(r.notCdpCause, 'foreign');
+  });
   it('returns ok for a workbench even when the UA is unrecognisable (a rename must not block everyone)', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
@@ -319,6 +333,16 @@ describe('hostOf', () => {
   it('names the install path (highest confidence) and decodes the space', () => {
     assert.equal(hostOf({ appPath: appPathOf(VSCODE_WB) }), 'vscode');
     assert.equal(hostOf({ appPath: appPathOf(BUDDY_WB) }), 'ide');
+  });
+
+  // Measured 2026-11-13: the Insiders bundle is `/Applications/CodeBuddy CN
+  // Insiders.app` (bundle id `com.tencent.codebuddycn.insiders`) and its UA is
+  // `CodeBuddyCNInsiders/1.122.1`.
+  it('recognizes the Insiders channel as a standalone IDE, not as VSCode', () => {
+    const insiders = 'vscode-file://vscode-app/Applications/CodeBuddy%20CN%20Insiders.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/workbench.html';
+    assert.equal(hostOf({ appPath: appPathOf(insiders) }), 'ide');
+    assert.equal(hostOf({ ua: 'Mozilla/5.0 Electron/39.8.8 CodeBuddyCNInsiders/1.122.1 Chrome/142.0.7444.265 Safari/537.36' }), 'ide');
+    assert.equal(identityOf('Mozilla/5.0 CodeBuddyCNInsiders/1.122.1', 'codebuddy'), 'match');
   });
 
   it('falls back to the UA when there is no workbench path', () => {

@@ -15,6 +15,7 @@ import {
   cursorUserDataDir,
   cursorVscdbPath,
   findIdeExe,
+  installedCodeBuddyImageNames,
   localAppDataDir,
   parseRegQueryDefaultValue,
   programFilesDir,
@@ -53,18 +54,21 @@ describe('win-paths', () => {
     ]);
   });
 
-  it('resolves CodeBuddy userData paths with CN first', () => {
+  it('resolves CodeBuddy userData paths with CN first, Insiders last', () => {
     assert.deepEqual(codeBuddyUserDataDirs(ENV, HOME), [
       `${ENV.APPDATA}\\CodeBuddy CN`,
       `${ENV.APPDATA}\\CodeBuddy`,
+      `${ENV.APPDATA}\\CodeBuddy CN Insiders`,
     ]);
     assert.deepEqual(codeBuddyArgvCandidates(ENV, HOME), [
       `${ENV.APPDATA}\\CodeBuddy CN\\argv.json`,
       `${ENV.APPDATA}\\CodeBuddy\\argv.json`,
+      `${ENV.APPDATA}\\CodeBuddy CN Insiders\\argv.json`,
     ]);
     assert.deepEqual(codeBuddyActivePortFileCandidates(ENV, HOME), [
       `${ENV.APPDATA}\\CodeBuddy CN\\DevToolsActivePort`,
       `${ENV.APPDATA}\\CodeBuddy\\DevToolsActivePort`,
+      `${ENV.APPDATA}\\CodeBuddy CN Insiders\\DevToolsActivePort`,
     ]);
   });
 
@@ -86,10 +90,13 @@ describe('win-paths', () => {
     assert.deepEqual(codeBuddyExeCandidates(ENV, HOME), [
       `${ENV.LOCALAPPDATA}\\Programs\\CodeBuddy CN\\CodeBuddy CN.exe`,
       `${ENV.LOCALAPPDATA}\\Programs\\CodeBuddy\\CodeBuddy.exe`,
+      `${ENV.LOCALAPPDATA}\\Programs\\CodeBuddy CN Insiders\\CodeBuddy CN Insiders.exe`,
       'C:\\Program Files\\CodeBuddy CN\\CodeBuddy CN.exe',
       'C:\\Program Files\\CodeBuddy\\CodeBuddy.exe',
+      'C:\\Program Files\\CodeBuddy CN Insiders\\CodeBuddy CN Insiders.exe',
       'C:\\Program Files (x86)\\CodeBuddy CN\\CodeBuddy CN.exe',
       'C:\\Program Files (x86)\\CodeBuddy\\CodeBuddy.exe',
+      'C:\\Program Files (x86)\\CodeBuddy CN Insiders\\CodeBuddy CN Insiders.exe',
     ]);
   });
 
@@ -116,7 +123,7 @@ describe('win-paths', () => {
 
   it('exposes the image names used by tasklist/taskkill (实测 CodeBuddy 带空格)', () => {
     assert.equal(CURSOR_IMAGE_NAME, 'Cursor.exe');
-    assert.deepEqual(CODEBUDDY_IMAGE_NAMES, ['CodeBuddy CN.exe', 'CodeBuddy.exe']);
+    assert.deepEqual(CODEBUDDY_IMAGE_NAMES, ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe']);
   });
 });
 
@@ -388,5 +395,37 @@ describe('findIdeExe', () => {
       'CodeBuddy CN|HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
       'CodeBuddy|HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
     ]);
+  });
+});
+
+describe('installedCodeBuddyImageNames', () => {
+  /** Match on the install folder shape, with separators normalised so the fake works on any host. */
+  const existsAt = (needles: string[]) => ({
+    exists: (p: string) => needles.some(n => p.replace(/\\/g, '/').toLowerCase().includes(n)),
+  });
+
+  it('drops CodeBuddy.exe when only the CN builds are installed', () => {
+    // The CodeBuddy CLI is `codebuddy.exe`; tasklist/taskkill match image names
+    // case-insensitively, so an uninstalled `CodeBuddy.exe` can only be the CLI.
+    const installed = installedCodeBuddyImageNames(
+      existsAt(['programs/codebuddy cn/codebuddy cn.exe', 'programs/codebuddy cn insiders/codebuddy cn insiders.exe']),
+      ENV as never,
+      HOME,
+    );
+    assert.deepEqual(installed, ['CodeBuddy CN.exe', 'CodeBuddy CN Insiders.exe']);
+    assert.ok(!installed?.includes('CodeBuddy.exe'));
+  });
+
+  it('keeps CodeBuddy.exe when that IDE is really installed', () => {
+    const installed = installedCodeBuddyImageNames(
+      existsAt(['programs/codebuddy/codebuddy.exe']),
+      ENV as never,
+      HOME,
+    );
+    assert.deepEqual(installed, ['CodeBuddy.exe']);
+  });
+
+  it('returns undefined when nothing is inventoried, so callers keep the loose list', () => {
+    assert.equal(installedCodeBuddyImageNames(existsAt([]), ENV as never, HOME), undefined);
   });
 });

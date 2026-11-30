@@ -52,7 +52,7 @@ export function shouldParallelExtractLive(_kind: IdeKind): boolean {
  * (a workbench with its own extraction function) is different.
  */
 export function isCodeBuddyHost(kind: IdeKind | undefined): boolean {
-  return kind === 'codebuddy' || kind === 'vscode';
+  return kind === 'codebuddy' || kind === 'codebuddy-insiders' || kind === 'vscode';
 }
 
 export interface WindowMonitorOptions {

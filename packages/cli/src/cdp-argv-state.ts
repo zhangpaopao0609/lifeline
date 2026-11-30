@@ -53,13 +53,13 @@ export function applyCodeBuddyCdpArgv(config: CliConfig): {
 /**
  * Report line + the one thing the user may have to do about it.
  *
- * ⚠️ **Do not blanket-say "quit and reopen is pointless"**: measured, Cursor
- * 3.20.21 and the CodeBuddy IDE do not read argv.json's `remote-debugging-port`
- * (in out/main.js that key only appears in `app.commandLine.getSwitchValue(...)`,
- * with no inject branch). **VSCode does** — the CodeBuddy plugin host applies it
- * through `app.commandLine.appendSwitch` — so telling a VSCode user that a manual
- * reopen does nothing is backwards (and on Windows it is the only step that works,
- * see `docs/ide-drivers.md`). The written path decides which sentence is true.
+ * ⚠️ **Both** hosts read argv.json as of the 2026-11-13 measurement: VSCode
+ * applies the key through `app.commandLine.appendSwitch`, and so do CodeBuddy CN
+ * and CodeBuddy CN Insiders — but only for a **string** value (a number is
+ * silently dropped, see `ensureCodeBuddyCdpArgv`). The earlier "the CodeBuddy IDE
+ * ignores it" was measured against the wrong file path, not a different build.
+ * Cursor is still the one IDE measured to ignore it (its `out/main.js` only
+ * reads the switch).
  */
 export function cdpSummary(
   cursor: CdpArgvState,
@@ -75,19 +75,16 @@ export function cdpSummary(
     notes.push('This machine only reads session data (Linux); the debug port is not used here.');
   }
   else {
-    // A dual-install machine now has one file per host; the sentence differs per
-    // host, so decide per file instead of per product name.
+    // A dual-install machine has one file per host; decide per file, not per product name.
     const paths = opts.codebuddyPaths ?? [];
     const vscodePaths = paths.filter(isVscodeArgvPath);
     const idePaths = paths.filter(path => !isVscodeArgvPath(path));
-    const ignores = [
-      cursor === 'wrote' ? 'Cursor' : '',
-      codebuddy === 'wrote' && idePaths.length > 0 ? 'CodeBuddy' : '',
-    ].filter(Boolean);
-    if (ignores.length > 0)
-      notes.push(`Do NOT restart ${ignores.join(' / ')} by hand: this build ignores argv.json, so lifeline restarts the IDE itself when the debug port is missing.`);
+    if (cursor === 'wrote')
+      notes.push('Do NOT restart Cursor by hand: this build ignores argv.json, so lifeline restarts the IDE itself when the debug port is missing.');
+    if (codebuddy === 'wrote' && idePaths.length > 0)
+      notes.push(`Wrote remote-debugging-port into ${idePaths.join(', ')} — CodeBuddy reads it at startup, so a full quit-and-reopen applies it too.`);
     if (codebuddy === 'wrote' && vscodePaths.length > 0)
-      notes.push(`The CodeBuddy plugin runs in VS Code, which does read ${vscodePaths.join(', ')}: quitting it fully and reopening also applies the port. lifeline restarts it when the port is missing.`);
+      notes.push(`The CodeBuddy plugin runs in VS Code, which also reads ${vscodePaths.join(', ')}: quitting it fully and reopening applies the port. lifeline restarts it when the port is missing.`);
   }
   return {
     value: configured.join(' · ') || 'no Cursor / CodeBuddy install found',
@@ -103,16 +100,16 @@ export function cdpArgvLines(name: string, state: CdpArgvState, paths: readonly 
     return [];
   if (state === 'already')
     return paths.map(path => `${name} already keeps remote-debugging-port=${port} on (${path}).`);
-  // One "Wrote" + one note per file: on a dual-install machine the two hosts
-  // behave differently (VSCode applies the key, the standalone IDE does not).
+  // One "Wrote" + one note per file. VSCode and the CodeBuddy IDE both apply the
+  // key at startup; Cursor does not (measured) — we write it there so uninstall
+  // can strip it cleanly.
   return paths.flatMap(path => [
     `Wrote ${path} (remote-debugging-port=${port}).`,
-    // Deliberately no "restart it and it takes effect" for Cursor / the CodeBuddy
-    // IDE: that key is a no-op in practice (see `cdpSummary`); we write it so
-    // uninstall can strip it cleanly. VSCode is the exception and says so.
     isVscodeArgvPath(path)
       ? `Note: VSCode reads this key at startup (verified); lifeline also passes the debug flag when it launches the IDE.`
-      : `Note: ${name} ignores this key (verified); lifeline passes the debug flag when it launches the IDE.`,
+      : name === 'Cursor'
+        ? `Note: Cursor ignores this key (verified); lifeline passes the debug flag when it launches the IDE.`
+        : `Note: ${name} reads this key at startup as a string (verified); lifeline also passes the debug flag when it launches the IDE.`,
   ]);
 }
 

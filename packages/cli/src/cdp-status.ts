@@ -58,10 +58,15 @@ const QUIT_AND_REOPEN_KINDS = new Set<ProbeResult['kind']>(['no-listener', 'not-
  * Measured: Cursor 3.20.21 does not read `remote-debugging-port` from `~/.cursor/argv.json`
  * (that key only appears in out/main.js as `app.commandLine.getSwitchValue(...)`, with no inject branch),
  * so quitting and reopening by hand just puts it back in the "no debug port" state, and the agent restarts it again.
+ *
+ * CodeBuddy does **not** belong to that group any more (measured 2026-11-13): its
+ * argv.json is read and applied at startup — the old copy was wrong because
+ * lifeline wrote it to the Electron userDataDir the app never reads. The
+ * sentence therefore stays about "we already do it", not "argv.json is ignored".
  */
 const QUIT_AND_REOPEN_HINT
   = 'Debugging port is not answering yet; lifeline will restart the IDE itself shortly. '
-    + 'Do NOT restart it by hand — this build ignores argv.json, so a manual restart does not help.';
+    + 'Do NOT restart it by hand — lifeline already does it with the right flags.';
 
 /** Setup/daemon hint: reopen only when the port itself is dead, blocked, or unknown. */
 export function cdpQuitAndReopenHint(kind: ProbeResult['kind']): string | undefined {

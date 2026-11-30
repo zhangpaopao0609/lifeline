@@ -125,7 +125,21 @@ function Uninstall-Lifeline {
   $cursorArgv = Join-Path $appData 'Cursor\argv.json'
   $buddyCnArgv = Join-Path $appData 'CodeBuddy CN\argv.json'
   $buddyArgv = Join-Path $appData 'CodeBuddy\argv.json'
-  $argvFiles = @($cursorArgv, $buddyCnArgv, $buddyArgv)
+  $buddyInsidersArgv = Join-Path $appData 'CodeBuddy CN Insiders\argv.json'
+  # `~\.<dataFolderName>\argv.json` is the path the CodeBuddy IDE actually reads
+  # (measured on macOS; see packages/cli/src/cdp-argv-file.ts). Listed so a build
+  # that follows the same rule on Windows is cleaned up too.
+  $homeDir = $env:USERPROFILE
+  $buddyCnDotArgv = Join-Path $homeDir '.codebuddycn\argv.json'
+  $buddyDotArgv = Join-Path $homeDir '.codebuddy\argv.json'
+  $buddyInsidersDotArgv = Join-Path $homeDir '.codebuddycn-insiders\argv.json'
+  $vscodeArgv = Join-Path $homeDir '.vscode\argv.json'
+  $argvFiles = @(
+    $cursorArgv,
+    $buddyCnArgv, $buddyArgv, $buddyInsidersArgv,
+    $buddyCnDotArgv, $buddyDotArgv, $buddyInsidersDotArgv,
+    $vscodeArgv
+  )
 
   $stripped = 0
   foreach ($argvPath in $argvFiles) {
