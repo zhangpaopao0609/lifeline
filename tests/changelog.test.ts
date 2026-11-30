@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const VERSIONS = [
+  '0.5.2',
   '0.5.1',
   '0.5.0',
   '0.4.0',

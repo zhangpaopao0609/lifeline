@@ -2,6 +2,25 @@
 
 **English** | [简体中文](./CHANGELOG.zh-CN.md)
 
+## [0.5.2] - 2026-11-18
+
+### Features
+
+- A light theme, switchable next to the menu.
+- Machine rows can be reordered by dragging; the order is saved on the server and synced across devices.
+- The VS Code plugin host is now its own slot: a machine can run the CodeBuddy IDE and the VS Code plugin at the same time, each with its own sessions, and the console only shows the slots a machine actually has.
+- CodeBuddy Insiders is its own slot: it can run beside the stable CodeBuddy build, and each channel shows its own history (including the 1.122 JSONL history).
+
+### Bug Fixes
+
+- The first message of a Cursor draft appears right away instead of after a reopen.
+- A CodeBuddy or VS Code opened by hand now keeps its debug port — the port is written to the file the app actually reads, as a string, so lifeline no longer quits and reopens the editor to attach.
+- On Windows, self-heal no longer mistakes the CodeBuddy CLI for the IDE and kills a running CLI session.
+- VS Code plugin host: sessions from windows beyond the first now show up, and window polling follows the live port instead of a stale one.
+- Sending into the composer no longer misreports failure when the plugin clears the input asynchronously, and an over-budget send is not retried.
+- Sessions no longer lose rows when the index lands before the message bodies; missing bodies from a full projection are backfilled on a later tick.
+- New CodeBuddy Insiders sessions appear in the session list immediately.
+
 ## [0.5.1] - 2026-11-06
 
 ### Features
