@@ -1,10 +1,11 @@
 import type { IdeKind } from '../../../agent/src/sources/types.js';
 import { codeBuddyActivePortCandidates, cursorActivePortCandidates, vscodeActivePortCandidates } from '../../../agent/src/cdp/endpoint.js';
 import { describePortOccupant, probeCdpEndpoint } from '../../../agent/src/cdp/probe.js';
+import { isCursorCdpDisabled } from '../../../agent/src/drivers/cursor/relaunch.js';
 import { canControlIde } from '../../../agent/src/live-ides.js';
 import { agentLockPath, readAgentLock } from '../../../agent/src/single-instance.js';
 import { BUILD_VERSION as VERSION } from '../build-version.js';
-import { formatCdpStatusLine, formatContentSourceLine, probeStatusCdp } from '../cdp-status.js';
+import { formatCdpDisabledLine, formatCdpStatusLine, formatContentSourceLine, probeStatusCdp } from '../cdp-status.js';
 import { cliConfigPath } from '../config.js';
 import { pidAlive, processCommandLine, scanAgentPids } from '../daemon/agent-processes.js';
 import { agentStatusLines } from '../daemon/agent-status-lines.js';
@@ -51,6 +52,10 @@ export async function cmdStatus(): Promise<void> {
       candidates,
       lookupOccupant: describePortOccupant,
     });
+    if (ide === 'cursor' && probed.kind === 'no-listener' && isCursorCdpDisabled()) {
+      log(`${label}${formatCdpDisabledLine('Cursor')}`);
+      return;
+    }
     log(`${label}${formatCdpStatusLine(probed, source)}`);
   }
 

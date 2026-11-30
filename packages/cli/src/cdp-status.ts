@@ -50,6 +50,11 @@ export function formatContentSourceLine(): string {
   return 'content source — Linux reads session data only';
 }
 
+/** Status line when the installed IDE build explicitly disables remote debugging (Electron fuse off). */
+export function formatCdpDisabledLine(ideLabel: string): string {
+  return `read-only — this ${ideLabel} build disables remote debugging (use CLI / ACP for remote control)`;
+}
+
 const QUIT_AND_REOPEN_KINDS = new Set<ProbeResult['kind']>(['no-listener', 'not-cdp', 'unknown']);
 
 /**
@@ -68,8 +73,17 @@ const QUIT_AND_REOPEN_HINT
   = 'Debugging port is not answering yet; lifeline will restart the IDE itself shortly. '
     + 'Do NOT restart it by hand — lifeline already does it with the right flags.';
 
+const CDP_DISABLED_HINT
+  = 'This Cursor build disables remote debugging (Electron fuse off); '
+    + 'lifeline will NOT restart it and will keep session history read-only (use Cursor CLI / ACP for remote control).';
+
 /** Setup/daemon hint: reopen only when the port itself is dead, blocked, or unknown. */
-export function cdpQuitAndReopenHint(kind: ProbeResult['kind']): string | undefined {
+export function cdpQuitAndReopenHint(
+  kind: ProbeResult['kind'],
+  opts: { cdpDisabled?: boolean } = {},
+): string | undefined {
+  if (kind === 'no-listener' && opts.cdpDisabled)
+    return CDP_DISABLED_HINT;
   if (!QUIT_AND_REOPEN_KINDS.has(kind))
     return undefined;
   return QUIT_AND_REOPEN_HINT;

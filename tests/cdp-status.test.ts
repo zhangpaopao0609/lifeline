@@ -4,6 +4,7 @@ import { beforeEach, describe, it } from 'node:test';
 import { clearEndpointCache } from '../packages/agent/src/cdp/endpoint.js';
 import {
   cdpQuitAndReopenHint,
+  formatCdpDisabledLine,
   formatCdpStatusLine,
   formatContentSourceLine,
   probeStatusCdp,
@@ -85,6 +86,14 @@ describe('cdpQuitAndReopenHint', () => {
     for (const kind of ['ok', 'no-window', 'no-workbench', 'attach-failed'] as const) {
       assert.equal(cdpQuitAndReopenHint(kind), undefined);
     }
+  });
+
+  it('explains read-only fallback instead of promising a restart when CDP is disabled in the build', () => {
+    const hint = cdpQuitAndReopenHint('no-listener', { cdpDisabled: true });
+    assert.match(hint ?? '', /disables remote debugging/);
+    assert.match(hint ?? '', /NOT restart/);
+    assert.equal(cdpQuitAndReopenHint('ok', { cdpDisabled: true }), undefined);
+    assert.match(formatCdpDisabledLine('Cursor'), /^read-only — this Cursor build disables remote debugging/);
   });
 });
 

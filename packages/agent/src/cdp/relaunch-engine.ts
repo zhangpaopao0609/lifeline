@@ -10,6 +10,7 @@ export type RelaunchResult
     | 'skipped-quit-pending'
     | 'skipped-warming-up'
     | 'skipped-no-exe'
+    | 'skipped-cdp-disabled'
     | 'skipped-throttled';
 
 /**
@@ -48,6 +49,14 @@ export interface IdeCdpRelaunchDeps {
    * "App Still Running" and the update never lands. See `skipped-update-in-progress`.
    */
   isUpdaterRunning?: () => boolean;
+  /**
+   * Whether the installed IDE build explicitly disables remote debugging
+   * (measured 2026-11-25 on Cursor 3.32.4: Electron fuse
+   * `EnableNodeCliInspectArguments = 0` + `out/main.js` exits immediately with
+   * code 1 on `--remote-debugging-port`). When true, we must NEVER quit or
+   * relaunch it — keep session history read-only (`skipped-cdp-disabled`).
+   */
+  isCdpDisabled?: () => boolean;
   quit: () => Promise<boolean>;
   openWithCdp: (port: number) => Promise<void>;
   log: (msg: string) => void;
@@ -154,6 +163,8 @@ export function createIdeCdpRelauncher(opts: {
   let noExeLogged = false;
   /** Same de-dupe rationale as `noExeLogged`: hit once per 30s reconnect, so log once per episode. */
   let updaterLogged = false;
+  /** Same de-dupe rationale as `noExeLogged`: log once per episode when the build disables CDP. */
+  let cdpDisabledLogged = false;
   /**
    * Last failed-quit timestamp (`QUIT_PENDING_RETRY_MS` gate) + its episode
    * log flag. A gated retry must not re-log — it is "still the same stuck
@@ -189,6 +200,23 @@ export function createIdeCdpRelauncher(opts: {
         }
         return 'skipped-update-in-progress';
       }
+      // **Build disables remote debugging** (e.g. Cursor 3.32.4+ Electron fuse
+      // `EnableNodeCliInspectArguments = 0`): passing `--remote-debugging-port`
+      // makes the IDE exit immediately with status 1, so quitting + reopening
+      // leaves the user's IDE closed in a loop. Sit **after** `isUpdaterRunning`
+      // (binary is mid-swap during an update) and **before** `graceMs` / cooldown
+      // so we never flash "restarting…" or consume cooldown.
+      if (deps.isCdpDisabled?.()) {
+        if (!cdpDisabledLogged) {
+          cdpDisabledLogged = true;
+          deps.log(
+            `${productName} disables remote debugging in this build (Electron EnableNodeCliInspectArguments fuse is off); `
+            + 'NOT quitting or relaunching it — session history stays read-only.',
+          );
+        }
+        return 'skipped-cdp-disabled';
+      }
+      cdpDisabledLogged = false;
       const now = deps.now();
       if (seenRunningAt === 0)
         seenRunningAt = now;
@@ -288,6 +316,7 @@ export function createIdeCdpRelauncher(opts: {
       attempts = [];
       noExeLogged = false;
       updaterLogged = false;
+      cdpDisabledLogged = false;
       lastQuitPendingAt = 0;
       quitPendingLogged = false;
       throttleLogged = false;
@@ -347,6 +376,24 @@ function darwinCommandLines(run: typeof spawnSync, now: () => number): string {
   catch {
     return '';
   }
+}
+
+/**
+ * Find the `.app` bundle path of a running macOS application from the cached
+ * `ps` snapshot (handles custom install directories outside `/Applications`).
+ *
+ * Anchored on `/<appName>.app/Contents/MacOS/` so `NotCursor.app` and nested
+ * `Cursor Helper.app` processes never match.
+ */
+export function findDarwinRunningAppBundle(appName: string, deps: DarwinProcDeps = {}): string | undefined {
+  const run = deps.run ?? spawnSync;
+  const now = deps.now ?? Date.now;
+  const text = darwinCommandLines(run, now);
+  if (!text)
+    return undefined;
+  const escaped = appName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^\\s*\\d+\\s+(\\/[^\\r\\n]*?\\/${escaped}\\.app)\\/Contents\\/MacOS\\/`, 'm');
+  return re.exec(text)?.[1];
 }
 
 /**

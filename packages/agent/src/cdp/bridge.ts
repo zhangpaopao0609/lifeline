@@ -609,6 +609,15 @@ export class CDPBridge extends EventEmitter {
             this.scheduleReconnect('no-listener', { quiet: true });
             return;
           }
+          // The installed IDE build disables remote debugging (e.g. Cursor 3.32.4+
+          // Electron fuse `EnableNodeCliInspectArguments = 0`). Report it so the
+          // console clearly shows read-only status, never quit the IDE, and keep
+          // the quiet 30s cadence (quietWake still catches a downgrade/relaunch).
+          if (result === 'skipped-cdp-disabled') {
+            this.setIssue(issue);
+            this.scheduleReconnect('no-listener', { quiet: true });
+            return;
+          }
           // The IDE is running, but we **cannot find its executable** (win32:
           // candidate table + App Paths both missed).
           // **Report it** (or the user only sees "cannot connect" with no

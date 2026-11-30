@@ -1,5 +1,6 @@
 import type { CliConfig } from './config.js';
 import { describePortOccupant, probeCdpEndpoint } from '../../agent/src/cdp/probe.js';
+import { isCursorCdpDisabled } from '../../agent/src/drivers/cursor/relaunch.js';
 import { canControlIde } from '../../agent/src/live-ides.js';
 import {
   cursorArgvPath,
@@ -16,7 +17,7 @@ import { log } from './ui.js';
 /** Returns the hint when the IDE debugging port is not answering yet. */
 export async function cdpNotReachable(cdpUrl: string): Promise<string | undefined> {
   const probed = await probeCdpEndpoint(cdpUrl, 'cursor', { lookupOccupant: describePortOccupant });
-  return cdpQuitAndReopenHint(probed.kind);
+  return cdpQuitAndReopenHint(probed.kind, { cdpDisabled: isCursorCdpDisabled() });
 }
 
 export type CdpArgvState = 'already' | 'wrote' | 'skipped';

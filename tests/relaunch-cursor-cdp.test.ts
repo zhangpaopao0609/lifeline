@@ -212,6 +212,55 @@ describe('createCursorCdpRelauncher', () => {
     assert.equal(logs.length, 2, '连上过之后重置，问题还在就能再报一次');
   });
 
+  // Regression (measured 2026-11-25, Cursor 3.32.4): release builds flipped Electron's
+  // `EnableNodeCliInspectArguments` fuse to 0 and immediately exit(1) on `--remote-debugging-port`.
+  // Quitting + relaunching leaves Cursor closed in a loop.
+  it('never quits or relaunches when the build disables remote debugging (Electron fuse off)', async () => {
+    const logs: string[] = [];
+    let cdpDisabled = true;
+    const ctx = fakeDeps({
+      isCursorRunning: () => true,
+      isCursorCdpDisabled: () => cdpDisabled,
+      log: m => logs.push(m),
+    });
+    // Order lock: must report skipped-cdp-disabled immediately even inside warm-up grace (never flash "restarting…").
+    const withGrace = createCursorCdpRelauncher({ graceMs: 1500, cooldownMs: 60_000, deps: ctx.deps });
+    assert.equal(await withGrace.maybeRelaunch(0), 'skipped-cdp-disabled');
+    assert.equal(ctx.quit, 0);
+
+    // Same relauncher instance across disabled → enabled (downgrade) → disabled (upgrade):
+    // skipping must never consume cooldown/burst, and log dedupe must re-arm on the next episode.
+    logs.length = 0;
+    const relauncher = createCursorCdpRelauncher({ graceMs: 0, cooldownMs: 60_000, deps: ctx.deps });
+    assert.equal(await relauncher.maybeRelaunch(0), 'skipped-cdp-disabled');
+    assert.equal(await relauncher.maybeRelaunch(0), 'skipped-cdp-disabled');
+    assert.equal(ctx.quit, 0, '禁用 CDP 的正式版绝不能退');
+    assert.deepEqual(ctx.open, []);
+    assert.equal(logs.length, 1, '同一 episode 只打一条日志');
+
+    cdpDisabled = false;
+    assert.equal(await relauncher.maybeRelaunch(0), 'relaunched');
+    assert.equal(ctx.quit, 1);
+
+    cdpDisabled = true;
+    assert.equal(await relauncher.maybeRelaunch(0), 'skipped-cdp-disabled');
+    assert.equal(ctx.quit, 1);
+    assert.equal(logs.filter(l => l.includes('disables remote debugging')).length, 2, '降级后再升级应重新记一条新 episode 日志');
+  });
+
+  // Order lock: while ShipIt is mid-swap replacing .app, stay quiet as skipped-update-in-progress
+  // instead of inspecting a half-replaced binary or flashing a cdp-disabled warning.
+  it('prefers skipped-update-in-progress over skipped-cdp-disabled while ShipIt is running', async () => {
+    const ctx = fakeDeps({
+      isCursorRunning: () => true,
+      isCursorUpdaterRunning: () => true,
+      isCursorCdpDisabled: () => true,
+    });
+    const relauncher = createCursorCdpRelauncher({ graceMs: 0, deps: ctx.deps });
+    assert.equal(await relauncher.maybeRelaunch(0), 'skipped-update-in-progress');
+    assert.equal(ctx.quit, 0);
+  });
+
   it('does not open a second instance if quit did not finish', async () => {
     const ctx = fakeDeps({
       isCursorRunning: () => true,

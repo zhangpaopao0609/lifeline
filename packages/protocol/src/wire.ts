@@ -349,6 +349,12 @@ export type CdpRelaunchHint
    * which is worse than not self-healing.
    */
     | 'skipped-no-exe'
+  /**
+   * The installed IDE build disables remote debugging (e.g. Cursor 3.32.4+ sets Electron's
+   * `EnableNodeCliInspectArguments` fuse to `0` and exits immediately with status 1 on
+   * `--remote-debugging-port`). Never quit or relaunch it — keep session history read-only.
+   */
+    | 'skipped-cdp-disabled'
   /** Already restarted several times in a short window: leave the IDE alone (blocks the "kill IDE in a loop because the diagnosis was wrong" cycle). */
     | 'skipped-throttled';
 

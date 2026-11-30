@@ -30,6 +30,13 @@ describe('cdpIssueCopy', () => {
     assert.match(copy.text, /App Paths/);
   });
 
+  it('explains read-only fallback when the IDE build disables remote debugging', () => {
+    const copy = cdpIssueCopy(issue({ kind: 'no-listener', relaunch: 'skipped-cdp-disabled' }), 'Cursor');
+    assert.equal(copy.tone, 'warn');
+    assert.match(copy.text, /Cursor 当前版本已禁用远程调试/);
+    assert.match(copy.text, /只读/);
+  });
+
   it('says auto-restart is in progress after relaunched or while warming up', () => {
     const relaunched = cdpIssueCopy(issue({ kind: 'no-listener', relaunch: 'relaunched' }), 'Cursor');
     const warming = cdpIssueCopy(issue({ kind: 'no-listener', relaunch: 'skipped-warming-up' }), 'Cursor');

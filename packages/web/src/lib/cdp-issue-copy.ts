@@ -8,6 +8,12 @@ export function cdpIssueCopy(issue: CdpIssue, ideLabel: string): { tone: CdpIssu
       if (issue.relaunch === 'skipped-not-running') {
         return { tone: 'info', text: `${ideLabel} 没在运行，打开它即可` };
       }
+      if (issue.relaunch === 'skipped-cdp-disabled') {
+        return {
+          tone: 'warn',
+          text: `${ideLabel} 当前版本已禁用远程调试，已降级为只读（可用 CLI 远程操控）`,
+        };
+      }
       // Missing executable: the agent **deliberately neither exits nor relaunches** (exiting would leave it unable to come back).
       // Spell this out, or the user only sees "can't connect" with no actionable clue.
       if (issue.relaunch === 'skipped-no-exe') {

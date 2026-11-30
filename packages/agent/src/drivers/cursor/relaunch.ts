@@ -1,14 +1,20 @@
-import type { OpenDeps, QuitDeps, RelaunchResult, WinProcDeps } from '../../cdp/relaunch-engine.js';
+import type { ElectronFuseInspectDeps } from '../../cdp/electron-fuses.js';
+import type { DarwinProcDeps, OpenDeps, QuitDeps, RelaunchResult, WinProcDeps } from '../../cdp/relaunch-engine.js';
 import type { ExeLookupDeps } from '../../win-paths.js';
 /**
  * Cursor CDP relauncher wiring (platform process ops and the shared engine live in `cdp/relaunch-engine.ts`).
  */
 import { execFile as execFileCb, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { posix } from 'node:path';
 import { promisify } from 'node:util';
+import { electronFuseBinaryPath, isElectronInspectArgDisabled } from '../../cdp/electron-fuses.js';
 import {
   createIdeCdpRelauncher,
   defaultQueryRegistry,
   defaultQueryUninstallRegistry,
+  findDarwinRunningAppBundle,
   isIdeUpdaterRunningDarwin,
   isProcessRunningWin,
   memoizeExeWithTtl,
@@ -37,6 +43,8 @@ export interface CursorCdpRelaunchDeps {
   canRelaunch?: () => boolean;
   /** macOS only: ShipIt resident with a staged update → the relauncher must stand down (see `relaunch-engine.ts`). */
   isCursorUpdaterRunning?: () => boolean;
+  /** True when the installed Cursor build disabled Electron's `EnableNodeCliInspectArguments` fuse (3.32.4+ stable). */
+  isCursorCdpDisabled?: () => boolean;
   quitCursor: () => Promise<boolean>;
   openCursorWithCdp: (port: number) => Promise<void>;
   log: (msg: string) => void;
@@ -64,6 +72,7 @@ export function createCursorCdpRelauncher(opts: {
       isRunning: opts.deps.isCursorRunning,
       canRelaunch: opts.deps.canRelaunch,
       isUpdaterRunning: opts.deps.isCursorUpdaterRunning,
+      isCdpDisabled: opts.deps.isCursorCdpDisabled,
       quit: opts.deps.quitCursor,
       openWithCdp: opts.deps.openCursorWithCdp,
       log: opts.deps.log,
@@ -123,6 +132,55 @@ export function defaultFindCursorExe(deps: ExeLookupDeps = {}): string | undefin
   });
 }
 
+export interface CursorAppBundleDarwinDeps extends DarwinProcDeps {
+  exists?: (path: string) => boolean;
+  home?: string;
+}
+
+/**
+ * Locate Cursor's `.app` bundle on macOS: prefer the currently running process's
+ * actual path (covers custom install dirs / Setapp), falling back to standard
+ * `/Applications/Cursor.app` and `~/Applications/Cursor.app`.
+ */
+export function resolveCursorAppBundleDarwin(deps: CursorAppBundleDarwinDeps = {}): string | undefined {
+  const running = findDarwinRunningAppBundle('Cursor', deps);
+  if (running)
+    return running;
+  const exists = deps.exists ?? existsSync;
+  const home = deps.home ?? homedir();
+  for (const candidate of ['/Applications/Cursor.app', posix.join(home, 'Applications', 'Cursor.app')]) {
+    if (exists(candidate))
+      return candidate;
+  }
+  return undefined;
+}
+
+export interface CursorCdpDisabledDeps extends ElectronFuseInspectDeps, CursorAppBundleDarwinDeps {
+  platform?: NodeJS.Platform;
+  findExe?: () => string | undefined;
+}
+
+/**
+ * Whether the installed Cursor build disables remote debugging (Cursor 3.32.4+
+ * stable flips Electron's `EnableNodeCliInspectArguments` fuse to `0` and exits
+ * with code 1 when `--remote-debugging-port` is passed).
+ *
+ * Fail-open: returns `false` if the binary cannot be located or inspected.
+ */
+export function isCursorCdpDisabled(deps: CursorCdpDisabledDeps = {}): boolean {
+  const platform = deps.platform ?? process.platform;
+  let targetBinary: string | undefined;
+  if (platform === 'darwin') {
+    const bundle = resolveCursorAppBundleDarwin(deps);
+    targetBinary = bundle ? electronFuseBinaryPath(bundle, 'darwin') : undefined;
+  }
+  else if (platform === 'win32') {
+    const exe = (deps.findExe ?? defaultFindCursorExe)();
+    targetBinary = exe ? electronFuseBinaryPath(exe, 'win32') : undefined;
+  }
+  return isElectronInspectArgDisabled(targetBinary, deps);
+}
+
 export function defaultCursorCdpRelaunchDeps(opts: { exeTtlMs?: number } = {}): CursorCdpRelaunchDeps {
   const win = process.platform === 'win32';
   const resolveExe = memoizeExeWithTtl(defaultFindCursorExe, opts.exeTtlMs ?? 60_000);
@@ -135,6 +193,11 @@ export function defaultCursorCdpRelaunchDeps(opts: { exeTtlMs?: number } = {}): 
     // macOS race (ShipIt swapping the .app while `open -a` resurrects it) is
     // the measured failure; Windows relaunches go through the resolved exe.
     isCursorUpdaterRunning: win ? undefined : () => isIdeUpdaterRunningDarwin('Cursor'),
+    // Both platforms: inspect Electron's `EnableNodeCliInspectArguments` fuse
+    // before quitting Cursor (stat-cached per binary, zero restarts on 3.32.4+).
+    isCursorCdpDisabled: win
+      ? () => isCursorCdpDisabled({ platform: 'win32', findExe: resolveExe })
+      : () => isCursorCdpDisabled({ platform: 'darwin' }),
     // Pre-check on win32 only: macOS uses `open -a Cursor`, LaunchServices resolves the app, there is no "path not found" case.
     canRelaunch: win ? () => resolveExe() !== undefined : undefined,
     quitCursor: win ? quitCursorWin : quitCursorDarwin,

@@ -214,6 +214,37 @@ describe('CDPBridge.connect', () => {
     assert.equal(issues.length, 0);
   });
 
+  it('reports skipped-cdp-disabled and goes quiet (30s) when the build disables remote debugging', async () => {
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (msg?: unknown) => {
+      lines.push(String(msg));
+    };
+    let bridge!: CDPBridge;
+    try {
+      const issues: Array<CdpIssue | null> = [];
+      bridge = new CDPBridge(dummyConfig(), {
+        relauncher: { maybeRelaunch: async () => 'skipped-cdp-disabled' },
+        probe: async () => probeFail('no-listener', { detail: 'ECONNREFUSED' }),
+        createClient: () => new FakeCdpClient() as unknown as CdpClient,
+      });
+      bridge.on('issue', (issue: CdpIssue | null) => issues.push(issue));
+      bridge.on('error', () => {});
+
+      await bridge.connect();
+
+      assert.equal(issues.length, 1, '禁用 CDP 必须上报，让控制台显示只读提示');
+      assert.equal(issues[0]?.relaunch, 'skipped-cdp-disabled');
+      const reconnect = lines.filter(l => l.includes('Reconnecting in'));
+      assert.ok(reconnect.some(l => l.includes('30000ms')), reconnect.join(' | '));
+      assert.ok(!reconnect.some(l => l.includes('500ms')), '不得 500ms 轮询刷日志');
+    }
+    finally {
+      console.log = original;
+      await bridge?.disconnect();
+    }
+  });
+
   it('goes quiet (30s) when the burst fuse trips instead of 500ms-storming', async () => {
     const lines: string[] = [];
     const original = console.log;
