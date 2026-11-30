@@ -302,10 +302,11 @@ export function createLiveCliEntry(options: LiveCliEntryOptions): LiveCliEntry {
     });
   }
 
-  async function readCodebuddyCatalog(cwd: string | undefined) {
+  /** Any non-Cursor source answers its own catalog; the id must come from the request, not a default. */
+  async function readProviderCatalog(source: CliSource, cwd: string | undefined) {
     if (!cwd)
       return { ok: false as const, errorCode: 'invalid-cwd' as const };
-    return manager.readCatalog({ source: 'codebuddy-cli' as const, cwd });
+    return manager.readCatalog({ source, cwd });
   }
 
   async function acceptCatalog(payload: unknown): Promise<void> {
@@ -328,7 +329,7 @@ export function createLiveCliEntry(options: LiveCliEntryOptions): LiveCliEntry {
       }
       const result = asked.source === 'cursor-cli'
         ? await readCursorCatalog()
-        : await readCodebuddyCatalog(asked.cwd);
+        : await readProviderCatalog(asked.source, asked.cwd);
       options.emit('command:result', result.ok
         ? { commandId: asked.commandId, ok: true, data: result.data }
         : { commandId: asked.commandId, ok: false, errorCode: result.errorCode, error: result.errorCode });
