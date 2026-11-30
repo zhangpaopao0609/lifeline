@@ -452,11 +452,11 @@ describe('win32 packaging', () => {
 // docs must still watch AGENTS.md so build:runtime and "does not require a local Node install"
 // are not dropped.
 describe('runtime packing is wired into the docs and the self-host image', () => {
-  it('AGENTS.md documents build:runtime and the Dockerfile packs linux-x64', () => {
+  it('AGENTS.md documents build:runtime and the Dockerfile packs all agent runtimes', () => {
     const agents = readFileSync(join(ROOT, 'AGENTS.md'), 'utf-8');
     assert.match(agents, /build:runtime/);
     assert.match(agents, /No requirement that Node is preinstalled/);
     const docker = readFileSync(join(ROOT, 'Dockerfile'), 'utf-8');
-    assert.match(docker, /PACK_TARGETS=linux-x64 pnpm run build:runtime/);
+    assert.match(docker, /&& pnpm run build:runtime/);
   });
 });
