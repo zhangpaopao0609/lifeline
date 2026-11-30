@@ -22,12 +22,12 @@ function line(record: unknown): string {
 describe('codebuddyProjectSlug', () => {
   it('turns an absolute directory into the CodeBuddy project folder name', () => {
     assert.equal(
-      codebuddyProjectSlug('/Users/zhangpaopao/Desktop/tx/developers/mmbizwxadevelopersnodelogicsvr'),
-      'Users-zhangpaopao-Desktop-tx-developers-mmbizwxadevelopersnodelogicsvr',
+      codebuddyProjectSlug('/Users/example/Developer/sample-app'),
+      'Users-example-Developer-sample-app',
     );
     assert.equal(
-      codebuddyProjectSlug('/Users/zhangpaopao/.guanlan/sub'),
-      'Users-zhangpaopao-.guanlan-sub',
+      codebuddyProjectSlug('/Users/example/.hidden/sub'),
+      'Users-example-.hidden-sub',
     );
   });
 });

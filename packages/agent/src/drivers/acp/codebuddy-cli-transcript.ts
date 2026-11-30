@@ -5,7 +5,7 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs';
  * CodeBuddy CLI appends finished turns to
  * `~/.codebuddy/projects/<slug>/<providerSessionId>.jsonl`.
  * The slug is the absolute directory with the leading slash removed and `/` turned into `-`.
- * A hidden directory keeps its dot, so `/.guanlan/` becomes `-.guanlan-`.
+ * A hidden directory keeps its dot, so `/.hidden/` becomes `-.hidden-`.
  */
 export function codebuddyProjectSlug(cwd: string): string {
   const normalized = cwd.replaceAll('\\', '/');

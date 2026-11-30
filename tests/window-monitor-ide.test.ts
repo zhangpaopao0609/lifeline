@@ -250,8 +250,8 @@ describe('WindowMonitor IDE extract guard', () => {
   // (measured 2026-11-09, vscode slot).
   it('stamps other VS Code window tabs from that window\'s coding-copilot webview', async () => {
     const windows: CursorWindow[] = [
-      { id: 'wb-a', title: 'lifeline-woa', url: 'vscode-file://a/workbench.html', wsUrl: 'ws://wb-a' },
-      { id: 'wb-b', title: 'mmbiz', url: 'vscode-file://b/workbench.html', wsUrl: 'ws://wb-b' },
+      { id: 'wb-a', title: 'workspace-a', url: 'vscode-file://a/workbench.html', wsUrl: 'ws://wb-a' },
+      { id: 'wb-b', title: 'workspace-b', url: 'vscode-file://b/workbench.html', wsUrl: 'ws://wb-b' },
     ];
     const sm = new StateManager(10);
     const seen: string[] = [];
