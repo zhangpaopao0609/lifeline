@@ -52,6 +52,9 @@ export const CODEBUDDY_PANE_JS = `
  * selector already excludes them.
  */
 export const CODEBUDDY_MODEL_TRIGGER_SEL = '[class*="model-select-module_trigger"]';
+export const CODEBUDDY_PERMISSION_TRIGGER_SEL = '[class*="permission-selector-module_permissionButton"]';
+export const CODEBUDDY_PERMISSION_ITEM_SEL = '[class*="permission-selector-module_dropdownItem_"]';
+export const CODEBUDDY_PERMISSION_LABEL_SEL = '[class*="permission-selector-module_itemLabel_"]';
 export const CODEBUDDY_MODEL_ITEM_SEL = '[class*="model-select-module_modelItem"]';
 export const CODEBUDDY_MODEL_NAME_SEL = '[class*="model-select-module_modelName"]';
 export const CODEBUDDY_TAB_SEL = '.session-tab, .cb-tab-strip__tab';
@@ -280,7 +283,7 @@ export function codebuddySingleOptionClickExpression(path: string): string {
  * fallback). Session switches should pass an id: the sidebar can have
  * same-title sessions, and title-click only hits the first.
  */
-export function codebuddyClickByValueExpression(kind: 'tab' | 'mode' | 'model' | 'new_chat', value: string): string {
+export function codebuddyClickByValueExpression(kind: 'tab' | 'mode' | 'permission' | 'model' | 'new_chat', value: string): string {
   return `(() => {
     ${CODEBUDDY_FRAME_JS}
     const want = ${JSON.stringify(value)}.trim().toLowerCase();
@@ -316,6 +319,22 @@ export function codebuddyClickByValueExpression(kind: 'tab' | 'mode' | 'model' |
         .map(el => ({ el, t: textOf(el).toLowerCase() }));
       const hit = rows.find(row => aliases.indexOf(row.t) !== -1)
         || rows.find(row => row.t && aliases.some(a => row.t.startsWith(a) || a.startsWith(row.t) || row.t.includes(a)));
+      return click(hit && hit.el);
+    }
+    if (kind === 'permission') {
+      const aliases = {
+        default: ['default', 'default permissions', '默认权限', '預設權限'],
+        'full-access': ['full-access', 'full access', '完全访问', '完全訪問', '全部权限', '全部權限'],
+      }[want];
+      if (!aliases) return { ok: false, error: 'Unknown permission mode' };
+      const rows = Array.from(root.querySelectorAll(${JSON.stringify(CODEBUDDY_PERMISSION_ITEM_SEL)}))
+        .filter(el => !el.closest('[inert], .chat-body-slot--hidden'))
+        .map((el) => {
+          const labelEl = el.querySelector(${JSON.stringify(CODEBUDDY_PERMISSION_LABEL_SEL)});
+          return { el, t: textOf(labelEl || el).toLowerCase() };
+        });
+      const hit = rows.find(row => aliases.indexOf(row.t) !== -1)
+        || rows.find(row => row.t && aliases.some(a => row.t.startsWith(a)));
       return click(hit && hit.el);
     }
     if (kind === 'model') {
@@ -845,6 +864,21 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
         ];
     const modeLabel = modeCatalog.find(m => m.aliases.includes(rawModeLabel.toLowerCase()))?.label
       ?? (rawModeLabel || modeCatalog[0].label);
+    const permissionBtn = Array.from(
+      pane.querySelectorAll('[class*="permission-selector-module_permissionButton"]'),
+    ).find(el => !el.closest('[inert], .chat-body-slot--hidden')) ?? null;
+    const rawPermissionLabel = textOf(
+      permissionBtn?.querySelector('[class*="permission-selector-module_currentLabel_"]') || permissionBtn,
+    ) || '';
+    const rawPermissionLower = rawPermissionLabel.toLowerCase();
+    const permissionCatalog = [
+      { id: 'default', label: 'Default Permissions', aliases: ['default', 'default permissions', '默认权限', '預設權限'] },
+      { id: 'full-access', label: 'Full Access', aliases: ['full-access', 'full access', '完全访问', '完全訪問', '全部权限', '全部權限'] },
+    ];
+    const permissionLabel = (
+      permissionCatalog.find(p => p.aliases.includes(rawPermissionLower))
+      ?? permissionCatalog.find(p => rawPermissionLower && p.aliases.some(a => rawPermissionLower.startsWith(a)))
+    )?.label ?? (rawPermissionLabel || 'Permissions');
     const modelLabel = textOf(modelBtn) || 'Auto';
 
     const liveActions: CodeBuddyLiveDump['liveActions'] = {};
@@ -884,6 +918,12 @@ export function dumpCodeBuddyLive(): CodeBuddyLiveDump | null {
         current: modeLabel,
         available: modeCatalog.map(m => ({ id: m.id, label: m.label, icon: '' })),
       },
+      permission: permissionBtn
+        ? {
+            current: permissionLabel,
+            available: permissionCatalog.map(p => ({ id: p.id, label: p.label, icon: '' })),
+          }
+        : null,
       model: { current: modelLabel, currentId: modelLabel },
     };
   }

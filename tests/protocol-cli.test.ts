@@ -45,6 +45,7 @@ const IDE_COMMAND_EVENTS = [
   'command:switch_tab',
   'command:new_chat',
   'command:set_mode',
+  'command:set_permission_mode',
   'command:set_model',
   'command:get_model_options',
   'command:get_plan_full',
@@ -212,9 +213,9 @@ describe('CliApproval', () => {
 });
 
 describe('CLI command events', () => {
-  it('keeps the 15 IDE events and appends the CLI events', () => {
+  it('keeps the 16 IDE events and appends the CLI events', () => {
     assert.deepEqual(COMMAND_EVENTS, IDE_COMMAND_EVENTS);
-    assert.equal(COMMAND_EVENTS.length, 15);
+    assert.equal(COMMAND_EVENTS.length, 16);
     assert.deepEqual(CLI_COMMAND_EVENTS, [
       'command:cli_start',
       'command:cli_catalog',

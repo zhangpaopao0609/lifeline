@@ -1,6 +1,6 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
 import type { CommandTarget } from '../packages/agent/src/command-router.js';
-import type { CommandExecutor } from '../packages/agent/src/drivers/cursor/executor.js';
+import type { SelectorConfig } from '../packages/agent/src/types.js';
 import type { CommandPayload, CommandResult } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -9,7 +9,7 @@ import {
   attachIdeCommandHandlers,
 
 } from '../packages/agent/src/command-router.js';
-import { isRetryableCommandError } from '../packages/agent/src/drivers/cursor/executor.js';
+import { CommandExecutor, isRetryableCommandError } from '../packages/agent/src/drivers/cursor/executor.js';
 
 function mockExecutor(): { calls: number; executor: CommandExecutor } {
   let calls = 0;
@@ -167,6 +167,62 @@ describe('attachIdeCommandHandlers', () => {
     assert.equal(results[0]?.error, 'unsupported');
     assert.equal(cursor.calls, 0);
     assert.equal(buddy.calls, 0);
+  });
+
+  it('routes set_permission_mode with its canonical permission id, rejects invalid ids, and refreshes state', async () => {
+    const calls: string[] = [];
+    let refreshed = 0;
+    const executor = {
+      setPermissionMode: async (commandId: string, permissionId: string): Promise<CommandResult> => {
+        calls.push(permissionId);
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachIdeCommandHandlers(bus.on, {
+      codebuddy: {
+        ...targetOf(executor, results),
+        refreshState: async () => {
+          refreshed += 1;
+        },
+      },
+    });
+
+    await bus.emit('command:set_permission_mode', {
+      commandId: 'permission-1',
+      ide: 'codebuddy',
+      permissionId: 'full-access',
+    });
+    assert.deepEqual(calls, ['full-access']);
+    assert.equal(results[0]?.ok, true);
+    assert.equal(refreshed, 1);
+
+    await bus.emit('command:set_permission_mode', {
+      commandId: 'permission-2',
+      ide: 'codebuddy',
+    });
+    assert.deepEqual(calls, ['full-access']);
+    assert.equal(results[1]?.ok, false);
+    assert.match(results[1]?.error ?? '', /permissionId/);
+
+    await bus.emit('command:set_permission_mode', {
+      commandId: 'permission-3',
+      ide: 'codebuddy',
+      permissionId: '   ' as CommandPayload['permissionId'],
+    });
+    await bus.emit('command:set_permission_mode', {
+      commandId: 'permission-4',
+      ide: 'codebuddy',
+      permissionId: 'access' as CommandPayload['permissionId'],
+    });
+    assert.deepEqual(calls, ['full-access']);
+    assert.equal(results[2]?.ok, false);
+    assert.equal(results[3]?.ok, false);
+
+    const cursorExec = new CommandExecutor({} as SelectorConfig);
+    const cursorRes = await cursorExec.setPermissionMode('permission-cursor', 'full-access');
+    assert.deepEqual(cursorRes, { commandId: 'permission-cursor', ok: false, error: 'unsupported' });
   });
 });
 

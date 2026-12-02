@@ -81,6 +81,7 @@ export interface WindowSnapshot {
   agentActivitySource: CursorState['agentActivitySource'];
   composerQueue: ComposerQueueState;
   mode: ModeInfo;
+  permission: CursorState['permission'];
   model: ModelInfo;
   /**
    * Agent multiple-choice questionnaire widget for this window, if present.
@@ -324,11 +325,11 @@ export class WindowMonitor extends EventEmitter {
     const targetId = this.cdpBridge.activeTargetId;
     if (targetId)
       this.setHomeWindow(targetId);
-    // If we have a cached snapshot for this window, push its mode/model immediately
+    // If we have a cached snapshot for this window, push its mode/model/permission immediately
     // so the web client doesn't show stale values while waiting for extraction.
     const cached = targetId ? this.snapshots.get(targetId) : undefined;
     if (cached) {
-      this.stateManager.updateModeModel(cached.mode, cached.model);
+      this.stateManager.updateModeModel(cached.mode, cached.model, cached.permission ?? null);
     }
     this.captureHomeWindow();
     // Run first cycle immediately so other windows are available for /sync
@@ -385,6 +386,7 @@ export class WindowMonitor extends EventEmitter {
       agentActivitySource: state.agentActivitySource,
       composerQueue: state.composerQueue,
       mode: state.mode,
+      permission: state.permission ?? null,
       model: state.model,
       questionnaire: state.questionnaire,
       lastUpdated: Date.now(),
@@ -409,6 +411,8 @@ export class WindowMonitor extends EventEmitter {
       || questionnaireSig !== prevQuestionnaireSig
       || queueSig !== prevQueueSig
       || prev.mode?.current !== snapshot.mode?.current
+      || prev.permission?.current !== snapshot.permission?.current
+      || (prev.permission == null) !== (snapshot.permission == null)
       || prev.model?.current !== snapshot.model?.current
       || prev.model?.currentId !== snapshot.model?.currentId
       || messageFingerprint(prev.messages) !== messageFingerprint(snapshot.messages)
@@ -550,6 +554,7 @@ export class WindowMonitor extends EventEmitter {
           agentActivitySource: state.agentActivitySource,
           composerQueue: state.composerQueue,
           mode: state.mode,
+          permission: state.permission ?? null,
           model: state.model,
           questionnaire: state.questionnaire,
           lastUpdated: Date.now(),
@@ -574,6 +579,8 @@ export class WindowMonitor extends EventEmitter {
           || qnSig !== pqnSig
           || qSig !== pqSig
           || prev.mode?.current !== snapshot.mode?.current
+          || prev.permission?.current !== snapshot.permission?.current
+          || (prev.permission == null) !== (snapshot.permission == null)
           || prev.model?.current !== snapshot.model?.current
           || prev.model?.currentId !== snapshot.model?.currentId
           || messageFingerprint(prev.messages) !== messageFingerprint(snapshot.messages)
@@ -632,8 +639,9 @@ export class WindowMonitor extends EventEmitter {
         agentActivityLive: false,
         agentActivitySource: 'none',
         composerQueue: mapped.composerQueue ?? { items: [] },
-        // Agents window has no project-level mode/model: keep current values, do not wipe the web's selection
+        // Agents window has no project-level pickers: keep current values, do not wipe the web's selection
         mode: current.mode,
+        permission: current.permission ?? null,
         model: current.model,
         questionnaire: mapped.questionnaire ?? null,
         lastUpdated: Date.now(),
@@ -737,6 +745,7 @@ export class WindowMonitor extends EventEmitter {
       agentActivitySource: state.agentActivitySource,
       composerQueue: state.composerQueue,
       mode: state.mode,
+      permission: state.permission ?? null,
       model: state.model,
       questionnaire: state.questionnaire,
       lastUpdated: Date.now(),
@@ -748,7 +757,9 @@ export class WindowMonitor extends EventEmitter {
       || prev.agentStatus !== snapshot.agentStatus
       || prev.agentActivityText !== snapshot.agentActivityText
       || approvalsFingerprint(prev.pendingApprovals) !== approvalsFingerprint(snapshot.pendingApprovals)
-      || questionnaireFingerprint(prev.questionnaire) !== questionnaireFingerprint(snapshot.questionnaire);
+      || questionnaireFingerprint(prev.questionnaire) !== questionnaireFingerprint(snapshot.questionnaire)
+      || prev.permission?.current !== snapshot.permission?.current
+      || (prev.permission == null) !== (snapshot.permission == null);
     this.snapshots.set(win.id, snapshot);
     this.stateManager.updateWindowChatTabs(win.id, snapshot.chatTabs);
     if (changed)

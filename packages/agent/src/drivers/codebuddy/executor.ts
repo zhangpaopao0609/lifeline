@@ -2,6 +2,7 @@ import type { PasteFile } from '../../attach-files.js';
 import type { CdpClient } from '../../cdp/client.js';
 import type { CommandResult, SendMessageOptions, SwitchTabTarget } from '../../types.js';
 import type { WindowSessionTab } from '../../window-session.js';
+import { isPermissionModeId } from '../../../../protocol/src/index.js';
 import { interpretPasteAttach, pasteAttachmentsExpression } from '../../attach-files.js';
 import { timingLog, timingPreview } from '../../timing-log.js';
 import { pickWindowSession } from '../../window-session.js';
@@ -10,6 +11,8 @@ import {
   CODEBUDDY_MODEL_ROWS_JS,
   CODEBUDDY_MODEL_TRIGGER_SEL,
   CODEBUDDY_PANE_JS,
+  CODEBUDDY_PERMISSION_ITEM_SEL,
+  CODEBUDDY_PERMISSION_TRIGGER_SEL,
   CODEBUDDY_SINGLE_OPTION_MARK,
   CODEBUDDY_TAB_SEL,
   CODEBUDDY_TAB_TITLE_SEL,
@@ -742,6 +745,58 @@ export class CodeBuddyExecutor {
       await this.wait(DROPDOWN_WAIT_MS);
       const value = await client.evaluate(codebuddyClickByValueExpression('mode', modeId));
       return clickResult(commandId, value);
+    }
+    catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      return { commandId, ok: false, error };
+    }
+  }
+
+  async setPermissionMode(commandId: string, permissionId: string): Promise<CommandResult> {
+    const client = this.requireClient();
+    if (!('evaluate' in client)) {
+      return { commandId, ...client };
+    }
+    if (!permissionId)
+      return { commandId, ok: false, error: 'Missing permissionId' };
+    if (!isPermissionModeId(permissionId))
+      return { commandId, ok: false, error: `Unknown permission mode: ${permissionId}` };
+    try {
+      const opened = await client.evaluate(`(() => {
+        ${CODEBUDDY_FRAME_JS}
+        ${CODEBUDDY_PANE_JS}
+        const openItem = Array.from(root.querySelectorAll(${JSON.stringify(CODEBUDDY_PERMISSION_ITEM_SEL)}))
+          .find(item => !item.closest('[inert], .chat-body-slot--hidden'));
+        if (openItem) return { ok: true, alreadyOpen: true };
+        const el = Array.from(pane.querySelectorAll(${JSON.stringify(CODEBUDDY_PERMISSION_TRIGGER_SEL)}))
+          .find(btn => !btn.closest('[inert], .chat-body-slot--hidden'));
+        if (!el) return { ok: false, error: 'Permission dropdown not found' };
+        el.click();
+        return { ok: true, alreadyOpen: false };
+      })()`);
+      if (!opened || (opened as { ok?: boolean }).ok !== true) {
+        return clickResult(commandId, opened);
+      }
+      const openedByUs = (opened as { alreadyOpen?: boolean }).alreadyOpen !== true;
+      if (openedByUs)
+        await this.wait(DROPDOWN_WAIT_MS);
+      const value = await client.evaluate(codebuddyClickByValueExpression('permission', permissionId));
+      const result = clickResult(commandId, value);
+      if (!result.ok && openedByUs) {
+        // Leave the IDE as found when we opened the popover and no matching row was clicked.
+        await client.evaluate(`(() => {
+          ${CODEBUDDY_FRAME_JS}
+          ${CODEBUDDY_PANE_JS}
+          const openItem = Array.from(root.querySelectorAll(${JSON.stringify(CODEBUDDY_PERMISSION_ITEM_SEL)}))
+            .find(item => !item.closest('[inert], .chat-body-slot--hidden'));
+          if (!openItem) return { ok: true };
+          const el = Array.from(pane.querySelectorAll(${JSON.stringify(CODEBUDDY_PERMISSION_TRIGGER_SEL)}))
+            .find(btn => !btn.closest('[inert], .chat-body-slot--hidden'));
+          if (el) el.click();
+          return { ok: true };
+        })()`).catch(() => {});
+      }
+      return result;
     }
     catch (err) {
       const error = err instanceof Error ? err.message : String(err);

@@ -84,9 +84,10 @@ describe('WindowMonitor IDE extract guard', () => {
       { id: 'wb-b', title: 'b', url: 'vscode-file://b/workbench.html', wsUrl: 'ws://wb-b' },
     ];
     const sm = new StateManager(10);
+    const bridge = mockBridge(windows);
     const seen: string[] = [];
     const monitor = new WindowMonitor(
-      mockBridge(windows),
+      bridge,
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
@@ -138,6 +139,10 @@ describe('WindowMonitor IDE extract guard', () => {
             }],
             activeComposerId: 'sess-b',
             mode: { current: 'craft', available: [] },
+            permission: {
+              current: 'Full Access',
+              available: [{ id: 'full-access', label: 'Full Access', icon: '' }],
+            },
             model: { current: 'Auto', currentId: '' },
             windows: [],
             activeWindowId: '',
@@ -151,6 +156,17 @@ describe('WindowMonitor IDE extract guard', () => {
     await monitor.runCycle();
     assert.deepEqual(seen, ['ws://wv-b']);
     assert.equal(sm.getCurrentState().windows[1].chatTabs?.[0].title, 'Buddy B');
+    assert.equal(monitor.getSnapshot('wb-b')?.permission?.current, 'Full Access');
+
+    monitor.start();
+    try {
+      bridge.activeTargetId = 'wb-b';
+      bridge.emitConnected();
+      assert.equal(sm.getCurrentState().permission?.current, 'Full Access');
+    }
+    finally {
+      monitor.stop();
+    }
   });
 
   it('does not stamp the home CodeBuddy webview onto another window', async () => {

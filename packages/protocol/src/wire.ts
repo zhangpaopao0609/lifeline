@@ -225,6 +225,14 @@ export interface ModeInfo {
   available: { id: string; label: string; icon: string }[];
 }
 
+/** Canonical CodeBuddy tool-execution permission ids accepted on the wire. */
+export const PERMISSION_MODES = ['default', 'full-access'] as const;
+export type PermissionModeId = (typeof PERMISSION_MODES)[number];
+
+export function isPermissionModeId(raw: unknown): raw is PermissionModeId {
+  return typeof raw === 'string' && (PERMISSION_MODES as readonly string[]).includes(raw);
+}
+
 export interface ModelInfo {
   current: string;
   currentId: string;
@@ -436,6 +444,8 @@ export interface CursorState {
   chatTabs: ChatTab[];
   activeComposerId: string;
   mode: ModeInfo;
+  /** CodeBuddy tool-execution permission; null/undefined means this IDE/build has no such control. */
+  permission?: ModeInfo | null;
   model: ModelInfo;
   windows: CursorWindow[];
   activeWindowId: string;
@@ -573,6 +583,7 @@ export interface CommandPayload {
   actionLabel?: string;
   composerId?: string;
   modeId?: string;
+  permissionId?: PermissionModeId;
   modelId?: string;
   planLabel?: string;
   planModelId?: string;

@@ -1054,6 +1054,33 @@ describe('CLI 布局与 IDE 分界', () => {
     assert.doesNotMatch(readSource('packages/web/src/components/CliModelBar.tsx'), /set_config_option/);
   });
 
+  it('CodeBuddy 权限选择器使用独立命令，Full Access 需确认、按机器与 IDE 隔离状态、不乐观覆盖且危险样式生效', () => {
+    const picker = readSource('packages/web/src/components/ModeModelPicker.tsx');
+    const tokens = readSource('packages/web/src/styles/tokens.css');
+    const composer = readSource('packages/web/src/components/Composer.tsx');
+
+    assert.match(picker, /command:set_permission_mode/);
+    assert.match(picker, /permissionId:/);
+    assert.match(picker, /id === 'full-access'/);
+    assert.match(picker, /setConfirmFullAccess\(true\)/);
+    assert.match(picker, /确认开启/);
+    assert.doesNotMatch(picker, /window\.confirm/);
+    assert.match(picker, /useMachinesStore/);
+    assert.match(picker, /selectedAgentId/);
+    assert.match(picker, /disabled=\{permissionPending\}/);
+    assert.doesNotMatch(picker, /optimisticPermission/);
+    assert.doesNotMatch(picker, /patch: \{ permission:/);
+    // Unlayered .pill / .menu-item in tokens.css override Tailwind v4 @layer utilities (`text-[var(--error)]`).
+    assert.doesNotMatch(picker, /className=\{`pill[^`]*text-\[var\(--error\)\]/);
+    assert.doesNotMatch(picker, /className=\{`menu-item[^`]*text-\[var\(--error\)\]/);
+    assert.match(picker, /pill-danger/);
+    assert.match(picker, /menu-item-danger/);
+    assert.ok(tokens.indexOf('.pill-danger') > tokens.indexOf('.pill {'), '.pill-danger must follow .pill unlayered');
+    assert.ok(tokens.indexOf('.menu-item-danger') > tokens.indexOf('.menu-item {'), '.menu-item-danger must follow .menu-item unlayered');
+    assert.match(tokens, /\.pill:disabled\s*\{[^}]*opacity/);
+    assert.match(composer, /flex flex-wrap items-center gap-2[\s\S]*?<ModeModelPicker/);
+  });
+
   it('入口不调用 canControlIde，CommandPalette 只走投影', () => {
     const files = [
       'packages/web/src/store/cli.ts',

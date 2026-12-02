@@ -1556,6 +1556,10 @@ export class CommandExecutor {
     });
   }
 
+  async setPermissionMode(commandId: string, _permissionId: string): Promise<CommandResult> {
+    return { commandId, ok: false, error: 'unsupported' };
+  }
+
   async clickAction(commandId: string, selectorPath: string, expectedLabel?: string): Promise<CommandResult> {
     return this.withRetry(commandId, async (client) => {
       if (expectedLabel === undefined) {

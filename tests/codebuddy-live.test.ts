@@ -956,6 +956,177 @@ describe('5.0 keep-alive slots and split groups', () => {
     assert.equal(counts['hidden-allow'], 0);
     assert.equal(counts['active-run'], 1);
   });
+
+  it('reads canonical permission state from the active slot and hides it on older builds', () => {
+    const full = withDom(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert>
+        <button class="permission-selector-module_permissionButton_x">Default Permissions</button>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <button class="permission-selector-module_permissionButton_x permission-selector-module_permissionButtonDanger_x">
+          <span class="permission-selector-module_currentLabel_x">Full Access</span>
+          <span class="permission-selector-module_badge_x">Beta</span>
+        </button>
+      </div>
+    `, () => dumpCodeBuddyLive());
+    assert.ok(full);
+    assert.equal(full.permission?.current, 'Full Access');
+    assert.deepEqual(full.permission?.available.map(item => item.id), ['default', 'full-access']);
+    assert.equal(mapCodeBuddyLive(full).permission?.current, 'Full Access');
+
+    const defaultZh = withDom(
+      '<button class="permission-selector-module_permissionButton_x">默认权限</button>',
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(defaultZh);
+    assert.equal(defaultZh.permission?.current, 'Default Permissions');
+
+    const compactDefault = withDom(
+      '<button class="permission-selector-module_permissionButton_x">Default</button>',
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(compactDefault);
+    assert.equal(compactDefault.permission?.current, 'Default Permissions');
+
+    const inlineBetaFull = withDom(
+      '<button class="permission-selector-module_permissionButton_x">Full Access <span>Beta</span></button>',
+      () => dumpCodeBuddyLive(),
+    );
+    assert.ok(inlineBetaFull);
+    assert.equal(inlineBetaFull.permission?.current, 'Full Access');
+
+    const onlyHidden = withDom(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert>
+        <button class="permission-selector-module_permissionButton_x">Full Access</button>
+      </div>
+    `, () => dumpCodeBuddyLive());
+    assert.ok(onlyHidden);
+    assert.equal(onlyHidden.permission, null);
+
+    const old = withDom('<div class="chat-input-module_container"></div>', () => dumpCodeBuddyLive());
+    assert.ok(old);
+    assert.equal(old.permission, null);
+    assert.equal(mapCodeBuddyLive(old).permission, null);
+  });
+
+  it('setPermissionMode clicks the active trigger and localized portal rows by canonical id', async () => {
+    const dom = new JSDOM(`
+      <div class="chat-body-slot chat-body-slot--hidden" data-chat-slot-active="false" inert>
+        <button id="p1" class="permission-selector-module_permissionButton_x">Default Permissions</button>
+      </div>
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <button id="p2" class="permission-selector-module_permissionButton_x">Full Access</button>
+      </div>
+      <div id="portal-host"></div>
+    `, { runScripts: 'outside-only' });
+    const doc = dom.window.document;
+    const portalHost = doc.getElementById('portal-host')!;
+    const counts: Record<string, number> = { 'p1': 0, 'p2': 0, 'permission-default': 0, 'permission-full': 0 };
+    const mountPortal = () => {
+      portalHost.innerHTML = `
+        <div class="portal">
+          <div id="permission-default" class="permission-selector-module_dropdownItem_x">
+            <span class="permission-selector-module_itemLabel_x">默认权限</span>
+            <span class="permission-selector-module_itemDesc_x">区别于完全访问，每次运行命令前确认</span>
+          </div>
+          <div id="permission-full" class="permission-selector-module_dropdownItem_x permission-selector-module_dropdownItemDanger_x">
+            <span class="permission-selector-module_itemLabel_x">完全访问</span>
+            <span class="permission-selector-module_itemDesc_x">跳过默认权限审批</span>
+          </div>
+        </div>
+      `;
+      for (const id of ['permission-default', 'permission-full'] as const) {
+        doc.getElementById(id)?.addEventListener('click', () => {
+          counts[id] += 1;
+          portalHost.innerHTML = '';
+        });
+      }
+    };
+    doc.getElementById('p1')?.addEventListener('click', () => {
+      counts.p1 += 1;
+    });
+    doc.getElementById('p2')?.addEventListener('click', () => {
+      counts.p2 += 1;
+      if (portalHost.innerHTML)
+        portalHost.innerHTML = '';
+      else
+        mountPortal();
+    });
+    const client = {
+      isConnected: () => true,
+      evaluate: async (expr: string) => dom.window.eval(expr),
+    } as unknown as CdpClient;
+    const exec = new CodeBuddyExecutor({ wait: async () => {} });
+    exec.setClient(client);
+
+    const defaultRes = await exec.setPermissionMode('cmd-permission-default', 'default');
+    assert.equal(defaultRes.ok, true);
+    assert.equal(counts.p1, 0);
+    assert.equal(counts.p2, 1);
+    assert.equal(counts['permission-default'], 1);
+    assert.equal(counts['permission-full'], 0);
+
+    const fullRes = await exec.setPermissionMode('cmd-permission-full', 'full-access');
+    assert.equal(fullRes.ok, true);
+    assert.equal(counts.p2, 2);
+    assert.equal(counts['permission-full'], 1);
+
+    // Already-open dropdown must not be toggled closed before clicking the row
+    mountPortal();
+    const openRes = await exec.setPermissionMode('cmd-permission-already-open', 'default');
+    assert.equal(openRes.ok, true);
+    assert.equal(counts.p2, 2);
+    assert.equal(counts['permission-default'], 2);
+  });
+
+  it('setPermissionMode rejects invalid ids without clicking and closes the menu when a row is missing', async () => {
+    const dom = new JSDOM(`
+      <div class="chat-body-slot" data-chat-slot-active="true">
+        <button id="p2" class="permission-selector-module_permissionButton_x">Default Permissions</button>
+      </div>
+      <div id="portal-host"></div>
+    `, { runScripts: 'outside-only' });
+    const doc = dom.window.document;
+    const portalHost = doc.getElementById('portal-host')!;
+    let triggerClicks = 0;
+    let wrongRowClicks = 0;
+    doc.getElementById('p2')?.addEventListener('click', () => {
+      triggerClicks += 1;
+      if (portalHost.innerHTML) {
+        portalHost.innerHTML = '';
+        return;
+      }
+      portalHost.innerHTML = `
+        <div id="only-default" class="permission-selector-module_dropdownItem_x">
+          <span class="permission-selector-module_itemLabel_x">Default Permissions</span>
+          <span class="permission-selector-module_itemDesc_x">Recommended over Full Access</span>
+        </div>
+      `;
+      doc.getElementById('only-default')?.addEventListener('click', () => {
+        wrongRowClicks += 1;
+      });
+    });
+    const client = {
+      isConnected: () => true,
+      evaluate: async (expr: string) => dom.window.eval(expr),
+    } as unknown as CdpClient;
+    const exec = new CodeBuddyExecutor({ wait: async () => {} });
+    exec.setClient(client);
+
+    for (const bad of ['', '   ', 'access', 'Full Access']) {
+      const res = await exec.setPermissionMode(`cmd-bad-${bad}`, bad);
+      assert.equal(res.ok, false);
+    }
+    assert.equal(triggerClicks, 0);
+    assert.equal(wrongRowClicks, 0);
+
+    // Description mentions "Full Access" on the Default row: must NOT mis-click it, and must close the menu it opened.
+    const missingRes = await exec.setPermissionMode('cmd-missing-full', 'full-access');
+    assert.equal(missingRes.ok, false);
+    assert.equal(wrongRowClicks, 0);
+    assert.equal(triggerClicks, 2, 'opened once then closed on miss');
+    assert.equal(portalHost.innerHTML, '');
+  });
 });
 
 describe('5.0 ToolApprovalMenu approvals', () => {

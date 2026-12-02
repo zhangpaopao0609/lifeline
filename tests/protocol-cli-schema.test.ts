@@ -312,8 +312,8 @@ describe('commandPayloadSchema', () => {
     }).success, false);
   });
 
-  it('does not put CLI command names on the 15 IDE command events', () => {
-    assert.equal(COMMAND_EVENTS.length, 15);
+  it('does not put CLI command names on the 16 IDE command events', () => {
+    assert.equal(COMMAND_EVENTS.length, 16);
     assert.equal(commandEventSchema.safeParse('command:send_message').success, true);
     assert.equal(commandEventSchema.safeParse('command:cli_start').success, false);
     assert.equal(commandEventSchema.safeParse('command:cli_permission_response').success, false);

@@ -64,4 +64,50 @@ describe('StateManager window chatTabs', () => {
     sm.updateWindowChatTabs('other', []);
     assert.equal(sm.getCurrentState().windows[0].chatTabs?.[0].title, 'Keep');
   });
+
+  it('includes permission changes in extraction patches', async () => {
+    const sm = new StateManager(0);
+    const permission = {
+      current: 'Full Access',
+      available: [{ id: 'full-access', label: 'Full Access', icon: '' }],
+    };
+    const patchPromise = new Promise<{ permission?: typeof permission | null }>((resolve) => {
+      sm.once('state:patch', resolve);
+    });
+    sm.onExtraction({ ...sm.getCurrentState(), permission });
+    const patch = await patchPromise;
+    assert.equal(patch.permission?.current, 'Full Access');
+  });
+
+  it('restores and clears cached permission together with mode and model on window switches', () => {
+    const sm = new StateManager(10);
+    const state = sm.getCurrentState();
+    const permission = {
+      current: 'Full Access',
+      available: [{ id: 'full-access', label: 'Full Access', icon: '' }],
+    };
+    sm.updateModeModel(state.mode, state.model, permission);
+    assert.equal(sm.getCurrentState().permission?.current, 'Full Access');
+    sm.updateModeModel(state.mode, state.model, null);
+    assert.equal(sm.getCurrentState().permission, null);
+  });
+
+  it('emits null rather than undefined when clearing permission so JSON patches clear the web state', () => {
+    const sm = new StateManager(10);
+    const permission = {
+      current: 'Full Access',
+      available: [{ id: 'full-access', label: 'Full Access', icon: '' }],
+    };
+    sm.updateModeModel(sm.getCurrentState().mode, sm.getCurrentState().model, permission);
+    let patch: Record<string, unknown> | undefined;
+    sm.once('state:patch', (p: Record<string, unknown>) => {
+      patch = p;
+    });
+    sm.onExtraction({ ...sm.getCurrentState(), permission: undefined });
+    sm.flush();
+    assert.ok(patch);
+    const roundTripped = JSON.parse(JSON.stringify(patch)) as Record<string, unknown>;
+    assert.equal('permission' in roundTripped, true);
+    assert.equal(roundTripped.permission, null);
+  });
 });

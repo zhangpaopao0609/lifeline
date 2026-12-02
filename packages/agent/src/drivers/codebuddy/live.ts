@@ -52,6 +52,7 @@ export interface CodeBuddyLiveDump {
   pendingApprovals: CodeBuddyLiveDumpApproval[];
   liveActions: Record<string, { label: string; type: RunAction['type']; selectorPath: string }[]>;
   mode: ModeInfo;
+  permission?: ModeInfo | null;
   model: ModelInfo;
   /**
    * AskQuestion overlay (`question-floating-module_*`, structure checked against bundle source).
@@ -154,6 +155,7 @@ export function mapCodeBuddyLive(dump: CodeBuddyLiveDump): Partial<CursorState> 
     chatTabs: dump.chatTabs.map(mapTab),
     activeComposerId: dump.activeComposerId,
     mode: dump.mode,
+    permission: dump.permission ?? null,
     model: dump.model,
     // Tolerate old dumps (callers before this extract did not have this field)
     questionnaire: dump.questionnaire ?? null,

@@ -7,6 +7,7 @@ export const COMMAND_EVENTS = [
   'command:switch_tab',
   'command:new_chat',
   'command:set_mode',
+  'command:set_permission_mode',
   'command:set_model',
   'command:get_model_options',
   'command:get_plan_full',

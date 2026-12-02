@@ -348,18 +348,26 @@ export class StateManager extends EventEmitter {
     this.emit('state:patch', { windows: next });
   }
 
-  /** Push per-window mode/model into global state (e.g. from a cached snapshot on window switch). */
-  updateModeModel(mode: CursorState['mode'], model: CursorState['model']): void {
+  /** Push per-window mode/model/permission into global state (e.g. from a cached snapshot on window switch). */
+  updateModeModel(
+    mode: CursorState['mode'],
+    model: CursorState['model'],
+    permission: CursorState['permission'] = this.currentState.permission,
+  ): void {
     const modeChanged = this.currentState.mode?.current !== mode?.current;
     const modelChanged = this.currentState.model?.current !== model?.current
       || this.currentState.model?.currentId !== model?.currentId;
-    if (!modeChanged && !modelChanged)
+    const permissionChanged = this.currentState.permission?.current !== permission?.current
+      || (this.currentState.permission == null) !== (permission == null);
+    if (!modeChanged && !modelChanged && !permissionChanged)
       return;
     const patch: Partial<CursorState> = {};
     if (modeChanged)
       patch.mode = mode;
     if (modelChanged)
       patch.model = model;
+    if (permissionChanged)
+      patch.permission = permission ?? null;
     this.currentState = { ...this.currentState, ...patch };
     this.emit('state:patch', patch);
   }
@@ -443,6 +451,11 @@ export class StateManager extends EventEmitter {
 
     if (prev.mode?.current !== next.mode?.current) {
       patch.mode = next.mode;
+      hasChange = true;
+    }
+
+    if (prev.permission?.current !== next.permission?.current || (prev.permission == null) !== (next.permission == null)) {
+      patch.permission = next.permission ?? null;
       hasChange = true;
     }
 

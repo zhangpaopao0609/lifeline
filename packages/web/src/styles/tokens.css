@@ -1089,6 +1089,16 @@ body.is-col-resizing * {
   border-color: var(--text-weak);
 }
 
+.pill-danger,
+.pill-danger:hover {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.pill:disabled {
+  opacity: .5;
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -1105,6 +1115,10 @@ body.is-col-resizing * {
 
 .menu-item:hover {
   background: var(--bg-3);
+}
+
+.menu-item-danger {
+  color: var(--error);
 }
 
 .cmd-pre {

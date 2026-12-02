@@ -1,7 +1,10 @@
+import type { CursorState, IdeKind, ModeInfo, PermissionModeId } from '../net/protocol';
 import { CaretDown, Check } from '@phosphor-icons/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { isPermissionModeId } from '../net/protocol';
 import { sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
+import { useMachinesStore } from '../store/machines';
 import { useUiStore } from '../store/ui';
 import { FloatLayer } from './FloatLayer';
 
@@ -11,25 +14,102 @@ interface ModelOption {
   selected?: boolean;
 }
 
-export function ModeModelPicker() {
-  const ides = useIdesStore(s => s.ides);
-  const selectedIde = useIdesStore(s => s.selectedIde);
-  const applyStatePatch = useIdesStore(s => s.applyStatePatch);
-  const pushToast = useUiStore(s => s.pushToast);
+function PermissionPicker({
+  permission,
+  permissionPending,
+  onWillOpen,
+  onSubmit,
+}: {
+  permission: ModeInfo;
+  permissionPending: boolean;
+  onWillOpen: () => void;
+  onSubmit: (id: PermissionModeId, label: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
+
+  const pickPermission = (id: string, label: string) => {
+    if (permissionPending
+      || !isPermissionModeId(id)
+      || id === permission.available.find(item => item.label === permission.current)?.id) {
+      setOpen(false);
+      setConfirmFullAccess(false);
+      return;
+    }
+    if (id === 'full-access' && !confirmFullAccess) {
+      setConfirmFullAccess(true);
+      return;
+    }
+    setOpen(false);
+    setConfirmFullAccess(false);
+    onSubmit(id, label);
+  };
+
+  return (
+    <FloatLayer
+      open={open}
+      onOpenChange={(o) => {
+        if (o)
+          onWillOpen();
+        setOpen(o);
+        setConfirmFullAccess(false);
+      }}
+      label="Permission"
+      trigger={(
+        <button type="button" disabled={permissionPending} className={`pill ${permission.current === 'Full Access' ? 'pill-danger' : ''}`}>
+          <span className="overflow-hidden text-ellipsis whitespace-nowrap">{permission.current}</span>
+          <CaretDown size={12} className="shrink-0" />
+        </button>
+      )}
+    >
+      {confirmFullAccess
+        ? (
+            <div className="flex min-w-[250px] flex-col gap-3 p-3">
+              <div className="text-[length:var(--text-chrome)] text-[var(--text-secondary)]">
+                Full Access 将跳过工具执行审批，允许 CodeBuddy 自动运行命令和修改文件。
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn btn-outline !px-2.5 !py-1" onClick={() => setConfirmFullAccess(false)}>取消</button>
+                <button type="button" className="btn btn-danger !px-2.5 !py-1" onClick={() => pickPermission('full-access', 'Full Access')}>确认开启</button>
+              </div>
+            </div>
+          )
+        : permission.available.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => pickPermission(item.id, item.label)}
+              className={`menu-item ${item.id === 'full-access' ? 'menu-item-danger' : ''}`}
+            >
+              <span className="flex-1">{item.label}</span>
+              {item.label === permission.current && <Check size={14} color="var(--accent)" />}
+            </button>
+          ))}
+    </FloatLayer>
+  );
+}
+
+function ModeModelPickerInner({
+  state,
+  selectedIde,
+  permissionPending,
+  onSubmitPermission,
+  applyStatePatch,
+  pushToast,
+}: {
+  state: CursorState;
+  selectedIde: IdeKind;
+  permissionPending: boolean;
+  onSubmitPermission: (id: PermissionModeId, label: string) => void;
+  applyStatePatch: ReturnType<typeof useIdesStore.getState>['applyStatePatch'];
+  pushToast: ReturnType<typeof useUiStore.getState>['pushToast'];
+}) {
   const [open, setOpen] = useState<null | 'mode' | 'model'>(null);
   const [modelOptions, setModelOptions] = useState<ModelOption[] | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    setModelOptions(null);
-    setModelError(null);
-  }, [selectedIde]);
-
-  const state = ides[selectedIde];
-  if (!state)
-    return null;
-  const { mode, model } = state;
+  const { mode, permission, model } = state;
 
   const loadModelOptions = (force = false) => {
     if (loading)
@@ -113,7 +193,7 @@ export function ModeModelPicker() {
         trigger={(
           <button type="button" className="pill">
             <span className="overflow-hidden text-ellipsis whitespace-nowrap">{mode?.current || 'Agent'}</span>
-            <CaretDown size={12} />
+            <CaretDown size={12} className="shrink-0" />
           </button>
         )}
       >
@@ -126,6 +206,15 @@ export function ModeModelPicker() {
         {(mode?.available?.length ?? 0) === 0 && <div className="p-2.5 text-[length:var(--text-chrome)] text-[var(--text-weak)]">无可用 mode</div>}
       </FloatLayer>
 
+      {permission && (
+        <PermissionPicker
+          permission={permission}
+          permissionPending={permissionPending}
+          onWillOpen={() => setOpen(null)}
+          onSubmit={onSubmitPermission}
+        />
+      )}
+
       <FloatLayer
         open={open === 'model'}
         onOpenChange={o => (o ? openModelPicker() : setOpen(null))}
@@ -133,7 +222,7 @@ export function ModeModelPicker() {
         trigger={(
           <button type="button" className="pill">
             <span className="overflow-hidden text-ellipsis whitespace-nowrap">{model?.current || 'Auto'}</span>
-            <CaretDown size={12} />
+            <CaretDown size={12} className="shrink-0" />
           </button>
         )}
       >
@@ -161,5 +250,64 @@ export function ModeModelPicker() {
         )}
       </FloatLayer>
     </>
+  );
+}
+
+export function ModeModelPicker() {
+  const ides = useIdesStore(s => s.ides);
+  const selectedIde = useIdesStore(s => s.selectedIde);
+  const applyStatePatch = useIdesStore(s => s.applyStatePatch);
+  const selectedAgentId = useMachinesStore(s => s.selectedAgentId);
+  const pushToast = useUiStore(s => s.pushToast);
+
+  const targetKey = `${selectedAgentId ?? ''}:${selectedIde}`;
+  const currentTargetRef = useRef(targetKey);
+  const pendingPermissionsRef = useRef<Set<string>>(new Set());
+  const [pendingPermissions, setPendingPermissions] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    currentTargetRef.current = targetKey;
+  }, [targetKey]);
+
+  const state = ides[selectedIde];
+  if (!state)
+    return null;
+
+  const submitPermission = (id: PermissionModeId, label: string) => {
+    if (pendingPermissionsRef.current.has(targetKey))
+      return;
+    pendingPermissionsRef.current.add(targetKey);
+    setPendingPermissions(new Set(pendingPermissionsRef.current));
+    const requestKey = targetKey;
+    void sendCommandAwaitResult('command:set_permission_mode', { ide: selectedIde, permissionId: id })
+      .then((r) => {
+        if (currentTargetRef.current !== requestKey)
+          return;
+        if (r.ok)
+          pushToast(`Permission: ${label}`);
+        else
+          pushToast(r.error || '设置失败', 'error');
+      })
+      .catch(() => {
+        if (currentTargetRef.current !== requestKey)
+          return;
+        pushToast('设置超时，状态将以 IDE 同步为准', 'error');
+      })
+      .finally(() => {
+        pendingPermissionsRef.current.delete(requestKey);
+        setPendingPermissions(new Set(pendingPermissionsRef.current));
+      });
+  };
+
+  return (
+    <ModeModelPickerInner
+      key={targetKey}
+      state={state}
+      selectedIde={selectedIde}
+      permissionPending={pendingPermissions.has(targetKey)}
+      onSubmitPermission={submitPermission}
+      applyStatePatch={applyStatePatch}
+      pushToast={pushToast}
+    />
   );
 }

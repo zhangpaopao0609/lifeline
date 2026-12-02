@@ -30,9 +30,14 @@ describe('protocol package', () => {
     assert.ok(wrapped.ides.cursor);
   });
 
-  it('commandPayloadSchema requires commandId', () => {
+  it('commandPayloadSchema requires commandId and restricts permissionId to canonical permission modes', () => {
     assert.equal(commandPayloadSchema.safeParse({}).success, false);
     assert.equal(commandPayloadSchema.safeParse({ commandId: 'c1', text: 'hi' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c2', permissionId: 'default' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c3', permissionId: 'full-access' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c4', permissionId: '' }).success, false);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c5', permissionId: '   ' }).success, false);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c6', permissionId: 'access' }).success, false);
   });
 
   // Live upgrade/uninstall commands pick the platform the machine reported; unknown counts as "not reported" and the web UI falls back to the OS toggle

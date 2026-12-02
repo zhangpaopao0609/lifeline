@@ -2,7 +2,7 @@ import type { MaterializedAttachment } from './attachments.js';
 import type { CDPBridge } from './cdp/bridge.js';
 import type { CommandExecutor } from './drivers/cursor/executor.js';
 import type { CommandPayload, CommandResult, IdeKind } from './types.js';
-import { COMMAND_EVENTS, IDE_LABELS, withAttachmentPaths } from '../../protocol/src/index.js';
+import { COMMAND_EVENTS, IDE_LABELS, isPermissionModeId, withAttachmentPaths } from '../../protocol/src/index.js';
 import { mimeOfFile, NATIVE_ATTACH_MAX_BYTES } from './attach-files.js';
 import { defaultUploadDir, materializeAttachments, totalAttachmentBytes } from './attachments.js';
 import { readPlanFile } from './drivers/cursor/plan-files.js';
@@ -25,6 +25,7 @@ export type CommandExecutorApi = Pick<
   | 'activateCurrentTab'
   | 'newChat'
   | 'setMode'
+  | 'setPermissionMode'
   | 'setModel'
   | 'getModelOptions'
   | 'getPlanModelOptions'
@@ -58,7 +59,12 @@ export type OnEvent = (event: string, handler: (payload: CommandPayload) => void
  * without a refresh the web waits for the next poll, and that gap is a
  * "where is the new session?" blank.
  */
-const REFRESH_AFTER_EVENTS = new Set(['command:switch_tab', 'command:switch_window', 'command:new_chat']);
+const REFRESH_AFTER_EVENTS = new Set([
+  'command:switch_tab',
+  'command:switch_window',
+  'command:new_chat',
+  'command:set_permission_mode',
+]);
 
 /**
  * Run one command against a single IDE target. Shared by attachCommandHandlers
@@ -251,6 +257,15 @@ async function dispatchCommand(
       if (!payload.commandId || !payload.modeId)
         return fail(payload.commandId, 'Missing commandId or modeId');
       const result = await commandExecutor.setMode(payload.commandId, payload.modeId);
+      done(result);
+      return;
+    }
+    case 'command:set_permission_mode': {
+      if (!payload.commandId || !payload.permissionId)
+        return fail(payload.commandId, 'Missing commandId or permissionId');
+      if (!isPermissionModeId(payload.permissionId))
+        return fail(payload.commandId, `Invalid permissionId: ${String(payload.permissionId)}`);
+      const result = await commandExecutor.setPermissionMode(payload.commandId, payload.permissionId);
       done(result);
       return;
     }
