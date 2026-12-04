@@ -40,7 +40,7 @@ export async function cmdStatus(): Promise<void> {
     const label = ide === 'cursor'
       ? 'cursor   '
       : ide === 'codebuddy' ? 'codebuddy '
-        : ide === 'vscode' ? 'vscode   ' : 'jetbrains';
+        : ide === 'vscode' ? 'vscode   ' : 'jetbrains ';
     const candidates = ide === 'cursor'
       ? cursorActivePortCandidates()
       : ide === 'codebuddy'

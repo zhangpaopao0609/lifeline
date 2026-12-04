@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -284,5 +284,13 @@ describe('JCEF CDP：target / probe / 不重启', () => {
     assert.match(copy.text, /ide\.browser\.jcef\.debug\.port=9227/);
     assert.match(copy.text, /重启一次/);
     assert.match(copy.text, /只读查看/);
+  });
+
+  it('lifeline status 的槽标签都带分隔空格，不会输出 jetbrainsdown', () => {
+    const src = readFileSync(new URL('../packages/cli/src/commands/status.ts', import.meta.url), 'utf-8');
+    // 只看带尾部空格的标签字面量：logCdpStatus('cursor', ...) 这类调用不带空格，不算标签。
+    const labels = [...src.matchAll(/'(cursor|codebuddy|vscode|jetbrains) +'/g)].map(m => m[0]);
+    assert.equal(labels.length, 4, `应找到 4 个槽标签，实际 ${labels.length} 个：${labels.join(', ')}`);
+    assert.ok(labels.some(label => label.includes('jetbrains')), '必须包含 jetbrains 槽标签');
   });
 });
