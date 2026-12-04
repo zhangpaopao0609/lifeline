@@ -19,6 +19,7 @@ import {
   codebuddyClickByValueExpression,
   codebuddyClickExpression,
   codebuddyClickModelExpression,
+  codebuddyClickTabByIdExpression,
   codebuddySingleOptionClickExpression,
 } from './extractor.js';
 import {
@@ -41,6 +42,14 @@ const SEND_VERIFY_POLL_MS = 150;
 /** One retry after a missed/mislanded tab click: the sidebar re-renders a beat after a window switch. */
 const TAB_CLICK_ATTEMPTS = 2;
 const TAB_CLICK_RETRY_PAUSE_MS = 250;
+/**
+ * 读回 active tab 的等待预算。4.x 的 VSCode 插件切会话会异步重挂载 webview，
+ * 实测 DOM 的 active class 在命令返回之后才更新（2026-12-04：原 800ms 预算误报
+ * 「落到别的会话」，但 IDE 随后确实切到了目标）。第一次给足，重试只给短预算。
+ */
+const TAB_LAND_BUDGET_MS = 3500;
+const TAB_LAND_RETRY_BUDGET_MS = 1200;
+const TAB_LAND_POLL_MS = 80;
 const DROPDOWN_WAIT_MS = 250;
 const NOT_IMPLEMENTED = 'not implemented';
 
@@ -173,6 +182,8 @@ function notImplemented(commandId: string): CommandResult {
 
 export interface CodeBuddyExecutorOptions {
   wait?: (ms: number) => Promise<void>;
+  /** 可注入的时钟，让「慢切页」测试无需真实等待。 */
+  now?: () => number;
   /**
    * Allow Pass 2 fallback against CodeBuddy 5.0's native auxiliary-bar chat
    * header (`#workbench.parts.auxiliarybar`). Standalone CodeBuddy sets `true`;
@@ -200,10 +211,12 @@ export class CodeBuddyExecutor {
   private client: CdpClient | null = null;
   private workbenchClient: CdpClient | null = null;
   private readonly wait: (ms: number) => Promise<void>;
+  private readonly now: () => number;
   private readonly allowNativeChat: boolean;
 
   constructor(options: CodeBuddyExecutorOptions = {}) {
     this.wait = options.wait ?? sleep;
+    this.now = options.now ?? Date.now;
     this.allowNativeChat = options.allowNativeChat ?? true;
   }
 
@@ -532,12 +545,15 @@ export class CodeBuddyExecutor {
     }
   }
 
-  /** Wait until the active row becomes the target id (UI needs a frame to swap class); on timeout return the current value. */
-  private async awaitLandedTab(client: CdpClient, wantId: string, timeoutMs = 800): Promise<string> {
-    const deadline = Date.now() + timeoutMs;
+  /**
+   * 等 active 行变成目标 id，超时返回当前读到的值。
+   * 用注入的时钟判定预算：生产环境 wait 真的睡，测试里可用虚拟时钟模拟慢切页。
+   */
+  private async awaitLandedTab(client: CdpClient, wantId: string, budgetMs = TAB_LAND_BUDGET_MS): Promise<string> {
+    const deadline = this.now() + budgetMs;
     let landed = await this.activeTabId(client);
-    while (landed !== wantId && Date.now() < deadline) {
-      await this.wait(80);
+    while (landed !== wantId && this.now() < deadline) {
+      await this.wait(TAB_LAND_POLL_MS);
       landed = await this.activeTabId(client);
     }
     return landed;
@@ -576,13 +592,27 @@ export class CodeBuddyExecutor {
         // real misland we already saw, or a retry could launder a wrong switch into a fake success.
         let lastSeen = '';
         for (let attempt = 0; attempt < TAB_CLICK_ATTEMPTS; attempt++) {
-          if (attempt > 0)
+          if (attempt > 0) {
             await this.wait(TAB_CLICK_RETRY_PAUSE_MS);
-          const byId = await client.evaluate(codebuddyClickByValueExpression('tab', wantId));
+            if (clicked) {
+              // 上一次点击已发出，可能只是切页慢：重试前先读一次 active，
+              // 别把已经切好的会话再点一遍（重复点击会触发重挂载/切回去）。
+              const already = await this.activeTabId(client);
+              if (already === wantId) {
+                landed = already;
+                break;
+              }
+            }
+          }
+          const byId = await client.evaluate(codebuddyClickTabByIdExpression(wantId));
           if (!(byId && (byId as { ok?: boolean }).ok === true))
             continue; // row not there yet — retry, then fall through to the old paths
           clicked = true;
-          landed = await this.awaitLandedTab(client, wantId);
+          landed = await this.awaitLandedTab(
+            client,
+            wantId,
+            attempt === 0 ? TAB_LAND_BUDGET_MS : TAB_LAND_RETRY_BUDGET_MS,
+          );
           if (landed)
             lastSeen = landed;
           if (landed === wantId)
@@ -595,7 +625,16 @@ export class CodeBuddyExecutor {
           if (finalLanded && finalLanded !== wantId) {
             // Landed on another session (same title / order changed): fail; do not let the web leave highlight on the target as if it succeeded
             const short = finalLanded.slice(0, 8);
-            timingLog('codebuddy-switch:miss', { commandId, want: wantId.slice(0, 8), landed: short });
+            timingLog('codebuddy-switch:miss', {
+              commandId,
+              want: wantId,
+              wantShort: wantId.slice(0, 8),
+              landed: short,
+              landedFull: finalLanded,
+              via: 'id',
+              attempts: TAB_CLICK_ATTEMPTS,
+              budgetMs: TAB_LAND_BUDGET_MS,
+            });
             return {
               commandId,
               ok: false,
@@ -611,7 +650,7 @@ export class CodeBuddyExecutor {
       if (selectorPath) {
         const byPath = await this.clickPath(commandId, selectorPath);
         if (byPath.ok) {
-          const landed = wantId ? await this.awaitLandedTab(client, wantId) : '';
+          const landed = wantId ? await this.awaitLandedTab(client, wantId, TAB_LAND_RETRY_BUDGET_MS) : '';
           if (wantId && landed && landed !== wantId) {
             return {
               commandId,

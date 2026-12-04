@@ -1,3 +1,4 @@
+import type { PendingSwitch } from '../store/ui';
 import type {
   CliAppend,
   CliApprovalEvent,
@@ -126,6 +127,50 @@ function landedComposerIdOf(result: CommandResult): string {
   return typeof id === 'string' ? id : '';
 }
 
+/**
+ * 「点了…但落到别的会话」在慢切页场景常是误报：agent 的读回窗口先超时，IDE 随后才落到目标。
+ * 先保留「正在切换」而不弹错误 toast，给 state 一个复核窗口；state 追上目标即视为成功。
+ */
+const SWITCH_RECHECK_MS = 4000;
+let switchRecheck: { commandId: string; title: string; error: string } | null = null;
+let switchRecheckTimer: ReturnType<typeof setTimeout> | undefined;
+
+function cancelSwitchRecheck(): void {
+  if (switchRecheckTimer !== undefined) {
+    clearTimeout(switchRecheckTimer);
+    switchRecheckTimer = undefined;
+  }
+  switchRecheck = null;
+}
+
+/** 只对可能慢切的误报做延后复核，其它错误照常立刻报。 */
+function isSwitchMisland(error: string | undefined): boolean {
+  return !!error && error.includes('落到别的会话');
+}
+
+function armSwitchRecheck(pending: PendingSwitch, error: string): void {
+  cancelSwitchRecheck();
+  switchRecheck = {
+    commandId: pending.commandId,
+    title: pending.title || '未命名',
+    error,
+  };
+  switchRecheckTimer = setTimeout(() => {
+    switchRecheckTimer = undefined;
+    const recheck = switchRecheck;
+    switchRecheck = null;
+    if (!recheck)
+      return;
+    const cur = useUiStore.getState().pendingSwitch;
+    // state 已追上目标（pending 被清掉）或用户又发起了新切换：不误报、也不误清新的 pending。
+    if (!cur || cur.commandId !== recheck.commandId)
+      return;
+    const ui = useUiStore.getState();
+    ui.clearPendingSwitch(recheck.commandId);
+    ui.pushToast(`切换到「${recheck.title}」失败：${recheck.error}`, 'error');
+  }, SWITCH_RECHECK_MS);
+}
+
 /** Server state has landed on the target session → optimistic "switching" has reconciled. */
 /**
  * Reconcile the optimistic switch / new-chat rows for **every** slot the state carries.
@@ -151,8 +196,11 @@ function reconcilePendingSwitch(ide: IdeKind, state: CursorState | undefined): v
   const landed = (state.chatTabs ?? []).some(
     t => t.isActive && pendingMatchesTab(pending, t, t.windowId || activeWindowId),
   );
-  if (landed)
+  if (landed) {
+    // 慢切页误报：IDE 最终落到了目标，撤掉待复核的错误提示。
+    cancelSwitchRecheck();
     ui.clearPendingSwitch(pending.commandId);
+  }
 }
 
 /** The IDE opened the chat we asked for → drop the optimistic row (the real one is in this very state). */
@@ -372,10 +420,17 @@ export function bindSocket(): void {
     if (!pending || pending.commandId !== result.commandId)
       return;
     if (!result.ok) {
+      // 慢切页可能只是 agent 读回太早：保留 pending，等 IDE 状态复核后再决定是否报错。
+      if (isSwitchMisland(result.error) && !isSyntheticComposerId(pending.composerId)) {
+        armSwitchRecheck(pending, result.error ?? '未知错误');
+        return;
+      }
+      cancelSwitchRecheck();
       ui.clearPendingSwitch(pending.commandId);
       ui.pushToast(`切换到「${pending.title || '未命名'}」失败：${result.error ?? '未知错误'}`, 'error');
       return;
     }
+    cancelSwitchRecheck();
     const landed = landedComposerIdOf(result);
     if (landed && !isSyntheticComposerId(pending.composerId) && landed !== pending.composerId) {
       ui.clearPendingSwitch(pending.commandId);
