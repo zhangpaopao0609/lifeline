@@ -1,7 +1,8 @@
 import type { IdeKind } from '../../../agent/src/sources/types.js';
-import { codeBuddyActivePortCandidates, cursorActivePortCandidates, vscodeActivePortCandidates } from '../../../agent/src/cdp/endpoint.js';
+import { codeBuddyActivePortCandidates, cursorActivePortCandidates, jetbrainsActivePortCandidates, vscodeActivePortCandidates } from '../../../agent/src/cdp/endpoint.js';
 import { describePortOccupant, probeCdpEndpoint } from '../../../agent/src/cdp/probe.js';
 import { isCursorCdpDisabled } from '../../../agent/src/drivers/cursor/relaunch.js';
+import { jetbrainsCdpUrl, jetbrainsPluginInstalled } from '../../../agent/src/jetbrains-host.js';
 import { canControlIde } from '../../../agent/src/live-ides.js';
 import { agentLockPath, readAgentLock } from '../../../agent/src/single-instance.js';
 import { BUILD_VERSION as VERSION } from '../build-version.js';
@@ -29,15 +30,22 @@ export async function cmdStatus(): Promise<void> {
   // for these two hosts, so read the same env names the agent reads.
   const codebuddyCdpUrl = process.env.CODEBUDDY_CDP_URL ?? 'http://127.0.0.1:9223';
   const vscodeCdpUrl = process.env.VSCODE_CDP_URL ?? 'http://127.0.0.1:9225';
+  // JetBrains 与 agent 共用同一套解析（环境变量 > idea.properties > 9227）。
+  const ideaCdpUrl = jetbrainsCdpUrl({ env: process.env });
 
   async function logCdpStatus(ide: IdeKind, cdpUrl: string): Promise<void> {
     // Slot = host, so every host gets its own line: the VSCode slot used to be invisible
     // here while the CodeBuddy line (which no longer claims VSCode's port file) could
     // never go green for a plugin-only user.
-    const label = ide === 'cursor' ? 'cursor   ' : ide === 'codebuddy' ? 'codebuddy ' : 'vscode   ';
+    const label = ide === 'cursor'
+      ? 'cursor   '
+      : ide === 'codebuddy' ? 'codebuddy '
+        : ide === 'vscode' ? 'vscode   ' : 'jetbrains';
     const candidates = ide === 'cursor'
       ? cursorActivePortCandidates()
-      : ide === 'codebuddy' ? codeBuddyActivePortCandidates() : vscodeActivePortCandidates();
+      : ide === 'codebuddy'
+        ? codeBuddyActivePortCandidates()
+        : ide === 'vscode' ? vscodeActivePortCandidates() : jetbrainsActivePortCandidates();
     // Skip the probe only when "this machine does not control the IDE" (Linux = content source).
     // Do **not** skip based on "is it in the app inventory": that would label machines with a non-standard
     // install path as "no GUI", while the agent still probes — CLI and the web page would contradict each other (review Q8).
@@ -62,6 +70,9 @@ export async function cmdStatus(): Promise<void> {
   await logCdpStatus('cursor', config.cdpUrl);
   await logCdpStatus('codebuddy', codebuddyCdpUrl);
   await logCdpStatus('vscode', vscodeCdpUrl);
+  // 只在装了插件 / 显式指定了端口时才占一行，避免每台机器都多一条 9227 的红字。
+  if (process.env.JETBRAINS_CDP_URL?.trim() || jetbrainsPluginInstalled())
+    await logCdpStatus('jetbrains', ideaCdpUrl);
 
   const daemon = daemonProbe();
   logDaemonStatus(daemon);

@@ -89,6 +89,8 @@ export interface AgentConfig {
   vscodeCdpUrl: string;
   /** Insiders channel fallback port — its own slot, never shared with `codebuddyCdpUrl`. */
   codebuddyInsidersCdpUrl: string;
+  /** JetBrains JCEF DevTools 端口（固定端口来自 idea.properties，见 jetbrains-host.ts）。 */
+  jetbrainsCdpUrl: string;
   pollIntervalMs: number;
   debounceMs: number;
   selectorsPath: string;

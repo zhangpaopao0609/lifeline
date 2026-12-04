@@ -14,6 +14,13 @@ export function cdpIssueCopy(issue: CdpIssue, ideLabel: string): { tone: CdpIssu
           text: `${ideLabel} 当前版本已禁用远程调试，已降级为只读（可用 CLI 远程操控）`,
         };
       }
+      // IDEA 的 JCEF 端口是一次性配置，不是故障：给出可照抄的两行，别让用户去猜。
+      if (issue.relaunch === 'skipped-jcef-debug-off') {
+        return {
+          tone: 'warn',
+          text: `${ideLabel} 还没开启 JCEF 调试端口。在 idea.properties 加 ide.browser.jcef.debug.port=9227 与 ide.browser.jcef.debug.port.random.enabled=false，然后重启一次 ${ideLabel}；历史会话现在仍可只读查看`,
+        };
+      }
       // Missing executable: the agent **deliberately neither exits nor relaunches** (exiting would leave it unable to come back).
       // Spell this out, or the user only sees "can't connect" with no actionable clue.
       if (issue.relaunch === 'skipped-no-exe') {

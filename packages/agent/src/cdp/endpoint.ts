@@ -3,6 +3,7 @@ import type { ProbeResult } from './probe.js';
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
+import { jetbrainsActivePortFileCandidates } from '../jetbrains-host.js';
 import {
   appDataDir,
   cursorActivePortFileCandidates,
@@ -120,6 +121,18 @@ export function vscodeActivePortCandidates(
     'Code',
     'DevToolsActivePort',
   )];
+}
+
+/**
+ * JCEF（JetBrains 宿主）的 DevToolsActivePort 候选。
+ *
+ * JCEF 没有 `~/.vscode/argv.json` 那套固定布局：固定端口来自
+ * `idea.properties`（见 `jetbrainsCdpUrl`），随机端口才写这个文件。
+ * 仍然列出来是因为 `resolveEndpoint` 会把「端口文件里确实有人监听」当作最强证据，
+ * 比猜一个回环端口可靠；同时也避免了和 VSCode / CodeBuddy IDE 抢同一个候选表。
+ */
+export function jetbrainsActivePortCandidates(deps: Parameters<typeof jetbrainsActivePortFileCandidates>[0] = {}): string[] {
+  return jetbrainsActivePortFileCandidates(deps);
 }
 
 export function parseDevToolsActivePort(text: string): number | undefined {

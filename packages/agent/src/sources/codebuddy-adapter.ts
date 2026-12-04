@@ -8,7 +8,12 @@
  *     index.json                 { conversations: [...] }
  *     <sessionId>/index.json     { messages, requests }
  *     <sessionId>/messages/<id>.json
- * where <host> ∈ CodeBuddyIDE (standalone) | VSCode (plugin).
+ * where <host> ∈ CodeBuddyIDE (standalone) | VSCode (plugin) | JetBrains (IDEA 插件)。
+ *
+ * 实测（2026-12-04，本机 IDEA 2025.3.1）：JetBrains 分片的结构与 VSCode 分片
+ * 完全一致——`<root>/<uid>/JetBrains/<workspaceId>/history/<bucket>/index.json`
+ * 里同样是 `{ conversations: [...] }`，会话目录里同样是 `index.json` +
+ * `messages/<id>.json`。所以接入第三个宿主只需要换一个目录名，不需要新适配器。
  */
 
 import type { ChatElement } from '../types.js';
@@ -30,17 +35,31 @@ import {
 } from './codebuddy-project.js';
 
 /**
- * Extension host dirs under `<root>/<uid>/` (measured on 2026-11-03): the
- * standalone IDE writes `CodeBuddyIDE/`, the VSCode plugin writes `VSCode/`.
+ * Extension host dirs under `<root>/<uid>/` (measured on 2026-11-03, JetBrains
+ * on 2026-12-04): the standalone IDE writes `CodeBuddyIDE/`, the VSCode plugin
+ * writes `VSCode/`, the IntelliJ plugin writes `JetBrains/`.
  *
  * Slot split: each slot's adapter scans **only its own host's directory** and
  * reports its own `ref.ide` — `codebuddy` → `CodeBuddyIDE/`, `vscode` →
- * `VSCode/`. Sharding (not merging) keeps the census reporter's per-ide
- * `indexSignal` line clean and lets `session:get { ide }` route with no
- * cross-slot lookup.
+ * `VSCode/`, `jetbrains` → `JetBrains/`. Sharding (not merging) keeps the census
+ * reporter's per-ide `indexSignal` line clean and lets `session:get { ide }`
+ * route with no cross-slot lookup.
  */
 const CODEBUDDY_HOST_DIR = 'CodeBuddyIDE';
 const VSCODE_HOST_DIR = 'VSCode';
+const JETBRAINS_HOST_DIR = 'JetBrains';
+
+/** 这个适配器认得的 CodeBuddy 宿主槽（不含 cursor）。 */
+export type CodeBuddyHostKind = 'codebuddy' | 'codebuddy-insiders' | 'vscode' | 'jetbrains';
+
+/** 槽 → 磁盘上的宿主目录名。content-runtime 的分片存在性检查也用这一份，别各写一份。 */
+export function codeBuddyHostDir(ide: CodeBuddyHostKind): string {
+  if (ide === 'vscode')
+    return VSCODE_HOST_DIR;
+  if (ide === 'jetbrains')
+    return JETBRAINS_HOST_DIR;
+  return CODEBUDDY_HOST_DIR;
+}
 
 interface ConversationHead {
   id: string;
@@ -70,7 +89,7 @@ interface LocatedSession {
 const SCHEMA_FP = 'index.messages+requests;file.message+extra';
 
 export class CodeBuddyAdapter implements ContentSource {
-  readonly ide: 'codebuddy' | 'codebuddy-insiders' | 'vscode';
+  readonly ide: CodeBuddyHostKind;
   readonly rootPath: string;
   private readonly includeProcess: boolean;
   /** Which extension-host directory this adapter scans (see the host-dir note). */
@@ -86,12 +105,12 @@ export class CodeBuddyAdapter implements ContentSource {
      * `'vscode'` scans `VSCode/`. Defaults to the standalone IDE's shard —
      * callers that don't pass it only ever meant the IDE.
      */
-    ide?: 'codebuddy' | 'codebuddy-insiders' | 'vscode';
+    ide?: CodeBuddyHostKind;
   }) {
     this.rootPath = rootPath;
     this.includeProcess = opts?.includeProcess !== false;
     this.ide = opts?.ide ?? 'codebuddy';
-    this.hostDir = this.ide === 'vscode' ? VSCODE_HOST_DIR : CODEBUDDY_HOST_DIR;
+    this.hostDir = codeBuddyHostDir(this.ide);
   }
 
   close(): void {

@@ -1,5 +1,5 @@
 import type { CdpEndpointSource } from '../../../protocol/src/index.js';
-import type { CDPBridge, CDPBridgeOptions } from '../cdp/bridge.js';
+import type { CDPBridge, CDPBridgeOptions, CdpPageTarget } from '../cdp/bridge.js';
 import type { CdpClient } from '../cdp/client.js';
 import type { CodeBuddyExecutor } from '../drivers/codebuddy/executor.js';
 import type { CodeBuddyExtractor } from '../drivers/codebuddy/extractor.js';
@@ -73,6 +73,10 @@ export interface IdeBridgeOptions {
   appNames?: string[];
   /** Quiet-wake process probe (must be the same predicate as this slot's relauncher). */
   quietWake?: CDPBridgeOptions['quietWake'];
+  /** 宿主选页规则：JetBrains JCEF 没有 workbench 页面，要自己挑 webview target。 */
+  pickTarget?: (targets: CdpPageTarget[], preferredId?: string) => CdpPageTarget | undefined;
+  /** 哪些 /json 页面算窗口；JetBrains 用 JCEF webview 页面。 */
+  isWindowPage?: (t: CdpPageTarget) => boolean;
 }
 
 /** live-ides probe injection signature (quiet strategy only, never a gate — review R1). */

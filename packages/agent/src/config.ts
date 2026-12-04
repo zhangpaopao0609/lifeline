@@ -3,6 +3,7 @@ import type { AgentConfig, SelectorConfig } from './types.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defaultUploadDir } from './attachments.js';
+import { jetbrainsCdpUrl } from './jetbrains-host.js';
 
 export function loadConfig(): AgentConfig {
   const dataDir = process.env.DATA_DIR ?? resolve(process.cwd(), 'data');
@@ -17,6 +18,10 @@ export function loadConfig(): AgentConfig {
     // Insiders is a separate product with its own port file; it must not share
     // the stable slot's fallback port (9226 is free on real machines).
     codebuddyInsidersCdpUrl: process.env.CODEBUDDY_INSIDERS_CDP_URL ?? 'http://127.0.0.1:9226',
+    // JetBrains 槽：优先用显式环境变量，其次读 idea.properties 里用户固定下来的
+    // JCEF 调试端口，最后才落到 9227。随机端口模式由 resolveEndpoint 读
+    // DevToolsActivePort 覆盖这里的回退值。
+    jetbrainsCdpUrl: jetbrainsCdpUrl({ env: process.env }),
     pollIntervalMs: parseInt(process.env.POLL_INTERVAL_MS ?? '300', 10),
     debounceMs: parseInt(process.env.DEBOUNCE_MS ?? '150', 10),
     // Repo-relative: dev entry points (`pnpm run agent`, probes, tests) run with cwd = repo root.

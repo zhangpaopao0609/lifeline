@@ -3,6 +3,7 @@ import type { IdeDriver } from './types.js';
 import { IDE_KINDS } from '../../../protocol/src/index.js';
 import { codebuddyDriver, codebuddyInsidersDriver } from './codebuddy/driver.js';
 import { cursorDriver } from './cursor/driver.js';
+import { jetbrainsDriver } from './jetbrains/driver.js';
 import { vscodeDriver } from './vscode/driver.js';
 
 /**
@@ -22,6 +23,7 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
   'codebuddy': codebuddyDriver,
   'codebuddy-insiders': codebuddyInsidersDriver,
   'vscode': vscodeDriver,
+  'jetbrains': jetbrainsDriver,
 };
 
 /**
@@ -38,7 +40,7 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
  */
 export const SURFACES = {
   'cursor-composer': { kind: 'builtin', label: 'Cursor', hosts: ['cursor'] },
-  'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'codebuddy-insiders', 'vscode'] },
+  'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'codebuddy-insiders', 'vscode', 'jetbrains'] },
 } as const;
 
 export type SurfaceId = keyof typeof SURFACES;
@@ -49,6 +51,7 @@ export const SURFACE_OF: Record<IdeKind, SurfaceId> = {
   'codebuddy': 'coding-copilot',
   'codebuddy-insiders': 'coding-copilot',
   'vscode': 'coding-copilot',
+  'jetbrains': 'coding-copilot',
 };
 
 /**
