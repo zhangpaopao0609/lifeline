@@ -1,7 +1,7 @@
 import type { CdpIssue, CdpIssueKind, CdpScope, IdeHost, IdeKind, NotCdpCause } from '../../../protocol/src/index.js';
 import type { CdpPageTarget } from './bridge.js';
 import { spawnSync } from 'node:child_process';
-import { isWorkbenchPage } from './bridge.js';
+import { isJetBrainsChatPage, isWorkbenchPage } from './bridge.js';
 import { cdpPortFromUrl } from './relaunch-engine.js';
 
 export type ProbeFetch = typeof fetch;
@@ -19,6 +19,10 @@ const OUR_UA_TOKEN: Record<IdeKind, RegExp> = {
   'codebuddy': /CodeBuddy/i,
   'codebuddy-insiders': /CodeBuddy/i,
   'vscode': / Code\/\d/,
+  // JCEF 的 `/json/version` 是普通 Chromium UA（`Chrome/<ver>`），既没有
+  // CodeBuddy 也没有 ` Code/<ver>`。不把它算作「我们自己」，rule 3 就会把
+  // 一个健康的 JCEF 端点判成 foreign 而拒绝连接。
+  'jetbrains': /Chrome\/|JCEF|JetBrains|IntelliJ|CefSharp/i,
 };
 
 /**
@@ -90,7 +94,11 @@ const CURSOR_FOREIGN_APP_PATH = /\/(Visual Studio Code|VSCodium|Windsurf|Trae|Go
 // would be accepted as VSCode.
 const VSCODE_FOREIGN_APP_PATH = /\/(CodeBuddy CN Insiders|CodeBuddy CN|CodeBuddy|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
 
-function foreignAppPathRe(ide: IdeKind): RegExp {
+function foreignAppPathRe(ide: IdeKind): RegExp | undefined {
+  // JCEF 的 webview URL 不是 `vscode-file://vscode-app/...`，`appPathOf` 本来就是空；
+  // 直接关掉这一层，避免以后某个 http(s) URL 恰好撞上别家产品名被误杀。
+  if (ide === 'jetbrains')
+    return undefined;
   return ide === 'vscode' ? VSCODE_FOREIGN_APP_PATH : CURSOR_FOREIGN_APP_PATH;
 }
 
@@ -400,7 +408,10 @@ export async function probeCdpEndpoint(
   catch { /* identity unknown */ }
 
   const targets = list as CdpPageTarget[];
-  const pages = targets.filter(t => isWorkbenchPage(t) && Boolean(t.webSocketDebuggerUrl));
+  // JetBrains JCEF 没有 workbench.html：可接页面就是 chat webview 本身。
+  const pages = targets.filter(
+    t => (ide === 'jetbrains' ? isJetBrainsChatPage(t) : isWorkbenchPage(t)) && Boolean(t.webSocketDebuggerUrl),
+  );
   const browser = version?.Browser;
   /** Hoisted: used by both the "foreign install" rule and `host` (computed once, from the same page). */
   const appPath = pages.length > 0 ? appPathOf(pages[0].url) : undefined;
@@ -446,7 +457,8 @@ export async function probeCdpEndpoint(
   // ── Rule 2: there is an attachable workbench, but this layer has no uuid → use **install path** to recognize others ──
   //     Unrecognized means accept (prefer allow): a wrong path shape costs "user fully blocked", far worse than "attached to someone else's window".
   if (pages.length > 0) {
-    if (appPath && foreignAppPathRe(ide).test(appPath)) {
+    const foreignApp = foreignAppPathRe(ide);
+    if (appPath && foreignApp?.test(appPath)) {
       return {
         ...base,
         kind: 'not-cdp',

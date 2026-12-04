@@ -6,7 +6,7 @@ import type { CliPermissionResponse, CliSource, CliTarget, CommandErrorCode } fr
  * the list elsewhere. Lives in wire.ts (with the types) rather than ide.ts, to avoid an ide.ts ↔ wire.ts
  * circular import.
  */
-export const IDE_KINDS = ['cursor', 'codebuddy', 'codebuddy-insiders', 'vscode'] as const;
+export const IDE_KINDS = ['cursor', 'codebuddy', 'codebuddy-insiders', 'vscode', 'jetbrains'] as const;
 export type IdeKind = (typeof IDE_KINDS)[number];
 
 /**
@@ -363,6 +363,11 @@ export type CdpRelaunchHint
    * `--remote-debugging-port`). Never quit or relaunch it — keep session history read-only.
    */
     | 'skipped-cdp-disabled'
+  /**
+   * JetBrains JCEF 没有开启 DevTools 端口。端口只能由用户在 `idea.properties`
+   * 里配置并重启一次 IDEA 才会出现；agent 既不退出也不重开 IDE，只把提示报给控制台。
+   */
+    | 'skipped-jcef-debug-off'
   /** Already restarted several times in a short window: leave the IDE alone (blocks the "kill IDE in a loop because the diagnosis was wrong" cycle). */
     | 'skipped-throttled';
 

@@ -278,10 +278,29 @@ export function codebuddySingleOptionClickExpression(path: string): string {
 }
 
 /**
- * Click a row by value. When kind = 'tab', `value` may be a session id
- * (data-session-tab-id, **preferred, exact**) or a title (exact → prefix
- * fallback). Session switches should pass an id: the sidebar can have
- * same-title sessions, and title-click only hits the first.
+ * 只按 data-session-tab-id 精确点击会话行。
+ *
+ * codebuddyClickByValueExpression('tab', ...) 为了兼容按标题点击混用了
+ * title.startsWith(want) / want.startsWith(title) 模糊匹配；当 want 是会话 id 时，
+ * 空标题行会让 want.startsWith('') 恒真，首行被误点，进而「切到别的会话」。
+ * 有真实 id 时必须走这里。
+ */
+export function codebuddyClickTabByIdExpression(sessionId: string): string {
+  return `(() => {
+    ${CODEBUDDY_FRAME_JS}
+    const want = ${JSON.stringify(sessionId)}.trim().toLowerCase();
+    const tabs = Array.from(root.querySelectorAll(${JSON.stringify(CODEBUDDY_TAB_SEL)}));
+    const hit = tabs.find((t) => (t.getAttribute('data-session-tab-id') || '').toLowerCase() === want);
+    if (!hit) return { ok: false, error: 'Element not found' };
+    hit.click();
+    return { ok: true };
+  })()`;
+}
+
+/**
+ * Click a row by value. For `kind = 'tab'`, prefer `codebuddyClickTabByIdExpression`
+ * when the caller has a real session id; this expression matches a title
+ * (exact → prefix fallback) and remains the fallback for id-less rows.
  */
 export function codebuddyClickByValueExpression(kind: 'tab' | 'mode' | 'permission' | 'model' | 'new_chat', value: string): string {
   return `(() => {

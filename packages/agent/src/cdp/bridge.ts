@@ -122,6 +122,42 @@ export function pickWorkbenchTarget(
   return namedWorkspace ?? pages[0];
 }
 
+/**
+ * JCEF（JetBrains 宿主）的可接页面。
+ *
+ * IDEA 的 CodeBuddy 面板是 JCEF 直接加载的 webview，**没有** Electron 的
+ * `workbench.html`，所以 `isWorkbenchPage` 在这里恒为 false，probe 会误判成
+ * 「没有可接的 workbench」。JCEF 的 `/json` 里这些页面就是普通 `type: page`，
+ * 带 `webSocketDebuggerUrl`；排除 DevTools 前端自身即可。
+ */
+export function isJetBrainsChatPage(t: CdpPageTarget): boolean {
+  return t.type === 'page'
+    && Boolean(t.webSocketDebuggerUrl)
+    && !/^devtools:\/\//i.test(t.url);
+}
+
+/**
+ * 挑 JetBrains 槽要接的那一页。
+ * 一台 IDEA 可能同时开着 Markdown 预览等别的 JCEF 页面，所以先按
+ * `coding-copilot` / `copilot` / `chat` 认名字，认不出才退回第一页；
+ * 已经记住的窗口 id 优先（切窗口后重连不跳到别的页面）。
+ */
+export function pickJetBrainsChatTarget(
+  targets: CdpPageTarget[],
+  preferredId?: string,
+): CdpPageTarget | undefined {
+  const pages = targets.filter(isJetBrainsChatPage);
+  if (pages.length === 0)
+    return undefined;
+  if (preferredId) {
+    const preferred = pages.find(t => t.id === preferredId);
+    if (preferred)
+      return preferred;
+  }
+  const named = pages.filter(t => /coding-copilot|copilot|chat/i.test(`${t.url} ${t.title}`));
+  return named[0] ?? pages[0];
+}
+
 export interface WorkspaceIdentity {
   name: string;
   /** Present only for a local absolute folder. Remote authorities omit it. */
@@ -235,6 +271,13 @@ export interface CDPBridgeOptions {
   fetchTargets?: () => Promise<CdpPageTarget[]>;
   /** Test hook: skip HTTP/UA probe. */
   probe?: () => Promise<ProbeResult>;
+  /**
+   * 宿主自己的选页规则。JetBrains JCEF 没有 workbench 页面，必须改成挑 webview；
+   * 不传就用 Electron 的 `pickWorkbenchTarget`（Cursor / CodeBuddy / VSCode 不变）。
+   */
+  pickTarget?: (targets: CdpPageTarget[], preferredId?: string) => CdpPageTarget | undefined;
+  /** 哪些 /json 页面算「窗口」；JetBrains 用 JCEF webview，其它宿主用默认规则。 */
+  isWindowPage?: (t: CdpPageTarget) => boolean;
   /** Test hook: skip the real WebSocket client. */
   createClient?: () => CdpClient;
   /** Re-discover the live debug port (DevToolsActivePort) before each connect. */
@@ -395,6 +438,8 @@ export class CDPBridge extends EventEmitter {
   private readonly ideKind: IdeKind;
   private readonly fetchTargetsOverride?: () => Promise<CdpPageTarget[]>;
   private readonly probeOverride?: () => Promise<ProbeResult>;
+  private readonly pickTarget?: (targets: CdpPageTarget[], preferredId?: string) => CdpPageTarget | undefined;
+  private readonly isWindowPage?: (t: CdpPageTarget) => boolean;
   private readonly createClient: () => CdpClient;
   private readonly resolveUrl?: () => Promise<{
     cdpUrl: string;
@@ -469,6 +514,8 @@ export class CDPBridge extends EventEmitter {
     this.ideKind = options.ide ?? 'cursor';
     this.fetchTargetsOverride = options.fetchTargets;
     this.probeOverride = options.probe;
+    this.pickTarget = options.pickTarget;
+    this.isWindowPage = options.isWindowPage;
     this.createClient = options.createClient ?? (() => new CdpClient());
     this.resolveUrl = options.resolveUrl;
     this.quietWake = options.quietWake;
@@ -618,6 +665,14 @@ export class CDPBridge extends EventEmitter {
             this.scheduleReconnect('no-listener', { quiet: true });
             return;
           }
+          // JetBrains JCEF 调试端口没开：不是「IDE 坏了」，是用户侧一次性配置。
+          // 报出来给一句可操作的话，但走安静的 30s 轮询（端口要重启 IDEA 才会出现，
+          // 500ms 快轮询只会刷屏），绝不尝试退出/重开 IDEA。
+          if (result === 'skipped-jcef-debug-off') {
+            this.setIssue(issue);
+            this.scheduleReconnect('no-listener', { quiet: true });
+            return;
+          }
           // The IDE is running, but we **cannot find its executable** (win32:
           // candidate table + App Paths both missed).
           // **Report it** (or the user only sees "cannot connect" with no
@@ -665,7 +720,7 @@ export class CDPBridge extends EventEmitter {
           return;
         this._windows = this.targetsToWindows(targets);
         const preferredId = targetId || this._preferredTargetId || undefined;
-        const picked = (pickWorkbenchTarget(targets, preferredId) as CDPTarget | undefined)
+        const picked = ((this.pickTarget ?? pickWorkbenchTarget)(targets, preferredId) as CDPTarget | undefined)
           ?? targets.find(t => t.type === 'page');
         if (picked?.webSocketDebuggerUrl)
           target = picked;
@@ -991,7 +1046,9 @@ export class CDPBridge extends EventEmitter {
   private targetsToWindows(targets: CDPTarget[]): CursorWindow[] {
     const includeAgents = this.config.agentsWindow !== false;
     const windows = targets
-      .filter(t => isProjectWindowPage(t) || (includeAgents && isCursorAgentsWindow(t)))
+      .filter(t => this.isWindowPage
+        ? this.isWindowPage(t)
+        : (isProjectWindowPage(t) || (includeAgents && isCursorAgentsWindow(t))))
       .map((t) => {
         // Agents overview window: no project workspace; title is our display name; behavior branches on kind
         if (isCursorAgentsWindow(t)) {

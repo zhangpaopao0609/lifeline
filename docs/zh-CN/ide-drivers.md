@@ -33,6 +33,25 @@ index.ts（遍历 registeredDrivers() 组装）
 5. CLI 的 argv ensure/remove 若该 IDE 需要（函数层表驱动）
 6. server 侧零改动（`Partial<Record<IdeKind, …>>` 已扩散）
 
+## JetBrains / IntelliJ IDEA 槽（`jetbrains`，2026-12-04）
+
+CodeBuddy 的 IDEA 插件（`coding-copilot-jetbrains`）是单独的宿主槽，不是 `codebuddy` 的一个 host 后缀。实测 IDEA 2025.3.1 + 插件 4.12：
+
+- **聊天面板是 JCEF webview**（`idea.log` 里的 `WebviewBrowser` / `JcefEnvironmentConfigurator`），`fusion` 进程只走 stdio，没有可注入的 HTTP 通道；能读写 DOM 的只有 JCEF 自带的 DevTools（CDP）。
+- **磁盘历史与 VSCode 分片同构**：`<CodeBuddyExtension/Data>/<uid>/JetBrains/<workspaceId>/history/<bucket>/` 里同样是 `{ conversations: [...] }` + `index.json` + `messages/<id>.json`，`probe().versionMismatch === false`。因此只给 `CodeBuddyAdapter` 加一个 `JetBrains` hostDir，不写新适配器；`codeBuddyHostShardExists('jetbrains')` 是内容门控，`session:get` 在端口没开时也照常只读可用。
+- **只有一条 CDP 连接**：JCEF 没有 `workbench.html`，`isWorkbenchPage` 恒为 false。`probe.ts` 对 `jetbrains` 改用 `isJetBrainsChatPage`（`type: page` + 有 ws + 非 `devtools://`），`CDPBridgeOptions.pickTarget` / `isWindowPage` 由 driver 注入 `pickJetBrainsChatTarget` / `isJetBrainsChatPage`；`attachLive` 不跑 CodeBuddy 的双连接状态机，直接把 bridge 已连上的 client 交给 extractor / executor。**其余槽完全走原路径**（`pickTarget` / `isWindowPage` 不传即默认）。
+- **绝不自动重启 IDEA**：JCEF 调试端口要用户改 `idea.properties` 并重启一次才会出现；退出/重开一个正在编辑的 IDE 会丢未保存的工作。`relauncher` 固定返回 `skipped-jcef-debug-off`，`cdp-bridge` 报出可操作提示后走安静 30s 轮询，控制台文案在 `web/src/lib/cdp-issue-copy.ts`。
+- **端口发现**：`jetbrains-host.ts` 只读本机文件——`JETBRAINS_CDP_URL` > `idea.properties` 的 `ide.browser.jcef.debug.port` > 缺省 `9227`（9222/9223/9225/9226 已被其它槽占，9224 跳过）；随机端口模式由 `resolveEndpoint` 读 `jcef_cache/DevToolsActivePort`。插件存在性门控是 `<配置目录>/plugins/coding-copilot-jetbrains`。
+
+用户侧一次性配置（**Help → Edit Custom Properties**，然后重启一次 IDEA）：
+
+```properties
+ide.browser.jcef.debug.port=9227
+ide.browser.jcef.debug.port.random.enabled=false
+```
+
+端口只监听回环地址；不要把它暴露到局域网。装好前历史会话仍可在手机端只读查看，装好后 `command:send_message` / 切会话 / 审批与 VSCode 槽走同一套 CodeBuddy DOM 逻辑。
+
 ## 踩坑（判据）
 
 - **runtime 回调签名带 `ide` 参数位**：`ContentLiveRuntime` 的 onSessionFull/Append/Patch/Sync 是 `(sessionId, messages, ide, seq)`——runtime 自己传 `adapter.ide`，别用外层循环变量遮蔽（等价但少了参数位会 TS 报错）。

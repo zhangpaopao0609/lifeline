@@ -11,6 +11,8 @@ export type RelaunchResult
     | 'skipped-warming-up'
     | 'skipped-no-exe'
     | 'skipped-cdp-disabled'
+    /** JetBrains JCEF 未开启调试端口：只能由用户改 idea.properties 并重启，agent 不碰 IDE。 */
+    | 'skipped-jcef-debug-off'
     | 'skipped-throttled';
 
 /**

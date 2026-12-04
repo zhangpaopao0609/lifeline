@@ -31,7 +31,12 @@ function fakeClient(handler: (expression: string, call: number) => unknown): {
 }
 
 function executorWith(client: CdpClient): CodeBuddyExecutor {
-  const exec = new CodeBuddyExecutor({ wait: async () => {} });
+  // 虚拟时钟：wait 不真的睡，但预算会随它推进，避免长读回预算在测试里空转到超时。
+  let virtualNow = 0;
+  const exec = new CodeBuddyExecutor({
+    wait: async (ms) => { virtualNow += ms; },
+    now: () => virtualNow,
+  });
   exec.setClient(client);
   return exec;
 }
@@ -205,6 +210,51 @@ describe('CodeBuddyExecutor.switchTab 按 id 点', () => {
     assert.equal(exprs.length, 1);
     assert.match(exprs[0], /querySelector\("body > div:nth-of-type\(3\)"\)/);
   });
+
+  // 2026-12-04 实机：VSCode 插件 4.12 切会话会异步重挂载 webview，DOM 的 active class
+  // 在命令返回之后才更新；原 800ms 读回预算会误报「落到别的会话」（agent.out.log:216602）。
+  it('插件慢切页（2.5s 后才更新 active）不误报，且只点一次', async () => {
+    let virtualNow = 0;
+    let clicks = 0;
+    const { client } = fakeClient((expression) => {
+      if (expression.includes(ACTIVE_READER))
+        return virtualNow >= 2500 ? 'want-session-id' : 'previous-session-id';
+      clicks += 1;
+      return { ok: true };
+    });
+    const exec = new CodeBuddyExecutor({
+      wait: async (ms) => { virtualNow += ms; },
+      now: () => virtualNow,
+    });
+    exec.setClient(client);
+
+    const result = await exec.switchTab('slow', '慢切页会话', undefined, { composerId: 'want-session-id' });
+
+    assert.equal(result.ok, true, '旧的 800ms 预算会误报失败，延长后应判成功');
+    assert.equal((result.data as { via?: string }).via, 'id');
+    assert.equal(clicks, 1, '慢切页不该触发第二次点击');
+  });
+
+  it('第一次预算耗尽后 IDE 才落到目标 → 重试前先读 active，不重复点击', async () => {
+    let virtualNow = 0;
+    let clicks = 0;
+    const { client } = fakeClient((expression) => {
+      if (expression.includes(ACTIVE_READER))
+        return virtualNow >= 3600 ? 'want-session-id' : 'previous-session-id';
+      clicks += 1;
+      return { ok: true };
+    });
+    const exec = new CodeBuddyExecutor({
+      wait: async (ms) => { virtualNow += ms; },
+      now: () => virtualNow,
+    });
+    exec.setClient(client);
+
+    const result = await exec.switchTab('slow2', '慢切页会话', undefined, { composerId: 'want-session-id' });
+
+    assert.equal(result.ok, true);
+    assert.equal(clicks, 1, '重试前的 active 读已命中目标，不应再点第二次');
+  });
 });
 
 function setupTabStripDom(html: string): { dom: JSDOM; exec: CodeBuddyExecutor } {
@@ -277,5 +327,18 @@ describe('5.0 cb-tab-strip__tab DOM execution', () => {
     const res = await exec.switchTab('s5-3', 'Focused Tab', undefined, { composerId: 'focused-id' });
     assert.equal(res.ok, true);
     assert.deepEqual(res.data, { landedComposerId: 'focused-id', via: 'id' });
+  });
+
+  it('按 id 点击不受空标题行的模糊匹配影响', async () => {
+    // 旧表达式的 want.startsWith(title) 在空标题时恒真，会误点首行。
+    const { exec } = setupTabStripDom(`
+      <div class="cb-tab-strip__tab cb-tab-strip__tab--active" data-session-tab-id="other-id" aria-selected="true"></div>
+      <div class="cb-tab-strip__tab" data-session-tab-id="want-id" aria-selected="false">
+        <span class="cb-tab-strip__name-text">目标会话</span>
+      </div>
+    `);
+    const res = await exec.switchTab('s5-4', '目标会话', undefined, { composerId: 'want-id' });
+    assert.equal(res.ok, true);
+    assert.equal((res.data as { landedComposerId?: string }).landedComposerId, 'want-id');
   });
 });

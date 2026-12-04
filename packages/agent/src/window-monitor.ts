@@ -52,7 +52,9 @@ export function shouldParallelExtractLive(_kind: IdeKind): boolean {
  * (a workbench with its own extraction function) is different.
  */
 export function isCodeBuddyHost(kind: IdeKind | undefined): boolean {
-  return kind === 'codebuddy' || kind === 'codebuddy-insiders' || kind === 'vscode';
+  // JetBrains 插件加载的是同一个 coding-copilot webview，窗口轮询走同一套
+  // CodeBuddy live 提取逻辑；只有 Cursor 的 workbench 是另一条路。
+  return kind === 'codebuddy' || kind === 'codebuddy-insiders' || kind === 'vscode' || kind === 'jetbrains';
 }
 
 export interface WindowMonitorOptions {

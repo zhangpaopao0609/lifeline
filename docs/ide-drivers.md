@@ -33,6 +33,25 @@ index.ts (walks registeredDrivers() and wires them)
 5. CLI argv ensure/remove if that IDE needs it (table-driven at the function layer)
 6. Zero server changes (`Partial<Record<IdeKind, …>>` already fans out)
 
+## JetBrains / IntelliJ IDEA slot (`jetbrains`, 2026-12-04)
+
+The CodeBuddy IDEA plugin (`coding-copilot-jetbrains`) is its own host slot, not a `host` suffix of the `codebuddy` slot. Measured on IDEA 2025.3.1 + plugin 4.12:
+
+- **The chat panel is a JCEF webview** (`WebviewBrowser` / `JcefEnvironmentConfigurator` in `idea.log`). The `fusion` process only speaks stdio; the only channel that can read/write the DOM is JCEF's own DevTools (CDP).
+- **Disk history is structurally identical to the VSCode shard**: `<CodeBuddyExtension/Data>/<uid>/JetBrains/<workspaceId>/history/<bucket>/` uses the same `{ conversations: [...] }` + `index.json` + `messages/<id>.json` shape. So `CodeBuddyAdapter` only needs a third `hostDir`; no new adapter. `session:get` stays read-only-answerable even when the debug port is off.
+- **One CDP connection, not two.** JCEF has no `workbench.html`, so `isWorkbenchPage` is always false. `probe.ts` switches to `isJetBrainsChatPage` for this kind, and the driver injects `pickTarget` / `isWindowPage` into `CDPBridgeOptions`. `attachLive` reuses the bridge's already-connected client instead of running the CodeBuddy dual-connection state machine. All other slots keep the default behaviour (absent hooks = unchanged).
+- **Never auto-restart IDEA.** The port only appears after the user edits `idea.properties` and restarts once. The relauncher returns `skipped-jcef-debug-off`; the bridge reports an actionable hint and polls quietly.
+- **Port discovery** (`jetbrains-host.ts`, read-only): `JETBRAINS_CDP_URL` > `ide.browser.jcef.debug.port` in `idea.properties` > default `9227`. Random-port builds are covered by `jcef_cache/DevToolsActivePort`.
+
+One-time user setup (Help → Edit Custom Properties, then restart IDEA once):
+
+```properties
+ide.browser.jcef.debug.port=9227
+ide.browser.jcef.debug.port.random.enabled=false
+```
+
+The port is loopback-only. Until it is enabled, IDEA history is still visible on the phone read-only; once enabled, send / switch-tab / approve reuse the same CodeBuddy DOM logic as the VSCode slot.
+
 ## Pitfalls (criteria)
 
 - **Runtime callback signatures include an `ide` parameter.** `ContentLiveRuntime` onSessionFull/Append/Patch/Sync is `(sessionId, messages, ide, seq)` — the runtime passes `adapter.ide`. Do not shadow it with an outer loop variable (equivalent, but missing the parameter fails TS).

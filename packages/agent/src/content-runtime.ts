@@ -17,7 +17,7 @@ import {
 
   WATERMARK_MAX_HEADERS,
 } from './content-watermark.js';
-import { CodeBuddyAdapter } from './sources/codebuddy-adapter.js';
+import { CodeBuddyAdapter, codeBuddyHostDir } from './sources/codebuddy-adapter.js';
 import { CODEBUDDY_DB_DEFAULT, CODEBUDDY_JSONL_ROOT_DEFAULT, CodeBuddyJsonlAdapter } from './sources/codebuddy-jsonl-adapter.js';
 import { CompositeContentSource } from './sources/composite-content-source.js';
 import { CursorAdapter } from './sources/cursor-adapter.js';
@@ -73,14 +73,15 @@ export function defaultCodeBuddyRoot(
  * A unit test pins "constant === calling the function with defaults"; do not
  * revert to hardcoding.
  */
-/** The one CodeBuddy slot kind this file accepts (`vscode` = plugin host). */
-export type CodeBuddySlotKind = 'codebuddy' | 'codebuddy-insiders' | 'vscode';
+/** CodeBuddy 系宿主槽：`vscode` / `jetbrains` 都是插件宿主，共用磁盘历史结构。 */
+export type CodeBuddySlotKind = 'codebuddy' | 'codebuddy-insiders' | 'vscode' | 'jetbrains';
 
 export const DEFAULT_CURSOR_VSCDB = defaultCursorVscdb();
 export const DEFAULT_CODEBUDDY_ROOT = defaultCodeBuddyRoot();
 
 /**
  * Does the CodeBuddy history contain `<root>/<uid>/<host dir>/` for this slot?
+ * `jetbrains` 同样只看自己的 `JetBrains/` 分片，绝不和 VSCode / 独立 IDE 混扫。
  *
  * This is the **content side** of the slot gate and it must not read
  * `~/.vscode/extensions`: a machine can hold the plugin's history without the
@@ -93,7 +94,7 @@ export function codeBuddyHostShardExists(
   ide: CodeBuddySlotKind,
   root = DEFAULT_CODEBUDDY_ROOT,
 ): boolean {
-  const hostDir = ide === 'vscode' ? 'VSCode' : 'CodeBuddyIDE';
+  const hostDir = codeBuddyHostDir(ide);
   if (!existsSync(root))
     return false;
   try {
@@ -252,8 +253,9 @@ export interface OpenCodeBuddySourceOpts {
  * When both generations hold sessions the composite answers for both, so a
  * pre-upgrade session stays readable after the IDE moves to the JSONL runtime.
  *
- * The VSCode plugin host keeps the legacy tree: the JSONL runtime belongs to the
- * standalone IDE, so a `vscode` slot must not surface the IDE's new sessions.
+ * The VSCode / JetBrains plugin hosts keep the legacy tree: the JSONL runtime
+ * belongs to the standalone IDE, so a plugin slot must not surface the IDE's new
+ * sessions.
  */
 export function openCodeBuddySource(opts?: OpenCodeBuddySourceOpts): ContentSource | null {
   const ide = opts?.ide ?? 'codebuddy';
