@@ -15,7 +15,7 @@ import {
 } from './cli.js';
 import { COMMAND_EVENTS } from './commands.js';
 import { MAX_ATTACHMENTS } from './limits.js';
-import { AGENT_PLATFORMS, IDE_KINDS, PERMISSION_MODES } from './wire.js';
+import { AGENT_PLATFORMS, ALL_PERMISSION_IDS, IDE_KINDS } from './wire.js';
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -145,7 +145,7 @@ export const commandPayloadSchema = z.object({
   answers: z.array(questionAnswerSchema).max(32).optional(),
   composerId: z.string().optional(),
   modeId: z.string().optional(),
-  permissionId: z.enum(PERMISSION_MODES).optional(),
+  permissionId: z.enum(ALL_PERMISSION_IDS).optional(),
   modelId: z.string().optional(),
   planLabel: z.string().optional(),
   planModelId: z.string().optional(),

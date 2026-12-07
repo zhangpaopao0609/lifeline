@@ -8,6 +8,7 @@ import type { HubInteraction, Questionnaire } from '../packages/protocol/src/ind
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { HubControls } from '../packages/agent/src/drivers/antigravity/controls.js';
 import { createHubSlot, resolveHubInteraction } from '../packages/agent/src/drivers/antigravity/slot.js';
 import { emptyCursorState } from '../packages/protocol/src/index.js';
 
@@ -703,6 +704,90 @@ describe('createHubSlot stop', () => {
       state.refreshStepsCalls.at(-1),
       { cid: 'c-proj', opts: { full: true } },
     );
+
+    await slot.stop();
+  });
+
+  it('shares HubControls between poller and executor and emits permission patches when inherited flips with the same label', async () => {
+    const controls = new HubControls();
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      heads: {
+        conversations: [{ id: 'c1', annotations: { title: 'Chat' }, state: { runState: 'RUN_STATE_IDLE' } }],
+        summaries: {
+          c1: {
+            stepCount: 1,
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_AUTO' },
+          },
+        },
+      },
+      steps: { c1: [fixtures.userInput] },
+    });
+    context.controls = controls;
+    const clientMock = {
+      getConversation: async () => null,
+      getCascadeModelConfigData: async () => ({
+        clientModelConfigs: [
+          { label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+          { label: 'Gemini 4 Neon (XHigh)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' } },
+        ],
+        defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+        groupedModels: {
+          'gemini-4-neon': {
+            displayName: 'Gemini 4 Neon',
+            supportedThinkingLevels: [
+              { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+              { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
+            ],
+          },
+        },
+      }),
+      getPermissionSettings: async () => ({ globalPreset: 'AGENT_PERMISSION_PRESET_AUTO' }),
+      updateConversationAnnotations: async () => {
+        state.heads = {
+          conversations: [{ id: 'c1', annotations: { title: 'Chat' }, state: { runState: 'RUN_STATE_IDLE' } }],
+          summaries: { c1: { stepCount: 1, status: 'CASCADE_RUN_STATUS_IDLE', annotations: {} } },
+        };
+      },
+    } as unknown as HubClient;
+    state.client = clientMock;
+
+    const patches: Array<Partial<CursorState>> = [];
+    const slot = createHubSlot({
+      kind: 'antigravity',
+      config: agentConfig(),
+      runtime: null,
+      context,
+      onPatch: patch => patches.push(patch),
+    });
+
+    await slot.start();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    await slot.refreshState();
+
+    // Before setModel: default model and explicit Auto override (inherited: false).
+    assert.equal(slot.stateManager.getCurrentState().model.currentId, 'MODEL_PLACEHOLDER_M532');
+    assert.equal(slot.stateManager.getCurrentState().permission?.current, 'Auto');
+    assert.equal(slot.stateManager.getCurrentState().permission?.inherited, false);
+
+    // Executor setModel updates shared controls; refreshState pushes the new model through StateManager.
+    const modelRes = await slot.executor.setModel('m1', 'MODEL_PLACEHOLDER_M535');
+    assert.equal(modelRes.ok, true);
+    await slot.refreshState();
+    assert.deepEqual(slot.stateManager.getCurrentState().model, {
+      current: 'Gemini 4 Neon Extra High',
+      currentId: 'MODEL_PLACEHOLDER_M535',
+    });
+
+    // Clearing Auto override -> Auto (inherited: true) keeps the same `current` label ('Auto')
+    // but must still emit a state:patch from StateManager!
+    patches.length = 0;
+    const permRes = await slot.executor.setPermissionMode('p1', 'inherit');
+    assert.equal(permRes.ok, true);
+    await slot.refreshState();
+    assert.equal(slot.stateManager.getCurrentState().permission?.inherited, true);
+    assert.ok(patches.some(p => p.permission?.inherited === true));
 
     await slot.stop();
   });

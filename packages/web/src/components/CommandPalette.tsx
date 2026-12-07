@@ -1,3 +1,4 @@
+import type { ModelOption } from '../net/protocol';
 import { ArrowBendDownLeft, ArrowDown, ArrowUp } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInstallOs } from '../lib/enroll-os';
@@ -18,12 +19,6 @@ interface CmdItem {
   label: string;
   hint?: string;
   run: () => void;
-}
-
-interface ModelOption {
-  id: string;
-  label: string;
-  selected?: boolean;
 }
 
 /**

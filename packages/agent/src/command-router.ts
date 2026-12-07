@@ -3,7 +3,7 @@ import type { MaterializedAttachment } from './attachments.js';
 import type { CDPBridge } from './cdp/bridge.js';
 import type { CommandExecutor } from './drivers/cursor/executor.js';
 import type { CommandPayload, CommandResult, IdeKind } from './types.js';
-import { COMMAND_EVENTS, IDE_LABELS, isPermissionModeId, withAttachmentPaths } from '../../protocol/src/index.js';
+import { COMMAND_EVENTS, IDE_LABELS, isPermissionCommandId, withAttachmentPaths } from '../../protocol/src/index.js';
 import { mimeOfFile, NATIVE_ATTACH_MAX_BYTES } from './attach-files.js';
 import { defaultUploadDir, materializeAttachments, totalAttachmentBytes } from './attachments.js';
 import { readPlanFile } from './drivers/cursor/plan-files.js';
@@ -82,6 +82,7 @@ const HUB_REFRESH_AFTER_EVENTS = new Set([
   'command:approve_all',
   'command:reject',
   'command:click_action',
+  'command:set_model',
 ]);
 
 /**
@@ -308,7 +309,7 @@ async function dispatchCommand(
     case 'command:set_permission_mode': {
       if (!payload.commandId || !payload.permissionId)
         return fail(payload.commandId, 'Missing commandId or permissionId');
-      if (!isPermissionModeId(payload.permissionId))
+      if (!isPermissionCommandId(payload.permissionId))
         return fail(payload.commandId, `Invalid permissionId: ${String(payload.permissionId)}`);
       const result = await commandExecutor.setPermissionMode(payload.commandId, payload.permissionId);
       done(result);

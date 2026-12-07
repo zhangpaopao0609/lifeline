@@ -5,6 +5,7 @@ import type { HubDaemon } from '../packages/agent/src/drivers/antigravity/discov
 import type { CursorState } from '../packages/protocol/src/index.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { HubControls } from '../packages/agent/src/drivers/antigravity/controls.js';
 import { HubPoller } from '../packages/agent/src/drivers/antigravity/poller.js';
 
 interface FakeHubState {
@@ -986,5 +987,199 @@ describe('HubPoller agentStatus while RUNNING', () => {
     ]);
     await poller.pollOnce('c1');
     assert.deepEqual(poller.state().composerQueue, { items: [] });
+  });
+
+  it('derives state.model with selection > steps > catalog default > hidden, and survives unknown enum', async () => {
+    const controls = new HubControls();
+    const fakeHubClient = {
+      getCascadeModelConfigData: async () => ({
+        clientModelConfigs: [
+          { label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+          { label: 'Gemini 4 Neon (XHigh)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' } },
+        ],
+        defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+        groupedModels: {
+          'gemini-4-neon': {
+            displayName: 'Gemini 4 Neon',
+            supportedThinkingLevels: [
+              { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+              { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
+            ],
+          },
+        },
+      }),
+      getPermissionSettings: async () => ({ globalPreset: 'AGENT_PERMISSION_PRESET_AUTO' }),
+    } as unknown as HubClient;
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      client: fakeHubClient,
+      heads: heads([conversation('c1', { state: { runState: 'RUN_STATE_IDLE' } })]),
+    });
+    context.controls = controls;
+
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    // Before catalog or steps exist, model stays hidden (empty currentId).
+    await poller.pollOnce('c1');
+    assert.deepEqual(poller.state().model, { current: 'Auto', currentId: '' });
+
+    // Loading catalog supplies defaultOverrideModelConfig for an empty conversation.
+    await controls.catalog(fakeHubClient);
+    await poller.pollOnce('c1');
+    assert.deepEqual(poller.state().model, {
+      current: 'Gemini 4 Neon High',
+      currentId: 'MODEL_PLACEHOLDER_M532',
+    });
+
+    // Steps' last PLANNER_RESPONSE modelUsage overrides catalog default.
+    state.steps.set('c1', [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        idx: 0,
+        metadata: { modelUsage: { model: 'MODEL_PLACEHOLDER_M535' } },
+        plannerResponse: { response: 'hi' },
+      },
+    ]);
+    await poller.pollOnce('c1');
+    assert.deepEqual(poller.state().model, {
+      current: 'Gemini 4 Neon Extra High',
+      currentId: 'MODEL_PLACEHOLDER_M535',
+    });
+
+    // Unknown/retired model enum falls back to raw id without crashing.
+    state.steps.set('c1', [
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        idx: 0,
+        metadata: { modelUsage: { model: 'MODEL_RETIRED_M1' } },
+        plannerResponse: { response: 'old' },
+      },
+    ]);
+    await poller.pollOnce('c1');
+    assert.deepEqual(poller.state().model, {
+      current: 'MODEL_RETIRED_M1',
+      currentId: 'MODEL_RETIRED_M1',
+    });
+
+    // Explicit sticky selection wins over steps and triggers recompose via controlsVersion even when heads/steps are unchanged.
+    controls.setSelection('c1', { id: 'MODEL_PLACEHOLDER_M532', label: 'Gemini 4 Neon High' });
+    await poller.pollOnce('c1');
+    assert.deepEqual(poller.state().model, {
+      current: 'Gemini 4 Neon High',
+      currentId: 'MODEL_PLACEHOLDER_M532',
+    });
+  });
+
+  it('derives state.permission from conversation override and global preset, and keeps prefetch failures silent', async () => {
+    const controls = new HubControls();
+    let failPrefetch = true;
+    const fakeHubClient = {
+      getCascadeModelConfigData: async () => {
+        if (failPrefetch)
+          throw new Error('catalog unavailable');
+        return {
+          clientModelConfigs: [{ label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }],
+          defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+        };
+      },
+      getPermissionSettings: async () => {
+        if (failPrefetch)
+          throw new Error('501 unimplemented');
+        return { globalPreset: 'AGENT_PERMISSION_PRESET_AUTO' };
+      },
+    } as unknown as HubClient;
+
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      client: fakeHubClient,
+      heads: heads([conversation('c1')], { c1: { stepCount: 1 } }),
+    });
+    context.controls = controls;
+
+    let now = 1_000;
+    const emitted: CursorState[] = [];
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => now, pollIntervalMs: 60_000 });
+    poller.setConnected(true);
+    poller.start(s => emitted.push(s));
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // Prefetch failure keeps connected true and permission null.
+    assert.equal(poller.state().connected, true);
+    assert.equal(poller.state().permission, null);
+
+    // Once global permission succeeds, inherited permission lights up.
+    failPrefetch = false;
+    now += 35_000;
+    await poller.pollOnce('c1');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(poller.state().permission?.current, 'Auto');
+    assert.equal(poller.state().permission?.currentId, 'auto');
+    assert.equal(poller.state().permission?.inherited, true);
+    assert.equal(poller.state().permission?.globalId, 'auto');
+
+    // Conversation override wins over global preset.
+    state.heads = heads(
+      [conversation('c1')],
+      { c1: { stepCount: 1, annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' } } },
+    );
+    await poller.pollOnce('c1');
+    assert.equal(poller.state().permission?.current, 'Request Review');
+    assert.equal(poller.state().permission?.currentId, 'request-review');
+    assert.equal(poller.state().permission?.inherited, false);
+    assert.equal(poller.state().permission?.globalId, 'auto');
+
+    poller.stop();
+  });
+
+  it('refreshes global permission after TTL expires so desktop settings changes sync automatically', async () => {
+    let now = 1_000;
+    let globalPreset = 'AGENT_PERMISSION_PRESET_TURBO';
+    let globalCalls = 0;
+    let catalogCalls = 0;
+    const controls = new HubControls({ now: () => now, globalPermissionTtlMs: 60_000 });
+    const fakeHubClient = {
+      getCascadeModelConfigData: async () => {
+        catalogCalls++;
+        return {
+          clientModelConfigs: [{ label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }],
+          defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+        };
+      },
+      getPermissionSettings: async () => {
+        globalCalls++;
+        return { globalPreset };
+      },
+    } as unknown as HubClient;
+
+    const { context } = createFakeContext({
+      daemon: daemon(),
+      client: fakeHubClient,
+      heads: heads([conversation('c1')], { c1: { stepCount: 1 } }),
+    });
+    context.controls = controls;
+
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => now, pollIntervalMs: 60_000 });
+    poller.setConnected(true);
+    poller.start(() => {});
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(poller.state().permission?.currentId, 'turbo');
+    assert.equal(globalCalls, 1);
+    assert.equal(catalogCalls, 1);
+
+    // User changes global permission in Antigravity Desktop; after 60s TTL, next poll refreshes global without re-fetching catalog.
+    globalPreset = 'AGENT_PERMISSION_PRESET_DEFAULT';
+    now += 61_000;
+    await poller.pollOnce('c1');
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(poller.state().permission?.currentId, 'default');
+    assert.equal(poller.state().permission?.inherited, true);
+    assert.equal(poller.state().permission?.globalId, 'default');
+    assert.equal(globalCalls, 2);
+    assert.equal(catalogCalls, 1);
+
+    poller.stop();
   });
 });

@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  ALL_PERMISSION_IDS,
   COMMAND_EVENTS,
   commandPayloadSchema,
   emptyCursorState,
   exchangeBodySchema,
+  HUB_PERMISSION_MODES,
+  isHubPermissionModeId,
+  isPermissionCommandId,
+  isPermissionModeId,
   parseIde,
+  PERMISSION_INHERIT,
+  PERMISSION_MODES,
   toAgentPlatform,
   wrapIncomingFull,
 } from '@lifeline/protocol';
@@ -35,9 +42,40 @@ describe('protocol package', () => {
     assert.equal(commandPayloadSchema.safeParse({ commandId: 'c1', text: 'hi' }).success, true);
     assert.equal(commandPayloadSchema.safeParse({ commandId: 'c2', permissionId: 'default' }).success, true);
     assert.equal(commandPayloadSchema.safeParse({ commandId: 'c3', permissionId: 'full-access' }).success, true);
-    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c4', permissionId: '' }).success, false);
-    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c5', permissionId: '   ' }).success, false);
-    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c6', permissionId: 'access' }).success, false);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c4', permissionId: 'request-review' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c5', permissionId: 'auto' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c6', permissionId: 'turbo' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c7', permissionId: 'inherit' }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c8', permissionId: '' }).success, false);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c9', permissionId: '   ' }).success, false);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c10', permissionId: 'access' }).success, false);
+    assert.equal(commandPayloadSchema.safeParse({ commandId: 'c11', permissionId: 'a'.repeat(128) }).success, false);
+  });
+
+  it('distinguishes CodeBuddy, Hub, and combined permission command ids', () => {
+    assert.deepEqual(PERMISSION_MODES, ['default', 'full-access']);
+    assert.deepEqual(HUB_PERMISSION_MODES, ['request-review', 'default', 'auto', 'turbo']);
+    assert.equal(PERMISSION_INHERIT, 'inherit');
+    assert.deepEqual(ALL_PERMISSION_IDS, ['default', 'full-access', 'request-review', 'auto', 'turbo', 'inherit']);
+
+    assert.equal(isPermissionModeId('default'), true);
+    assert.equal(isPermissionModeId('full-access'), true);
+    assert.equal(isPermissionModeId('turbo'), false);
+    assert.equal(isPermissionModeId('inherit'), false);
+
+    assert.equal(isHubPermissionModeId('request-review'), true);
+    assert.equal(isHubPermissionModeId('default'), true);
+    assert.equal(isHubPermissionModeId('auto'), true);
+    assert.equal(isHubPermissionModeId('turbo'), true);
+    assert.equal(isHubPermissionModeId('full-access'), false);
+    assert.equal(isHubPermissionModeId('inherit'), false);
+    assert.equal(isHubPermissionModeId('bogus'), false);
+
+    for (const id of ALL_PERMISSION_IDS)
+      assert.equal(isPermissionCommandId(id), true);
+    assert.equal(isPermissionCommandId(''), false);
+    assert.equal(isPermissionCommandId('bogus'), false);
+    assert.equal(isPermissionCommandId(null), false);
   });
 
   // Live upgrade/uninstall commands pick the platform the machine reported; unknown counts as "not reported" and the web UI falls back to the OS toggle

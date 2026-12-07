@@ -220,22 +220,81 @@ export interface CursorWindow {
   workspacePath?: string;
 }
 
+export interface ModeOption {
+  id: string;
+  label: string;
+  icon: string;
+  /** Optional secondary explanation line (e.g. Antigravity permission presets). */
+  description?: string;
+  /** High-risk choice: the UI must ask for confirmation before sending. */
+  danger?: boolean;
+}
+
 export interface ModeInfo {
   current: string;
-  available: { id: string; label: string; icon: string }[];
+  available: ModeOption[];
+  /** Permission only: current value comes from global settings (no conversation override). */
+  inherited?: boolean;
+  /** Permission only: global preset id, used to badge "From settings" in the menu. */
+  globalId?: string;
+  /** Optional canonical id of the current choice so the UI does not have to reverse-lookup by label. */
+  currentId?: string;
 }
 
 /** Canonical CodeBuddy tool-execution permission ids accepted on the wire. */
 export const PERMISSION_MODES = ['default', 'full-access'] as const;
 export type PermissionModeId = (typeof PERMISSION_MODES)[number];
 
+/** Antigravity Hub local permission presets. */
+export const HUB_PERMISSION_MODES = ['request-review', 'default', 'auto', 'turbo'] as const;
+export type HubPermissionModeId = (typeof HUB_PERMISSION_MODES)[number];
+
+/** UI-only command id: clear the conversation override and follow global settings. */
+export const PERMISSION_INHERIT = 'inherit' as const;
+export type PermissionCommandId = PermissionModeId | HubPermissionModeId | typeof PERMISSION_INHERIT;
+
+/** Canonical set of permission ids accepted across IDE permission commands. */
+export const ALL_PERMISSION_IDS = ['default', 'full-access', 'request-review', 'auto', 'turbo', 'inherit'] as const;
+
 export function isPermissionModeId(raw: unknown): raw is PermissionModeId {
   return typeof raw === 'string' && (PERMISSION_MODES as readonly string[]).includes(raw);
+}
+
+export function isHubPermissionModeId(raw: unknown): raw is HubPermissionModeId {
+  return typeof raw === 'string' && (HUB_PERMISSION_MODES as readonly string[]).includes(raw);
+}
+
+export function isPermissionCommandId(raw: unknown): raw is PermissionCommandId {
+  return typeof raw === 'string' && (ALL_PERMISSION_IDS as readonly string[]).includes(raw);
 }
 
 export interface ModelInfo {
   current: string;
   currentId: string;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  selected?: boolean;
+  groupId?: string;
+  groupLabel?: string;
+  thinking?: string;
+  description?: string;
+  tag?: string;
+}
+
+export interface ModelGroup {
+  id: string;
+  label: string;
+  options: ModelOption[];
+}
+
+export interface ModelOptionsData {
+  /** Flat list for CommandPalette / legacy Web / single-level fallback. */
+  options: ModelOption[];
+  /** Two-level grouped catalog; absent on legacy agents. */
+  groups?: ModelGroup[];
 }
 
 export type ExtractorStatus = 'idle' | 'waiting' | 'ok' | 'stale';
@@ -615,7 +674,7 @@ export interface CommandPayload {
   answers?: QuestionAnswer[];
   composerId?: string;
   modeId?: string;
-  permissionId?: PermissionModeId;
+  permissionId?: PermissionCommandId;
   modelId?: string;
   planLabel?: string;
   planModelId?: string;

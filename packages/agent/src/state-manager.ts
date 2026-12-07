@@ -464,7 +464,7 @@ export class StateManager extends EventEmitter {
       hasChange = true;
     }
 
-    if (prev.permission?.current !== next.permission?.current || (prev.permission == null) !== (next.permission == null)) {
+    if (JSON.stringify(prev.permission ?? null) !== JSON.stringify(next.permission ?? null)) {
       patch.permission = next.permission ?? null;
       hasChange = true;
     }

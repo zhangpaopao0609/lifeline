@@ -8,10 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { emptyCursorState } from '../../types.js';
 import { mapSteps } from './map.js';
 import { hubConversationTitle, isHubSubagent } from './meta.js';
+import { lastModelIdFromSteps } from './model-catalog.js';
+import { buildPermissionInfo, normalizePreset } from './permissions.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 /** How often a historical synthetic tab outside heads re-fetches runState/title. */
 const SYNTHETIC_TTL_MS = 2_000;
+/** Retry delay before re-attempting a failed or incomplete model/permission prefetch. */
+const PREFETCH_RETRY_MS = 30_000;
 /** Consecutive heads-refresh failures back off 1s → 2s → 5s → 10s; one success restores the interval. */
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000] as const;
 
@@ -82,6 +86,8 @@ export class HubPoller {
   private paused = false;
   private ticking = false;
   private wakePending = false;
+  private prefetchInFlight = false;
+  private lastPrefetchAttemptAt: number | null = null;
   private onState: ((state: CursorState) => void) | undefined;
   private lastEmittedJson: string | undefined;
   /** Reference memo for compose(): skip mapSteps/buildTabs when no input changed. */
@@ -92,6 +98,7 @@ export class HubPoller {
     synthetic: HubConversation | null;
     dropped: string | null;
     connected: boolean;
+    controlsVersion: number;
   } | null = null;
 
   constructor(opts: {
@@ -222,7 +229,9 @@ export class HubPoller {
     this.wakePending = false;
     this.failures = 0;
     this.lastFailureTime = null;
+    this.lastPrefetchAttemptAt = null;
     this.clearTimer();
+    void this.prefetch();
     void this.tick();
   }
 
@@ -256,7 +265,9 @@ export class HubPoller {
       // If a stale offline tick is still finishing, queue an immediate follow-up.
       this.failures = 0;
       this.lastFailureTime = null;
+      this.lastPrefetchAttemptAt = null;
       if (this.started && !this.paused) {
+        void this.prefetch();
         if (this.ticking) {
           this.wakePending = true;
         }
@@ -331,9 +342,55 @@ export class HubPoller {
       this.failures = 0;
       this.lastFailureTime = null;
       this.onHeadsSuccess?.();
+      this.maybeRetryPrefetch();
     }
 
     this.emit();
+  }
+
+  private maybeRetryPrefetch(): void {
+    const controls = this.context.controls;
+    if (!controls)
+      return;
+    const needCatalog = controls.catalogSnapshot() === null;
+    const needGlobal = controls.globalSnapshot() === undefined || controls.isGlobalStale();
+    if (!needCatalog && !needGlobal)
+      return;
+    const now = this.nowFn();
+    if (this.lastPrefetchAttemptAt !== null && now - this.lastPrefetchAttemptAt < PREFETCH_RETRY_MS)
+      return;
+    void this.prefetch({ catalog: needCatalog, global: needGlobal });
+  }
+
+  private async prefetch(opts: { catalog?: boolean; global?: boolean } = {}): Promise<void> {
+    if (this.prefetchInFlight)
+      return;
+    const controls = this.context.controls;
+    if (!controls)
+      return;
+    const client = this.context.client();
+    if (client === null)
+      return;
+    const canCatalog = opts.catalog !== false && typeof client.getCascadeModelConfigData === 'function';
+    const canGlobal = opts.global !== false && typeof client.getPermissionSettings === 'function';
+    if (!canCatalog && !canGlobal)
+      return;
+
+    this.prefetchInFlight = true;
+    this.lastPrefetchAttemptAt = this.nowFn();
+    const onFetched = (): void => {
+      this.compose(this.active());
+      this.emit();
+    };
+    try {
+      await Promise.allSettled([
+        canCatalog ? controls.catalog(client).then(onFetched, () => {}) : Promise.resolve(),
+        canGlobal ? controls.globalPermission(client).then(onFetched, () => {}) : Promise.resolve(),
+      ]);
+    }
+    finally {
+      this.prefetchInFlight = false;
+    }
   }
 
   /**
@@ -436,6 +493,7 @@ export class HubPoller {
   private compose(active: string | null): void {
     const heads = this.context.headsSnapshot();
     const stepsRef = active === null ? null : this.context.stepsSnapshot(active);
+    const controlsVersion = this.context.controls?.version() ?? 0;
     const prev = this.lastComposeInputs;
     if (
       prev !== null
@@ -445,6 +503,7 @@ export class HubPoller {
       && prev.synthetic === this.synthetic
       && prev.dropped === this.droppedActive
       && prev.connected === this.connected
+      && prev.controlsVersion === controlsVersion
     ) {
       this.resolvedActive = active;
       return;
@@ -456,6 +515,7 @@ export class HubPoller {
       synthetic: this.synthetic,
       dropped: this.droppedActive,
       connected: this.connected,
+      controlsVersion,
     };
 
     const steps = stepsRef ?? [];
@@ -463,6 +523,22 @@ export class HubPoller {
     const conversation = active === null ? undefined : this.activeConversation(active, heads);
     const runState = conversation?.state?.runState
       ?? (active === null ? undefined : heads?.summaries[active]?.status);
+
+    const controls = this.context.controls;
+    const selection = active !== null ? controls?.selectionFor(active) : controls?.newSelection();
+    const lastUsed = lastModelIdFromSteps(steps);
+    const catalog = controls?.catalogSnapshot() ?? null;
+    const modelId = selection?.id ?? lastUsed ?? catalog?.defaultModelId ?? '';
+    const option = modelId.length > 0 ? catalog?.byId.get(modelId) : undefined;
+    const modelLabel = selection?.label ?? option?.label ?? modelId;
+    const model = modelId.length > 0
+      ? { current: modelLabel || modelId, currentId: modelId }
+      : { current: 'Auto', currentId: '' };
+
+    const summary = active === null ? undefined : heads?.summaries[active];
+    const overridePreset = normalizePreset(summary?.annotations?.permissionPreset);
+    const globalPreset = controls?.globalSnapshot();
+    const permission = buildPermissionInfo(overridePreset, globalPreset);
 
     this.resolvedActive = active;
     const grouped = buildProjectWindows(
@@ -488,6 +564,8 @@ export class HubPoller {
       inputAvailable: this.connected && mapped.questionnaire === null,
       chatTabs: grouped.activeTabs,
       activeComposerId: active ?? '',
+      model,
+      permission,
       windows: [],
       activeWindowId: grouped.activeWindowId,
       contentSource: 'ok',

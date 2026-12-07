@@ -1416,4 +1416,51 @@ describe('HubContext', () => {
 
     assert.deepEqual(ctx.headsSnapshot()?.conversations.map(c => c.id), ['r1', 'r2', 'r3']);
   });
+
+  it('exposes shared controls and resets catalog/global caches when the Hub daemon changes', async () => {
+    let now = 0;
+    let currentDaemon = makeDaemon({ pid: 100 });
+    const transport: HubTransport = {
+      request: async (opts) => {
+        if (opts.path.endsWith('/GetCascadeModelConfigData')) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              clientModelConfigs: [{ label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }],
+              defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+            }),
+          };
+        }
+        if (opts.path.endsWith('/GetPermissionSettings')) {
+          return { status: 200, body: JSON.stringify({ globalPreset: 'AGENT_PERMISSION_PRESET_AUTO' }) };
+        }
+        return { status: 404, body: '' };
+      },
+    };
+
+    const ctx = createHubContext({
+      discover: () => currentDaemon,
+      transport,
+      now: () => now,
+    });
+    assert.ok(ctx.controls);
+    const client = ctx.client();
+    assert.ok(client);
+
+    await ctx.controls.catalog(client);
+    await ctx.controls.globalPermission(client);
+    ctx.controls.setSelection('c1', { id: 'MODEL_PLACEHOLDER_M532', label: 'Gemini 4 Neon High' });
+
+    assert.equal(ctx.controls.catalogSnapshot()?.defaultModelId, 'MODEL_PLACEHOLDER_M532');
+    assert.equal(ctx.controls.globalSnapshot(), 'AGENT_PERMISSION_PRESET_AUTO');
+
+    // Daemon restarts with a new pid/port: caches clear, selection persists.
+    now += 10_000;
+    currentDaemon = makeDaemon({ pid: 200, httpsPort: 50_999, csrfToken: 'tok-2' });
+    ctx.discover();
+
+    assert.equal(ctx.controls.catalogSnapshot(), null);
+    assert.equal(ctx.controls.globalSnapshot(), undefined);
+    assert.deepEqual(ctx.controls.selectionFor('c1'), { id: 'MODEL_PLACEHOLDER_M532', label: 'Gemini 4 Neon High' });
+  });
 });

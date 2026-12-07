@@ -1054,15 +1054,16 @@ describe('CLI 布局与 IDE 分界', () => {
     assert.doesNotMatch(readSource('packages/web/src/components/CliModelBar.tsx'), /set_config_option/);
   });
 
-  it('CodeBuddy 权限选择器使用独立命令，Full Access 需确认、按机器与 IDE 隔离状态、不乐观覆盖且危险样式生效', () => {
+  it('CodeBuddy / Hub 权限选择器使用独立命令，高危档位需确认、按机器与 IDE 隔离状态、不乐观覆盖且危险样式生效', () => {
     const picker = readSource('packages/web/src/components/ModeModelPicker.tsx');
+    const pickerLib = readSource('packages/web/src/lib/mode-model-picker.ts');
     const tokens = readSource('packages/web/src/styles/tokens.css');
     const composer = readSource('packages/web/src/components/Composer.tsx');
 
     assert.match(picker, /command:set_permission_mode/);
     assert.match(picker, /permissionId:/);
-    assert.match(picker, /id === 'full-access'/);
-    assert.match(picker, /setConfirmFullAccess\(true\)/);
+    assert.match(pickerLib, /option\.danger === true \|\| option\.id === 'full-access'/);
+    assert.match(picker, /setPendingDanger\(/);
     assert.match(picker, /确认开启/);
     assert.doesNotMatch(picker, /window\.confirm/);
     assert.match(picker, /useMachinesStore/);

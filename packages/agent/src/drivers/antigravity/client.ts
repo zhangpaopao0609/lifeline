@@ -37,6 +37,11 @@ export interface HubTrajectorySummary {
   createdTime?: string;
   summary?: string;
   workspaces?: Array<{ workspaceFolderAbsoluteUri?: string }>;
+  annotations?: {
+    title?: string;
+    permissionPreset?: string;
+    [k: string]: unknown;
+  };
   trajectoryMetadata?: {
     projectId?: string;
     parentConversationId?: string;
@@ -44,6 +49,30 @@ export interface HubTrajectorySummary {
     nestingDepth?: number;
     subagentSpec?: Record<string, unknown>;
   };
+}
+
+export interface HubModelConfig {
+  label?: string;
+  modelOrAlias?: { model?: string; alias?: string };
+  tagTitle?: string;
+  tagDescription?: string;
+  [k: string]: unknown;
+}
+
+export interface HubModelGroupConfig {
+  displayName?: string;
+  supportedThinkingLevels?: Array<{ thinkingSuffix?: string; thinkingDisplayName?: string }>;
+}
+
+export interface HubModelConfigData {
+  clientModelConfigs?: HubModelConfig[];
+  clientModelSorts?: Array<{ name?: string; groups?: Array<{ modelLabels?: string[] }> }>;
+  defaultOverrideModelConfig?: { modelOrAlias?: { model?: string; alias?: string } };
+  groupedModels?: Record<string, HubModelGroupConfig>;
+}
+
+export interface HubPermissionSettings {
+  globalPreset?: string;
 }
 
 export interface HubStep {
@@ -144,6 +173,10 @@ const GET_STEPS_PATH = '/exa.language_server_pb.LanguageServerService/GetCascade
 const SEND_MESSAGE_PATH = '/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage';
 const CANCEL_PATH = '/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation';
 const HANDLE_INTERACTION_PATH = '/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction';
+const GET_MODEL_CONFIG_DATA_PATH = '/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData';
+const GET_PERMISSION_SETTINGS_PATH = '/exa.language_server_pb.LanguageServerService/GetPermissionSettings';
+const UPDATE_PERMISSION_SETTINGS_PATH = '/exa.language_server_pb.LanguageServerService/UpdatePermissionSettings';
+const UPDATE_CONVERSATION_ANNOTATIONS_PATH = '/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations';
 
 const LIST_TIMEOUT_MS = 5_000;
 const DEEP_LIST_TIMEOUT_MS = 15_000;
@@ -256,10 +289,49 @@ export class HubClient {
     return res.steps as HubStep[];
   }
 
-  async sendMessage(cascadeId: string, text: string): Promise<void> {
+  async sendMessage(
+    cascadeId: string,
+    text: string,
+    opts?: { cascadeConfig?: Record<string, unknown> },
+  ): Promise<void> {
+    const body: Record<string, unknown> = { cascadeId, items: [{ text }] };
+    if (opts?.cascadeConfig !== undefined)
+      body.cascadeConfig = opts.cascadeConfig;
+    await this.postJson<unknown>(SEND_MESSAGE_PATH, body, COMMAND_LIMITS);
+  }
+
+  async getCascadeModelConfigData(): Promise<HubModelConfigData> {
+    const res = await this.postJson<unknown>(GET_MODEL_CONFIG_DATA_PATH, {}, LIST_LIMITS);
+    if (!isRecord(res))
+      throw new HubMalformedError(`Malformed GetCascadeModelConfigData response`);
+    return res as HubModelConfigData;
+  }
+
+  async getPermissionSettings(): Promise<HubPermissionSettings> {
+    const res = await this.postJson<unknown>(GET_PERMISSION_SETTINGS_PATH, {}, LIST_LIMITS);
+    if (!isRecord(res))
+      throw new HubMalformedError(`Malformed GetPermissionSettings response`);
+    return res as HubPermissionSettings;
+  }
+
+  async updatePermissionSettings(preset: string): Promise<void> {
+    await this.postJson<unknown>(UPDATE_PERMISSION_SETTINGS_PATH, { preset }, COMMAND_LIMITS);
+  }
+
+  /**
+   * `mergeAnnotations` is narrowed to literal `true` because omitting it replaces the entire
+   * annotations object on the Hub and deletes `title`.
+   */
+  async updateConversationAnnotations(
+    cascadeIds: string[],
+    annotations: Record<string, unknown>,
+    mergeAnnotations: true,
+  ): Promise<void> {
+    if (mergeAnnotations !== true)
+      throw new Error('updateConversationAnnotations requires mergeAnnotations: true');
     await this.postJson<unknown>(
-      SEND_MESSAGE_PATH,
-      { cascadeId, items: [{ text }] },
+      UPDATE_CONVERSATION_ANNOTATIONS_PATH,
+      { cascadeIds, annotations, mergeAnnotations },
       COMMAND_LIMITS,
     );
   }

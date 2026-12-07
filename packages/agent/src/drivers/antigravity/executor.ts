@@ -1,16 +1,24 @@
-import type { HubInteraction, QuestionAnswer } from '@lifeline/protocol';
+import type { HubInteraction, ModelOptionsData, QuestionAnswer } from '@lifeline/protocol';
 import type { PasteFile } from '../../attach-files.js';
 import type { CommandExecutorApi } from '../../command-router.js';
 import type { ContentLiveRuntime } from '../../content-runtime.js';
 import type { CommandResult, SendMessageOptions, StopOptions } from '../../types.js';
 import type { HubClient, HubInteractionPayload, HubQuestionResponse } from './client.js';
 import type { HubContext } from './context.js';
+import { isHubPermissionModeId, PERMISSION_INHERIT } from '@lifeline/protocol';
 import { HubAuthError, HubCertError, HubNotFoundError } from './client.js';
+import { HubControls } from './controls.js';
+import {
+  HUB_PERMISSION_PRESET_UNSPECIFIED,
+  normalizePreset,
+  permissionIdOfPreset,
+  presetOfPermissionId,
+} from './permissions.js';
 
 /** Hub has no CDP surface: the executor only needs the API client and its refresh hooks. */
 export type HubExecutorContext = Pick<
   HubContext,
-  'client' | 'invalidate' | 'refreshSteps' | 'refreshHeads' | 'markMissing' | 'reportCertError'
+  'client' | 'invalidate' | 'refreshSteps' | 'refreshHeads' | 'markMissing' | 'reportCertError' | 'controls'
 >;
 
 export interface HubExecutorOptions {
@@ -55,6 +63,7 @@ export class HubExecutor implements CommandExecutorApi {
   private readonly getActive: () => string | null;
   private readonly setActive: (id: string | null) => void;
   private readonly getQuestionCount: ((interaction: HubInteraction) => number | undefined) | undefined;
+  private readonly fallbackControls = new HubControls();
   private interactionResolver: (id: string) => HubInteraction | undefined = () => undefined;
 
   constructor(opts: HubExecutorOptions) {
@@ -87,9 +96,29 @@ export class HubExecutor implements CommandExecutorApi {
       const explicit = options?.composerId && options.composerId.length > 0 ? options.composerId : null;
       const active = explicit ?? this.getActive();
       const created = active === null || active.length === 0;
+      const plannedSelection = created ? this.controls().newSelection() : this.controls().selectionFor(active);
+      if (plannedSelection !== undefined) {
+        let catalog = this.controls().catalogSnapshot();
+        if (catalog === null && typeof client.getCascadeModelConfigData === 'function') {
+          try {
+            catalog = await this.controls().catalog(client);
+          }
+          catch (err) {
+            if (err instanceof HubCertError || err instanceof HubAuthError)
+              return this.fail(commandId, err, null, client);
+            // Transient catalog fetch failure: fall through and let the Hub accept or reject the id.
+          }
+        }
+        if (catalog !== null && catalog.byId.size > 0 && !catalog.byId.has(plannedSelection.id))
+          return { commandId, ok: false, error: `Unknown model: ${plannedSelection.id}` };
+      }
       const target = created ? await this.createAndActivate(client) : active;
       cid = target;
-      await client.sendMessage(target, text);
+      const selection = this.controls().selectionFor(target);
+      const cascadeConfig = selection !== undefined
+        ? { plannerConfig: { planModel: selection.id } }
+        : undefined;
+      await client.sendMessage(target, text, cascadeConfig ? { cascadeConfig } : undefined);
       await this.refresh(target);
       // A created conversation is only addressable once heads lists it.
       if (created)
@@ -192,16 +221,104 @@ export class HubExecutor implements CommandExecutorApi {
     return notSupported(commandId);
   }
 
-  async setPermissionMode(commandId = ''): Promise<CommandResult> {
-    return notSupported(commandId);
+  async setPermissionMode(commandId = '', permissionId = ''): Promise<CommandResult> {
+    const client = this.context.client();
+    if (client === null)
+      return notConnected(commandId);
+
+    const cid = this.getActive();
+    if (cid === null || cid.length === 0)
+      return { commandId, ok: false, error: 'No active conversation' };
+
+    if (!isHubPermissionModeId(permissionId) && permissionId !== PERMISSION_INHERIT)
+      return { commandId, ok: false, error: `Unknown permission: ${permissionId}` };
+
+    try {
+      if (permissionId === PERMISSION_INHERIT) {
+        // Try clearing the override with UNSPECIFIED first (in case Hub supports clearing on merge).
+        await client.updateConversationAnnotations([cid], { permissionPreset: HUB_PERMISSION_PRESET_UNSPECIFIED }, true);
+        const heads = await this.context.refreshHeads({ force: true });
+        if (heads === null)
+          return { commandId, ok: false, error: 'Permission did not take effect' };
+        const actual = normalizePreset(heads.summaries[cid]?.annotations?.permissionPreset);
+        if (actual === undefined)
+          return { commandId, ok: true };
+
+        // Under proto3 `mergeAnnotations: true`, UNSPECIFIED (enum 0) is treated as unset and
+        // leaves the prior non-zero override intact. Fall back to writing the concrete global
+        // preset explicitly so the conversation still switches back to the global tier.
+        const global = await this.controls().globalPermission(client, { force: true });
+        const globalId = permissionIdOfPreset(global);
+        if (globalId === undefined)
+          return { commandId, ok: false, error: 'Permission did not take effect' };
+        const fallbackPreset = presetOfPermissionId(globalId);
+        if (actual === fallbackPreset)
+          return { commandId, ok: true };
+
+        await client.updateConversationAnnotations([cid], { permissionPreset: fallbackPreset }, true);
+        const afterFallback = await this.context.refreshHeads({ force: true });
+        const finalActual = normalizePreset(afterFallback?.summaries[cid]?.annotations?.permissionPreset);
+        if (afterFallback === null || finalActual !== fallbackPreset)
+          return { commandId, ok: false, error: 'Permission did not take effect' };
+        return { commandId, ok: true };
+      }
+
+      // Always write the explicit non-zero preset. Rewriting a tier equal to globalPreset into
+      // UNSPECIFIED breaks under proto3 `mergeAnnotations: true` because enum 0 does not overwrite
+      // an existing non-zero permissionPreset.
+      const preset = presetOfPermissionId(permissionId);
+      await client.updateConversationAnnotations([cid], { permissionPreset: preset }, true);
+      const heads = await this.context.refreshHeads({ force: true });
+      const actual = normalizePreset(heads?.summaries[cid]?.annotations?.permissionPreset);
+      if (heads === null || actual !== preset)
+        return { commandId, ok: false, error: 'Permission did not take effect' };
+      return { commandId, ok: true };
+    }
+    catch (err) {
+      return this.fail(commandId, err, cid, client);
+    }
   }
 
-  async setModel(commandId = ''): Promise<CommandResult> {
-    return notSupported(commandId);
+  async setModel(commandId = '', modelId = ''): Promise<CommandResult> {
+    const client = this.context.client();
+    if (client === null)
+      return notConnected(commandId);
+
+    const trimmed = modelId.trim();
+    if (trimmed.length === 0)
+      return { commandId, ok: false, error: 'Missing modelId' };
+
+    try {
+      const catalog = await this.controls().catalog(client);
+      const option = catalog.byId.get(trimmed);
+      if (option === undefined)
+        return { commandId, ok: false, error: `Unknown model: ${trimmed}` };
+
+      const active = this.getActive();
+      this.controls().setSelection(active, { id: option.id, label: option.label });
+      return { commandId, ok: true, data: { modelId: option.id, label: option.label } };
+    }
+    catch (err) {
+      return this.fail(commandId, err, null, client);
+    }
   }
 
   async getModelOptions(commandId = ''): Promise<CommandResult> {
-    return notSupported(commandId);
+    const client = this.context.client();
+    if (client === null)
+      return notConnected(commandId);
+
+    try {
+      const catalog = await this.controls().catalog(client, { force: true });
+      const data: ModelOptionsData = {
+        options: catalog.options,
+        groups: catalog.groups,
+      };
+      return { commandId, ok: true, data };
+    }
+    catch (err) {
+      return this.fail(commandId, err, null, client);
+    }
   }
 
   async getPlanModelOptions(commandId = ''): Promise<CommandResult> {
@@ -262,10 +379,17 @@ export class HubExecutor implements CommandExecutorApi {
     return this.sendInteraction(client, commandId, interaction, payload);
   }
 
+  private controls(): HubControls {
+    return this.context.controls ?? this.fallbackControls;
+  }
+
   private async createAndActivate(client: HubClient, projectId?: string): Promise<string> {
     const id = projectId !== undefined
       ? await client.createConversation({ projectId })
       : await client.createConversation();
+    const pending = this.controls().takeNewSelection();
+    if (pending !== undefined)
+      this.controls().setSelection(id, pending);
     this.setActive(id);
     this.runtime?.setActiveSession(id);
     return id;

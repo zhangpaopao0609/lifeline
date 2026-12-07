@@ -226,6 +226,44 @@ describe('attachIdeCommandHandlers', () => {
     const cursorRes = await cursorExec.setPermissionMode('permission-cursor', 'full-access');
     assert.deepEqual(cursorRes, { commandId: 'permission-cursor', ok: false, error: 'unsupported' });
   });
+
+  it('routes Hub permission ids + inherit and triggers refreshState after Hub command:set_model', async () => {
+    const permCalls: string[] = [];
+    const modelCalls: string[] = [];
+    let refreshed = 0;
+    const executor = {
+      setPermissionMode: async (commandId: string, permissionId: string): Promise<CommandResult> => {
+        permCalls.push(permissionId);
+        return { commandId, ok: true };
+      },
+      setModel: async (commandId: string, modelId: string): Promise<CommandResult> => {
+        modelCalls.push(modelId);
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachIdeCommandHandlers(bus.on, {
+      antigravity: {
+        commandExecutor: executor,
+        emitResult: r => results.push(r),
+        refreshState: async () => {
+          refreshed += 1;
+        },
+      },
+    });
+
+    await bus.emit('command:set_permission_mode', { commandId: 'p1', ide: 'antigravity', permissionId: 'request-review' });
+    await bus.emit('command:set_permission_mode', { commandId: 'p2', ide: 'antigravity', permissionId: 'auto' });
+    await bus.emit('command:set_permission_mode', { commandId: 'p3', ide: 'antigravity', permissionId: 'turbo' });
+    await bus.emit('command:set_permission_mode', { commandId: 'p4', ide: 'antigravity', permissionId: 'inherit' });
+    await bus.emit('command:set_model', { commandId: 'm1', ide: 'antigravity', modelId: 'MODEL_PLACEHOLDER_M535' });
+
+    assert.deepEqual(permCalls, ['request-review', 'auto', 'turbo', 'inherit']);
+    assert.deepEqual(modelCalls, ['MODEL_PLACEHOLDER_M535']);
+    assert.equal(results.every(r => r.ok), true);
+    assert.equal(refreshed, 5);
+  });
 });
 
 describe('attachCommandHandlers', () => {

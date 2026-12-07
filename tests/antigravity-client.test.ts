@@ -716,3 +716,101 @@ describe('createHttpsTransport', () => {
     }
   });
 });
+
+describe('HubClient Phase 3B RPCs', () => {
+  it('fetches model config data with LIST_LIMITS and rejects malformed non-object responses', async () => {
+    const payload = {
+      clientModelConfigs: [{ label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }],
+      defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+      groupedModels: { 'gemini-4-neon': { displayName: 'Gemini 4 Neon', supportedThinkingLevels: [] } },
+    };
+    const { calls, transport } = recordingTransport((_opts, call) =>
+      call === 1 ? json(200, payload) : json(200, 'not-an-object'),
+    );
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const data = await client.getCascadeModelConfigData();
+
+    assert.deepEqual(data, payload);
+    assert.equal(calls[0].path, '/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData');
+    assert.equal(calls[0].body, '{}');
+    assert.equal(calls[0].timeoutMs, 5_000);
+
+    await assert.rejects(client.getCascadeModelConfigData(), HubMalformedError);
+  });
+
+  it('fetches permission settings and preserves trajectory summary annotations.permissionPreset', async () => {
+    const { calls, transport } = recordingTransport((opts) => {
+      if (opts.path.endsWith('/GetPermissionSettings'))
+        return json(200, { globalPreset: 'AGENT_PERMISSION_PRESET_AUTO' });
+      return json(200, {
+        trajectorySummaries: {
+          c1: {
+            stepCount: 3,
+            annotations: { title: 'My chat', permissionPreset: 'AGENT_PERMISSION_PRESET_DEFAULT' },
+          },
+        },
+      });
+    });
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const settings = await client.getPermissionSettings();
+    const trajectories = await client.getAllTrajectories();
+
+    assert.deepEqual(settings, { globalPreset: 'AGENT_PERMISSION_PRESET_AUTO' });
+    assert.equal(calls[0].path, '/exa.language_server_pb.LanguageServerService/GetPermissionSettings');
+    assert.equal(calls[0].body, '{}');
+    assert.equal(trajectories.trajectorySummaries.c1?.annotations?.permissionPreset, 'AGENT_PERMISSION_PRESET_DEFAULT');
+  });
+
+  it('updates conversation annotations with explicit mergeAnnotations: true and does not retry 500 writes', async () => {
+    const { calls, transport } = recordingTransport((_opts, call) =>
+      call === 1 ? json(200, {}) : { status: 500, body: 'boom' },
+    );
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.updateConversationAnnotations(['c1'], { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' }, true);
+
+    assert.equal(calls[0].path, '/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations');
+    assert.deepEqual(JSON.parse(calls[0].body), {
+      cascadeIds: ['c1'],
+      annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' },
+      mergeAnnotations: true,
+    });
+    assert.equal(calls[0].timeoutMs, 15_000);
+
+    await assert.rejects(
+      client.updateConversationAnnotations(['c1'], { permissionPreset: 'AGENT_PERMISSION_PRESET_AUTO' }, true),
+      HubHttpError,
+    );
+    assert.equal(calls.length, 2);
+  });
+
+  it('updates global permission settings without retrying 500 writes', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, {}));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.updatePermissionSettings('AGENT_PERMISSION_PRESET_AUTO');
+
+    assert.equal(calls[0].path, '/exa.language_server_pb.LanguageServerService/UpdatePermissionSettings');
+    assert.deepEqual(JSON.parse(calls[0].body), { preset: 'AGENT_PERMISSION_PRESET_AUTO' });
+  });
+
+  it('keeps sendMessage body unchanged when cascadeConfig is omitted and includes it when provided', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, {}));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.sendMessage('c1', 'plain');
+    await client.sendMessage('c1', 'with-model', {
+      cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M532' } },
+    });
+
+    assert.deepEqual(JSON.parse(calls[0].body), { cascadeId: 'c1', items: [{ text: 'plain' }] });
+    assert.equal('cascadeConfig' in JSON.parse(calls[0].body), false);
+    assert.deepEqual(JSON.parse(calls[1].body), {
+      cascadeId: 'c1',
+      items: [{ text: 'with-model' }],
+      cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M532' } },
+    });
+  });
+});

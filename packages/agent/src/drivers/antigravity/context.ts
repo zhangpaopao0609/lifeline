@@ -12,6 +12,7 @@ import {
   HubNotFoundError,
   HubTooLargeError,
 } from './client.js';
+import { HubControls } from './controls.js';
 import { discoverAntigravityHub } from './discovery.js';
 import { isSubagentConversation } from './meta.js';
 
@@ -67,6 +68,9 @@ export interface HubContext {
   lastErrorFatal?: () => boolean;
   /** Report a HubCertError observed directly on a HubClient (e.g. from HubExecutor commands). */
   reportCertError?: (activeClient: HubClient, err: HubCertError) => void;
+
+  /** Shared model catalog, per-conversation model selection, and global permission cache. */
+  controls?: HubControls;
 
   discover: () => HubDaemon | null;
   client: () => HubClient | null;
@@ -141,6 +145,7 @@ export function createHubContext(opts: CreateHubContextOptions = {}): HubContext
   const transportFactory: () => HubTransport = typeof transportOption === 'function'
     ? transportOption
     : () => transportOption ?? createHttpsTransport();
+  const controls = new HubControls({ now: nowFn });
 
   /** Last daemon identity seen, kept while offline so a returning Hub does not wipe the cache. */
   let knownDaemon: HubDaemon | null = null;
@@ -232,6 +237,7 @@ export function createHubContext(opts: CreateHubContextOptions = {}): HubContext
     const fromActiveClient = callerClient !== undefined && callerClient === hubClient;
     if (!fromActiveClient)
       dropClient();
+    controls.resetCaches();
     resetSnapshots(fromActiveClient);
   }
 
@@ -927,6 +933,7 @@ export function createHubContext(opts: CreateHubContextOptions = {}): HubContext
     lastError: () => lastFailure,
     lastErrorFatal: () => lastFailureFatal,
     reportCertError: (activeClient, err) => handleActiveCertFailure(activeClient, err),
+    controls,
     discover,
     client,
   };

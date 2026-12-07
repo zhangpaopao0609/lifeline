@@ -1,23 +1,44 @@
-import type { HubClient, HubInteractionPayload } from '../packages/agent/src/drivers/antigravity/client.js';
-import type { HubInteraction, QuestionAnswer } from '../packages/protocol/src/index.js';
+import type {
+  HubClient,
+  HubInteractionPayload,
+  HubModelConfigData,
+  HubPermissionSettings,
+} from '../packages/agent/src/drivers/antigravity/client.js';
+import type { HubHeads } from '../packages/agent/src/drivers/antigravity/context.js';
+import type { HubInteraction, ModelOptionsData, QuestionAnswer } from '../packages/protocol/src/index.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { HubAuthError, HubCertError, HubNotFoundError } from '../packages/agent/src/drivers/antigravity/client.js';
+import { HubControls } from '../packages/agent/src/drivers/antigravity/controls.js';
 import { HubExecutor } from '../packages/agent/src/drivers/antigravity/executor.js';
 
 interface FakeClient {
   createConversation: (opts?: { projectId?: string }) => Promise<string>;
-  sendMessage: (cascadeId: string, text: string) => Promise<void>;
+  sendMessage: (cascadeId: string, text: string, opts?: { cascadeConfig?: Record<string, unknown> }) => Promise<void>;
   cancel: (cascadeId: string) => Promise<void>;
   handleInteraction: (cascadeId: string, interaction: HubInteractionPayload) => Promise<void>;
+  getCascadeModelConfigData: () => Promise<HubModelConfigData>;
+  getPermissionSettings: () => Promise<HubPermissionSettings>;
+  updateConversationAnnotations: (
+    cascadeIds: string[],
+    annotations: Record<string, unknown>,
+    mergeAnnotations: true,
+  ) => Promise<void>;
 }
 
 interface HarnessCalls {
   created: number;
   createdOpts: Array<{ projectId?: string } | undefined>;
-  sent: Array<{ cascadeId: string; text: string }>;
+  sent: Array<{ cascadeId: string; text: string; cascadeConfig?: Record<string, unknown> }>;
   cancelled: string[];
   interactions: Array<{ cascadeId: string; interaction: HubInteractionPayload }>;
+  modelCatalogCalls: number;
+  permissionSettingsCalls: number;
+  annotationUpdates: Array<{
+    cascadeIds: string[];
+    annotations: Record<string, unknown>;
+    mergeAnnotations: true;
+  }>;
   invalidate: Array<string | undefined>;
   refreshSteps: string[];
   refreshStepOpts: Array<{ tail?: boolean; full?: boolean; force?: boolean } | undefined>;
@@ -35,20 +56,52 @@ interface HarnessOptions {
   sendError?: Error;
   cancelError?: Error;
   interactionError?: Error;
+  modelData?: HubModelConfigData;
+  modelError?: Error;
+  globalPreset?: string;
+  permissionSettingsError?: Error;
+  annotationUpdateError?: Error;
+  initialPreset?: string;
+  /** Simulate Hub proto3 `mergeAnnotations: true`: UNSPECIFIED (enum 0) does not clear a prior preset. */
+  proto3Merge?: boolean;
+  headsAfterPermission?: HubHeads | null;
   questionCount?: number;
+  controls?: HubControls;
 }
+
+const DEFAULT_MODEL_DATA: HubModelConfigData = {
+  clientModelConfigs: [
+    { label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' }, tagTitle: 'New' },
+    { label: 'Gemini 4 Neon (XHigh)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M535' }, tagTitle: 'New' },
+  ],
+  defaultOverrideModelConfig: { modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } },
+  groupedModels: {
+    'gemini-4-neon': {
+      displayName: 'Gemini 4 Neon',
+      supportedThinkingLevels: [
+        { thinkingSuffix: 'high', thinkingDisplayName: 'High' },
+        { thinkingSuffix: 'xhigh', thinkingDisplayName: 'Extra High' },
+      ],
+    },
+  },
+};
 
 function createHarness(opts: HarnessOptions = {}): {
   ex: HubExecutor;
   calls: HarnessCalls;
   active: () => string | null;
+  controls: HubControls;
 } {
+  const controls = opts.controls ?? new HubControls();
   const calls: HarnessCalls = {
     created: 0,
     createdOpts: [],
     sent: [],
     cancelled: [],
     interactions: [],
+    modelCatalogCalls: 0,
+    permissionSettingsCalls: 0,
+    annotationUpdates: [],
     invalidate: [],
     refreshSteps: [],
     refreshStepOpts: [],
@@ -59,14 +112,20 @@ function createHarness(opts: HarnessOptions = {}): {
     runtimeActive: [],
   };
 
+  let lastWrittenPreset: string | undefined = opts.initialPreset;
+
   const fakeClient: FakeClient = {
     createConversation: async (createOpts) => {
       calls.created += 1;
       calls.createdOpts.push(createOpts);
       return opts.createId ?? 'new-1';
     },
-    sendMessage: async (cascadeId, text) => {
-      calls.sent.push({ cascadeId, text });
+    sendMessage: async (cascadeId, text, sendOpts) => {
+      calls.sent.push({
+        cascadeId,
+        text,
+        ...(sendOpts?.cascadeConfig !== undefined ? { cascadeConfig: sendOpts.cascadeConfig } : {}),
+      });
       if (opts.sendError)
         throw opts.sendError;
     },
@@ -80,12 +139,34 @@ function createHarness(opts: HarnessOptions = {}): {
       if (opts.interactionError)
         throw opts.interactionError;
     },
+    getCascadeModelConfigData: async () => {
+      calls.modelCatalogCalls += 1;
+      if (opts.modelError)
+        throw opts.modelError;
+      return opts.modelData ?? DEFAULT_MODEL_DATA;
+    },
+    getPermissionSettings: async () => {
+      calls.permissionSettingsCalls += 1;
+      if (opts.permissionSettingsError)
+        throw opts.permissionSettingsError;
+      return opts.globalPreset !== undefined ? { globalPreset: opts.globalPreset } : {};
+    },
+    updateConversationAnnotations: async (cascadeIds, annotations, mergeAnnotations) => {
+      calls.annotationUpdates.push({ cascadeIds, annotations, mergeAnnotations });
+      if (opts.annotationUpdateError)
+        throw opts.annotationUpdateError;
+      if (typeof annotations.permissionPreset === 'string') {
+        if (!opts.proto3Merge || annotations.permissionPreset !== 'AGENT_PERMISSION_PRESET_UNSPECIFIED')
+          lastWrittenPreset = annotations.permissionPreset;
+      }
+    },
   };
 
   let active = opts.active ?? null;
 
   const context = {
     client: () => (opts.connected === false ? null : fakeClient as unknown as HubClient),
+    controls,
     invalidate: (cid?: string) => {
       calls.invalidate.push(cid);
     },
@@ -96,6 +177,20 @@ function createHarness(opts: HarnessOptions = {}): {
     },
     refreshHeads: async () => {
       calls.refreshHeads += 1;
+      if (opts.headsAfterPermission !== undefined)
+        return opts.headsAfterPermission;
+      if (active !== null && lastWrittenPreset !== undefined) {
+        return {
+          conversations: [{ id: active }],
+          summaries: {
+            [active]: {
+              annotations: lastWrittenPreset === 'AGENT_PERMISSION_PRESET_UNSPECIFIED'
+                ? {}
+                : { permissionPreset: lastWrittenPreset },
+            },
+          },
+        };
+      }
       return null;
     },
     markMissing: (cid: string) => {
@@ -123,7 +218,7 @@ function createHarness(opts: HarnessOptions = {}): {
     ...(opts.questionCount !== undefined ? { getQuestionCount: () => opts.questionCount } : {}),
   });
 
-  return { ex, calls, active: () => active };
+  return { ex, calls, active: () => active, controls };
 }
 
 function permissionInteraction(overrides: Partial<HubInteraction> = {}): HubInteraction {
@@ -688,14 +783,12 @@ describe('HubExecutor.clickAction approval tokens', () => {
 });
 
 describe('HubExecutor not supported commands', () => {
-  it('returns not supported for Phase 1 commands', async () => {
+  it('returns not supported for still-unsupported commands', async () => {
     const h = createHarness();
 
     const expected = { commandId: 'c1', ok: false, error: 'not supported for Antigravity Hub' };
     assert.deepEqual(await h.ex.attachFiles('c1', []), expected);
     assert.deepEqual(await h.ex.setMode('c1', 'agent'), expected);
-    assert.deepEqual(await h.ex.setModel('c1', 'model'), expected);
-    assert.deepEqual(await h.ex.getModelOptions('c1'), expected);
     assert.deepEqual(await h.ex.getPlanModelOptions('c1', 'selector'), expected);
     assert.deepEqual(await h.ex.setPlanModel('c1', 'selector', 'model'), expected);
   });
@@ -792,5 +885,215 @@ describe('HubExecutor error mapping', () => {
     assert.equal(r2.ok, true);
     assert.equal(r3.ok, true);
     assert.deepEqual(h.calls.createdOpts, [{ projectId: 'proj-123' }, undefined, undefined]);
+  });
+});
+
+describe('HubExecutor model and permission controls', () => {
+  it('getModelOptions returns grouped and flat options and maps catalog failures', async () => {
+    const h = createHarness();
+    const res = await h.ex.getModelOptions('m1');
+    assert.equal(res.ok, true);
+    const data = res.data as ModelOptionsData;
+    assert.equal(data.options.length, 2);
+    assert.equal(data.groups?.length, 1);
+    assert.equal(data.groups?.[0].label, 'Gemini 4 Neon');
+    assert.equal(h.calls.modelCatalogCalls, 1);
+
+    const errHarness = createHarness({ modelError: new Error('hub overloaded') });
+    const errRes = await errHarness.ex.getModelOptions('m2');
+    assert.deepEqual(errRes, { commandId: 'm2', ok: false, error: 'hub overloaded' });
+
+    const certErr = new HubCertError('127.0.0.1', 50_001);
+    const certHarness = createHarness({ modelError: certErr });
+    const certRes = await certHarness.ex.getModelOptions('m3');
+    assert.deepEqual(certRes, { commandId: 'm3', ok: false, error: 'Not connected to Antigravity Hub' });
+    assert.deepEqual(certHarness.calls.certErrors, [certErr]);
+  });
+
+  it('setModel stores sticky selection without sending a message, validates ids, and attaches minimal cascadeConfig on send', async () => {
+    const h = createHarness({ active: 'conv-1' });
+
+    const bad = await h.ex.setModel('m-bad', 'MODEL_UNKNOWN');
+    assert.deepEqual(bad, { commandId: 'm-bad', ok: false, error: 'Unknown model: MODEL_UNKNOWN' });
+    assert.deepEqual(h.calls.sent, []);
+
+    const ok = await h.ex.setModel('m-ok', 'MODEL_PLACEHOLDER_M535');
+    assert.deepEqual(ok, {
+      commandId: 'm-ok',
+      ok: true,
+      data: { modelId: 'MODEL_PLACEHOLDER_M535', label: 'Gemini 4 Neon Extra High' },
+    });
+    assert.deepEqual(h.calls.sent, []);
+
+    // First and second send both carry minimal { plannerConfig: { planModel } } (sticky).
+    await h.ex.sendMessage('s1', 'first');
+    await h.ex.sendMessage('s2', 'second');
+    assert.deepEqual(h.calls.sent, [
+      { cascadeId: 'conv-1', text: 'first', cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M535' } } },
+      { cascadeId: 'conv-1', text: 'second', cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M535' } } },
+    ]);
+  });
+
+  it('transfers pending newSelection to a newly created conversation on sendMessage or newChat', async () => {
+    const h = createHarness({ active: null, createId: 'created-9' });
+
+    const picked = await h.ex.setModel('m1', 'MODEL_PLACEHOLDER_M535');
+    assert.equal(picked.ok, true);
+    assert.deepEqual(h.controls.newSelection(), { id: 'MODEL_PLACEHOLDER_M535', label: 'Gemini 4 Neon Extra High' });
+
+    await h.ex.sendMessage('s1', 'hello fresh');
+    assert.equal(h.controls.newSelection(), undefined);
+    assert.deepEqual(h.controls.selectionFor('created-9'), { id: 'MODEL_PLACEHOLDER_M535', label: 'Gemini 4 Neon Extra High' });
+    assert.deepEqual(h.calls.sent, [
+      { cascadeId: 'created-9', text: 'hello fresh', cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M535' } } },
+    ]);
+  });
+
+  it('omits cascadeConfig when no model selection was stored for the conversation', async () => {
+    const h = createHarness({ active: 'conv-plain' });
+
+    await h.ex.sendMessage('s1', 'plain');
+    assert.deepEqual(h.calls.sent, [{ cascadeId: 'conv-plain', text: 'plain' }]);
+  });
+
+  it('re-validates a preserved sticky selection against the refreshed catalog after resetCaches', async () => {
+    const h = createHarness({
+      active: 'conv-1',
+      modelData: {
+        clientModelConfigs: [{ label: 'Gemini 4 Neon (High)', modelOrAlias: { model: 'MODEL_PLACEHOLDER_M532' } }],
+      },
+    });
+    // Simulate a selection made before a Hub restart that retired MODEL_OLD.
+    h.controls.setSelection('conv-1', { id: 'MODEL_OLD', label: 'Retired Model' });
+    h.controls.resetCaches();
+
+    const res = await h.ex.sendMessage('s1', 'hello');
+    assert.deepEqual(res, { commandId: 's1', ok: false, error: 'Unknown model: MODEL_OLD' });
+    assert.deepEqual(h.calls.sent, []);
+    assert.equal(h.calls.modelCatalogCalls, 1);
+    // Selection is kept so the error state stays transparent to the user.
+    assert.deepEqual(h.controls.selectionFor('conv-1'), { id: 'MODEL_OLD', label: 'Retired Model' });
+  });
+
+  it('setPermissionMode writes explicit concrete presets (even when matching globalPreset) so proto3 merge can switch back to Turbo', async () => {
+    // Reproduces live Hub 2.38.0 bug: globalPreset is TURBO; switching Turbo -> Request Review -> Turbo
+    // failed when Turbo was rewritten to UNSPECIFIED because proto3 merge ignores enum 0.
+    const h = createHarness({
+      active: 'conv-1',
+      globalPreset: 'AGENT_PERMISSION_PRESET_TURBO',
+      proto3Merge: true,
+    });
+
+    const r1 = await h.ex.setPermissionMode('p1', 'request-review');
+    assert.deepEqual(r1, { commandId: 'p1', ok: true });
+    assert.deepEqual(h.calls.annotationUpdates[0], {
+      cascadeIds: ['conv-1'],
+      annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' },
+      mergeAnnotations: true,
+    });
+
+    // Switching back to Turbo (which equals globalPreset) must write AGENT_PERMISSION_PRESET_TURBO explicitly.
+    const r2 = await h.ex.setPermissionMode('p2', 'turbo');
+    assert.deepEqual(r2, { commandId: 'p2', ok: true });
+    assert.deepEqual(h.calls.annotationUpdates[1], {
+      cascadeIds: ['conv-1'],
+      annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' },
+      mergeAnnotations: true,
+    });
+
+    // Invalid permission id (e.g. CodeBuddy full-access) is rejected without calling Hub.
+    const rBad = await h.ex.setPermissionMode('p3', 'full-access');
+    assert.deepEqual(rBad, { commandId: 'p3', ok: false, error: 'Unknown permission: full-access' });
+    assert.equal(h.calls.annotationUpdates.length, 2);
+  });
+
+  it('setPermissionMode inherit clears with UNSPECIFIED when Hub supports it, or falls back to writing the concrete global preset under proto3 merge', async () => {
+    // Hub that clears on UNSPECIFIED: single write suffices.
+    const clearingHub = createHarness({
+      active: 'conv-1',
+      globalPreset: 'AGENT_PERMISSION_PRESET_TURBO',
+      initialPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+    });
+    const rClear = await clearingHub.ex.setPermissionMode('p-clear', 'inherit');
+    assert.deepEqual(rClear, { commandId: 'p-clear', ok: true });
+    assert.deepEqual(clearingHub.calls.annotationUpdates, [{
+      cascadeIds: ['conv-1'],
+      annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_UNSPECIFIED' },
+      mergeAnnotations: true,
+    }]);
+
+    // Hub with proto3 merge (ignores UNSPECIFIED): falls back to concrete global preset.
+    const proto3Hub = createHarness({
+      active: 'conv-1',
+      globalPreset: 'AGENT_PERMISSION_PRESET_TURBO',
+      initialPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+      proto3Merge: true,
+    });
+    const rFallback = await proto3Hub.ex.setPermissionMode('p-fb', 'inherit');
+    assert.deepEqual(rFallback, { commandId: 'p-fb', ok: true });
+    assert.deepEqual(proto3Hub.calls.annotationUpdates, [
+      {
+        cascadeIds: ['conv-1'],
+        annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_UNSPECIFIED' },
+        mergeAnnotations: true,
+      },
+      {
+        cascadeIds: ['conv-1'],
+        annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO' },
+        mergeAnnotations: true,
+      },
+    ]);
+
+    // Global preset VETTED never writes raw VETTED; fallback normalizes to AUTO.
+    const vettedHub = createHarness({
+      active: 'conv-1',
+      globalPreset: 'AGENT_PERMISSION_PRESET_VETTED',
+      initialPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+      proto3Merge: true,
+    });
+    const rVetted = await vettedHub.ex.setPermissionMode('p-vetted', 'inherit');
+    assert.deepEqual(rVetted, { commandId: 'p-vetted', ok: true });
+    assert.deepEqual(vettedHub.calls.annotationUpdates[1], {
+      cascadeIds: ['conv-1'],
+      annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_AUTO' },
+      mergeAnnotations: true,
+    });
+
+    // If Hub ignores UNSPECIFIED and global preset cannot be read, fail honestly.
+    const unknownGlobalHub = createHarness({
+      active: 'conv-1',
+      initialPreset: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+      proto3Merge: true,
+    });
+    const rFail = await unknownGlobalHub.ex.setPermissionMode('p-fail', 'inherit');
+    assert.deepEqual(rFail, { commandId: 'p-fail', ok: false, error: 'Permission did not take effect' });
+  });
+
+  it('setPermissionMode fails when readback does not reflect the written preset or no conversation is active', async () => {
+    const noActive = createHarness({ active: null });
+    assert.deepEqual(await noActive.ex.setPermissionMode('p0', 'turbo'), {
+      commandId: 'p0',
+      ok: false,
+      error: 'No active conversation',
+    });
+
+    const stale = createHarness({
+      active: 'conv-1',
+      globalPreset: 'AGENT_PERMISSION_PRESET_DEFAULT',
+      headsAfterPermission: {
+        conversations: [{ id: 'conv-1' }],
+        summaries: { 'conv-1': { annotations: { permissionPreset: 'AGENT_PERMISSION_PRESET_DEFAULT' } } },
+      },
+    });
+    const res = await stale.ex.setPermissionMode('p1', 'turbo');
+    assert.deepEqual(res, { commandId: 'p1', ok: false, error: 'Permission did not take effect' });
+
+    const nullHeads = createHarness({
+      active: 'conv-1',
+      globalPreset: 'AGENT_PERMISSION_PRESET_AUTO',
+      headsAfterPermission: null,
+    });
+    const resNull = await nullHeads.ex.setPermissionMode('p2', 'inherit');
+    assert.deepEqual(resNull, { commandId: 'p2', ok: false, error: 'Permission did not take effect' });
   });
 });

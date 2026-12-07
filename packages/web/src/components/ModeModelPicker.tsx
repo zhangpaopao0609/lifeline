@@ -1,19 +1,40 @@
 import type { PickerVisibility } from '../lib/mode-model-picker';
-import type { CursorState, IdeKind, ModeInfo, PermissionModeId } from '../net/protocol';
-import { CaretDown, Check } from '@phosphor-icons/react';
+import type {
+  CursorState,
+  IdeKind,
+  ModeInfo,
+  ModelOption,
+  ModelOptionsData,
+  ModeOption,
+  PermissionCommandId,
+} from '../net/protocol';
+import { CaretDown, CaretRight, Check } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
-import { pickerVisibility } from '../lib/mode-model-picker';
-import { isPermissionModeId } from '../net/protocol';
+import {
+  activeModelOptionInGroup,
+  currentPermissionOption,
+  dangerPermissionWarning,
+  isCurrentPermissionDanger,
+  isDangerPermissionOption,
+  isFromSettingsOption,
+  isModelOptionSelected,
+  MODEL_OPTIONS_CACHE_TTL_MS,
+  normalizeModelOptionsData,
+  pickerVisibility,
+  resolvePermissionClick,
+  shouldShowUseGlobalSettings,
+  shouldUseGroupedModelMenu,
+} from '../lib/mode-model-picker';
+import { PERMISSION_INHERIT } from '../net/protocol';
 import { sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
 import { useMachinesStore } from '../store/machines';
 import { useUiStore } from '../store/ui';
 import { FloatLayer } from './FloatLayer';
 
-interface ModelOption {
-  id: string;
-  label: string;
-  selected?: boolean;
+interface CachedModelData {
+  data: ModelOptionsData;
+  fetchedAt: number;
 }
 
 function PermissionPicker({
@@ -25,26 +46,45 @@ function PermissionPicker({
   permission: ModeInfo;
   permissionPending: boolean;
   onWillOpen: () => void;
-  onSubmit: (id: PermissionModeId, label: string) => void;
+  onSubmit: (id: PermissionCommandId, label: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
+  const [pendingDanger, setPendingDanger] = useState<ModeOption | null>(null);
 
-  const pickPermission = (id: string, label: string) => {
-    if (permissionPending
-      || !isPermissionModeId(id)
-      || id === permission.available.find(item => item.label === permission.current)?.id) {
+  const currentOpt = currentPermissionOption(permission);
+  const dangerActive = isCurrentPermissionDanger(permission);
+
+  const pickPermission = (id: string) => {
+    if (permissionPending) {
       setOpen(false);
-      setConfirmFullAccess(false);
+      setPendingDanger(null);
       return;
     }
-    if (id === 'full-access' && !confirmFullAccess) {
-      setConfirmFullAccess(true);
+    const resolution = resolvePermissionClick(permission, id);
+    if (resolution.kind === 'noop') {
+      setOpen(false);
+      setPendingDanger(null);
+      return;
+    }
+    if (resolution.kind === 'confirm') {
+      setPendingDanger(resolution.option);
       return;
     }
     setOpen(false);
-    setConfirmFullAccess(false);
-    onSubmit(id, label);
+    setPendingDanger(null);
+    onSubmit(resolution.id, resolution.label);
+  };
+
+  const confirmDanger = () => {
+    if (permissionPending || !pendingDanger) {
+      setOpen(false);
+      setPendingDanger(null);
+      return;
+    }
+    const confirmed = pendingDanger;
+    setOpen(false);
+    setPendingDanger(null);
+    onSubmit(confirmed.id as PermissionCommandId, confirmed.label);
   };
 
   return (
@@ -54,39 +94,78 @@ function PermissionPicker({
         if (o)
           onWillOpen();
         setOpen(o);
-        setConfirmFullAccess(false);
+        setPendingDanger(null);
       }}
       label="Permission"
+      contentClassName="min-w-[260px]"
       trigger={(
-        <button type="button" disabled={permissionPending} className={`pill ${permission.current === 'Full Access' ? 'pill-danger' : ''}`}>
+        <button type="button" disabled={permissionPending} className={`pill ${dangerActive ? 'pill-danger' : ''}`}>
           <span className="overflow-hidden text-ellipsis whitespace-nowrap">{permission.current}</span>
           <CaretDown size={12} className="shrink-0" />
         </button>
       )}
     >
-      {confirmFullAccess
+      {pendingDanger
         ? (
             <div className="flex min-w-[250px] flex-col gap-3 p-3">
+              <div className="text-[length:var(--text-body)] font-medium text-[var(--text-primary)]">
+                {pendingDanger.label}
+              </div>
               <div className="text-[length:var(--text-chrome)] text-[var(--text-secondary)]">
-                Full Access 将跳过工具执行审批，允许 CodeBuddy 自动运行命令和修改文件。
+                {dangerPermissionWarning(pendingDanger)}
               </div>
               <div className="flex justify-end gap-2">
-                <button type="button" className="btn btn-outline !px-2.5 !py-1" onClick={() => setConfirmFullAccess(false)}>取消</button>
-                <button type="button" className="btn btn-danger !px-2.5 !py-1" onClick={() => pickPermission('full-access', 'Full Access')}>确认开启</button>
+                <button type="button" className="btn btn-outline !px-2.5 !py-1" onClick={() => setPendingDanger(null)}>取消</button>
+                <button type="button" className="btn btn-danger !px-2.5 !py-1" onClick={confirmDanger}>确认开启</button>
               </div>
             </div>
           )
-        : permission.available.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => pickPermission(item.id, item.label)}
-              className={`menu-item ${item.id === 'full-access' ? 'menu-item-danger' : ''}`}
-            >
-              <span className="flex-1">{item.label}</span>
-              {item.label === permission.current && <Check size={14} color="var(--accent)" />}
-            </button>
-          ))}
+        : (
+            <>
+              {permission.available.map((item) => {
+                const isSelected = currentOpt ? currentOpt.id === item.id : item.label === permission.current;
+                const isDanger = isDangerPermissionOption(item);
+                const fromSettings = isFromSettingsOption(permission, item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => pickPermission(item.id)}
+                    className={`menu-item ${isDanger ? 'menu-item-danger' : ''}`}
+                  >
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate">{item.label}</span>
+                        {fromSettings && (
+                          <span className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--bg-3)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-weak)]">
+                            From settings
+                          </span>
+                        )}
+                      </span>
+                      {item.description && (
+                        <span className="text-[11px] leading-snug text-[var(--text-weak)]">
+                          {item.description}
+                        </span>
+                      )}
+                    </span>
+                    {isSelected && <Check size={14} color="var(--accent)" className="shrink-0" />}
+                  </button>
+                );
+              })}
+              {shouldShowUseGlobalSettings(permission) && (
+                <>
+                  <div className="my-1 border-t border-[var(--hairline)]" />
+                  <button
+                    type="button"
+                    onClick={() => pickPermission(PERMISSION_INHERIT)}
+                    className="menu-item"
+                  >
+                    <span className="flex-1 text-[var(--text-secondary)]">Use Global Settings</span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
     </FloatLayer>
   );
 }
@@ -104,36 +183,43 @@ function ModeModelPickerInner({
   selectedIde: IdeKind;
   visibility: PickerVisibility;
   permissionPending: boolean;
-  onSubmitPermission: (id: PermissionModeId, label: string) => void;
+  onSubmitPermission: (id: PermissionCommandId, label: string) => void;
   applyStatePatch: ReturnType<typeof useIdesStore.getState>['applyStatePatch'];
   pushToast: ReturnType<typeof useUiStore.getState>['pushToast'];
 }) {
   const [open, setOpen] = useState<null | 'mode' | 'model'>(null);
-  const [modelOptions, setModelOptions] = useState<ModelOption[] | null>(null);
+  const [modelCache, setModelCache] = useState<CachedModelData | null>(null);
+  const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const { mode, permission, model } = state;
+  const modelData = modelCache?.data ?? null;
+  const grouped = shouldUseGroupedModelMenu(modelData);
 
   const loadModelOptions = (force = false) => {
     if (loading)
       return;
-    if (!force && modelOptions !== null && modelOptions.length > 0)
+    if (!force && modelCache !== null && Date.now() - modelCache.fetchedAt < MODEL_OPTIONS_CACHE_TTL_MS)
       return;
     setLoading(true);
     setModelError(null);
     void sendCommandAwaitResult('command:get_model_options', { ide: selectedIde })
       .then((r) => {
-        const data = r.data as { options?: ModelOption[] } | undefined;
-        if (r.ok && Array.isArray(data?.options) && data.options.length > 0) {
-          setModelOptions(data.options);
+        const normalized = r.ok ? normalizeModelOptionsData(r.data) : null;
+        if (normalized !== null) {
+          setModelCache({ data: normalized, fetchedAt: Date.now() });
+          if (normalized.groups && normalized.groups.length > 1) {
+            const activeGroup = normalized.groups.find(g => Boolean(activeModelOptionInGroup(g, model.currentId)));
+            setExpandedGroupId(prev => prev ?? activeGroup?.id ?? null);
+          }
           return;
         }
-        setModelOptions(null);
+        setModelCache(null);
         setModelError(r.error || '模型列表为空');
       })
       .catch((err: unknown) => {
-        setModelOptions(null);
+        setModelCache(null);
         setModelError(err instanceof Error ? err.message : '模型列表加载超时');
       })
       .finally(() => setLoading(false));
@@ -141,6 +227,10 @@ function ModeModelPickerInner({
 
   const openModelPicker = () => {
     setOpen('model');
+    if (modelData?.groups && modelData.groups.length > 1) {
+      const activeGroup = modelData.groups.find(g => Boolean(activeModelOptionInGroup(g, model.currentId)));
+      setExpandedGroupId(activeGroup?.id ?? null);
+    }
     loadModelOptions();
   };
 
@@ -226,6 +316,7 @@ function ModeModelPickerInner({
           open={open === 'model'}
           onOpenChange={o => (o ? openModelPicker() : setOpen(null))}
           label="Model"
+          contentClassName={grouped ? 'min-w-[280px] max-h-[380px] overflow-y-auto' : undefined}
           trigger={(
             <button type="button" className="pill">
               <span className="overflow-hidden text-ellipsis whitespace-nowrap">{model?.current || 'Auto'}</span>
@@ -240,10 +331,83 @@ function ModeModelPickerInner({
               ))}
             </>
           )}
-          {!loading && modelOptions?.map(opt => (
+          {!loading && grouped && modelData?.groups?.map((group) => {
+            const activeInGroup = activeModelOptionInGroup(group, model.currentId);
+            if (group.options.length === 1) {
+              const single = group.options[0];
+              const isSelected = isModelOptionSelected(single, model.currentId);
+              return (
+                <button key={group.id} type="button" onClick={() => pickModel(single)} className="menu-item">
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate">{single.label}</span>
+                      {single.tag && (
+                        <span className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--bg-3)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-weak)]">
+                          {single.tag}
+                        </span>
+                      )}
+                    </span>
+                    {single.description && (
+                      <span className="text-[11px] leading-snug text-[var(--text-weak)]">{single.description}</span>
+                    )}
+                  </span>
+                  {isSelected && <Check size={14} color="var(--accent)" className="shrink-0" />}
+                </button>
+              );
+            }
+
+            const expanded = expandedGroupId === group.id;
+            return (
+              <div key={group.id}>
+                <button
+                  type="button"
+                  onClick={() => setExpandedGroupId(expanded ? null : group.id)}
+                  className="menu-item"
+                  aria-expanded={expanded}
+                >
+                  <span className="min-w-0 flex-1 truncate">{group.label}</span>
+                  {activeInGroup?.thinking && (
+                    <span className="shrink-0 text-[11px] text-[var(--text-weak)]">{activeInGroup.thinking}</span>
+                  )}
+                  {activeInGroup && <Check size={13} color="var(--accent)" className="shrink-0" />}
+                  {expanded
+                    ? <CaretDown size={12} className="shrink-0 text-[var(--text-weak)]" />
+                    : <CaretRight size={12} className="shrink-0 text-[var(--text-weak)]" />}
+                </button>
+                {expanded && (
+                  <div className="mb-1 ml-2 border-l border-[var(--hairline)] pl-1.5">
+                    {group.options.map((opt) => {
+                      const isSelected = isModelOptionSelected(opt, model.currentId);
+                      return (
+                        <button key={opt.id} type="button" onClick={() => pickModel(opt)} className="menu-item">
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate">{opt.label}</span>
+                              {opt.tag && (
+                                <span className="shrink-0 rounded-[var(--radius-sm)] bg-[var(--bg-3)] px-1.5 py-0.5 text-[10px] leading-none text-[var(--text-weak)]">
+                                  {opt.tag}
+                                </span>
+                              )}
+                            </span>
+                            {opt.description && (
+                              <span className="text-[11px] leading-snug text-[var(--text-weak)]">
+                                {opt.description}
+                              </span>
+                            )}
+                          </span>
+                          {isSelected && <Check size={14} color="var(--accent)" className="shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {!loading && !grouped && modelData?.options.map(opt => (
             <button key={opt.id} type="button" onClick={() => pickModel(opt)} className="menu-item">
               <span className="flex-1">{opt.label}</span>
-              {(opt.id === model.currentId || opt.selected) && <Check size={14} color="var(--accent)" />}
+              {isModelOptionSelected(opt, model.currentId) && <Check size={14} color="var(--accent)" />}
             </button>
           ))}
           {!loading && modelError && (
@@ -284,7 +448,7 @@ export function ModeModelPicker() {
   if (!visibility.showMode && !visibility.showPermission && !visibility.showModel)
     return null;
 
-  const submitPermission = (id: PermissionModeId, label: string) => {
+  const submitPermission = (id: PermissionCommandId, label: string) => {
     if (pendingPermissionsRef.current.has(targetKey))
       return;
     pendingPermissionsRef.current.add(targetKey);
