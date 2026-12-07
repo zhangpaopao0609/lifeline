@@ -24,6 +24,7 @@ import { cliCatalogPath } from './drivers/acp/catalog-disk.js';
 import { attachCliUplinkSync, attachLiveCliListeners, createLiveCliEntry, warmCursorModels } from './drivers/acp/live-entry.js';
 import { acpSpawnAllowed } from './drivers/acp/readiness.js';
 import { cliSessionLedgerPath } from './drivers/acp/session-ledger.js';
+import { handleHubSessionGet } from './drivers/antigravity/session-get.js';
 import { createHubSlot, resolveHubInteraction } from './drivers/antigravity/slot.js';
 import { cdpDrivers, contentDrivers, registeredDrivers } from './drivers/index.js';
 import { createIdeSlot } from './ide-slot.js';
@@ -47,6 +48,7 @@ interface SessionGetPayload {
   tabTitle?: string;
   ide?: IdeKind;
   sinceSeq?: number;
+  before?: number;
 }
 
 /**
@@ -279,8 +281,15 @@ async function main(): Promise<void> {
           adapter,
           {
             onIndex() {},
-            onSessionFull(sessionId: string, messages: ChatElement[], ide: IdeKind, seq: number) {
-              uplink.send('session:full', { sessionId, messages, ide, seq });
+            onSessionFull(sessionId: string, messages: ChatElement[], ide: IdeKind, seq: number, meta) {
+              uplink.send('session:full', {
+                sessionId,
+                messages,
+                ide,
+                seq,
+                ...(meta?.hasMore ? { hasMore: true } : {}),
+                ...(meta?.earlierUnavailable ? { earlierUnavailable: meta.earlierUnavailable } : {}),
+              });
             },
             onSessionAppend(sessionId: string, messages: ChatElement[], ide: IdeKind, seq: number) {
               uplink.send('session:append', { sessionId, messages, ide, seq });
@@ -469,46 +478,27 @@ async function main(): Promise<void> {
       // or calling `slots[ide].refreshState()` — otherwise a background
       // `session:get` would hijack `activeComposerId` for all viewers and race
       // with `command:send_message` / `command:stop`.
-      const stepStatus = slots[ide]?.ensureSessionSteps
-        ? await slots[ide]!.ensureSessionSteps!(sessionId)
-        : 'ok';
-      if (stepStatus === 'too-large') {
-        uplink.send('session:missing', {
-          sessionId,
-          ide,
-          reason: 'too_large',
-          message: '该 Antigravity Hub 会话体积超过 64 MiB 上限，暂时无法加载完整历史。',
-        });
-        return;
-      }
-      if (stepStatus === 'transient') {
-        uplink.send('session:missing', {
-          sessionId,
-          ide,
-          reason: 'unavailable',
-          message: 'Antigravity Hub 暂时无法读取该会话，请稍后重试。',
-        });
-        return;
-      }
-      if (stepStatus === 'not-found') {
-        uplink.send('session:missing', { sessionId, ide, reason: 'missing' });
-        return;
-      }
-      try {
-        if (target.requestSession(sessionId, payload?.sinceSeq) === false)
-          uplink.send('session:missing', { sessionId, ide, reason: 'missing' });
-      }
-      catch (err) {
-        console.warn(
-          `[agent] session:get failed for ${ide}/${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        uplink.send('session:missing', {
-          sessionId,
-          ide,
-          reason: 'unavailable',
-          message: 'Antigravity Hub 会话快照暂未就绪，请稍后重试。',
-        });
-      }
+      await handleHubSessionGet({
+        ide,
+        sessionId,
+        sinceSeq: payload?.sinceSeq,
+        before: payload?.before,
+        ensureSessionSteps: slots[ide]?.ensureSessionSteps,
+        hasCachedTail: () => {
+          if (!source)
+            return false;
+          try {
+            source.readIndex(sessionId);
+            return true;
+          }
+          catch {
+            return false;
+          }
+        },
+        requestSession: (id, seq) => target.requestSession(id, seq),
+        send: (event, data) => uplink.send(event, data),
+        warn: message => console.warn(message),
+      });
       return;
     }
 

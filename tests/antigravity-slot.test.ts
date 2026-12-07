@@ -42,6 +42,7 @@ interface FakeHubState {
   client: HubClient | null;
   discoverCalls: number;
   refreshHeadsCalls: number;
+  refreshStepsCalls: Array<{ cid: string; opts?: { tail?: boolean; full?: boolean; force?: boolean } }>;
   invalidateCalls: Array<string | undefined>;
   interactions: Array<{ cascadeId: string; interaction: HubInteractionPayload }>;
 }
@@ -83,6 +84,7 @@ function createFakeContext(opts: FakeHubOptions = {}): { context: HubContext; st
     client: null,
     discoverCalls: 0,
     refreshHeadsCalls: 0,
+    refreshStepsCalls: [],
     invalidateCalls: [],
     interactions: [],
   };
@@ -106,7 +108,7 @@ function createFakeContext(opts: FakeHubOptions = {}): { context: HubContext; st
       return state.heads;
     },
     refreshSteps: async (cid, refreshOpts) => {
-      void refreshOpts;
+      state.refreshStepsCalls.push({ cid, opts: refreshOpts });
       return state.steps.get(cid) ?? [];
     },
     invalidate: (cid) => {
@@ -660,6 +662,47 @@ describe('createHubSlot stop', () => {
     });
     assert.equal(partial.ok, false);
     assert.equal(state.interactions.length, 0);
+
+    await slot.stop();
+  });
+
+  it('tracks the active project windowId in StateManager when conversations belong to projects', async () => {
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      heads: {
+        conversations: [
+          { id: 'c-proj', annotations: { title: 'In Project' }, metadata: { projectId: 'proj-alpha' }, state: { runState: 'RUN_STATE_IDLE' } },
+        ],
+        summaries: {
+          'c-proj': { status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 1, workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/lifeline' }] },
+        },
+      },
+      steps: { 'c-proj': [fixtures.userInput] },
+    });
+    const slot = createHubSlot({
+      kind: 'antigravity',
+      config: agentConfig(),
+      runtime: null,
+      context,
+      onPatch: () => {},
+    });
+
+    await slot.start();
+    await slot.refreshState();
+
+    const current = slot.stateManager.getCurrentState();
+    assert.equal(current.activeWindowId, 'hub:project:proj-alpha');
+    assert.equal(current.windows.length, 1);
+    assert.equal(current.windows[0].id, 'hub:project:proj-alpha');
+    assert.equal(current.windows[0].title, 'lifeline');
+    assert.equal(current.windows[0].workspacePath, '/Users/dev/lifeline');
+
+    // ensureSessionSteps forwards { full: true } for on-demand backfill.
+    assert.equal(await slot.ensureSessionSteps?.('c-proj', { full: true }), 'ok');
+    assert.deepEqual(
+      state.refreshStepsCalls.at(-1),
+      { cid: 'c-proj', opts: { full: true } },
+    );
 
     await slot.stop();
   });

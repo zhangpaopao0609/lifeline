@@ -7,14 +7,27 @@ export function storageKey(agentId: string, ide: string): string {
 }
 
 /** Pinned order wins; ids that newly appear in incoming are appended; ids that disappeared are dropped. */
-export function mergeIncoming(pinned: string[], incoming: string[]): string[] {
+export function mergeIncoming(
+  pinned: string[],
+  incoming: string[],
+  opts?: { trailingIds?: readonly string[] },
+): string[] {
+  const trailing = opts?.trailingIds?.length ? new Set(opts.trailingIds) : null;
+  const placeTrailingLast = (ids: string[]): string[] => {
+    if (!trailing)
+      return ids;
+    return [
+      ...ids.filter(id => !trailing.has(id)),
+      ...ids.filter(id => trailing.has(id)),
+    ];
+  };
   if (pinned.length === 0)
-    return incoming.slice();
+    return placeTrailingLast(incoming.slice());
   const incomingSet = new Set(incoming);
   const kept = pinned.filter(id => incomingSet.has(id));
   const keptSet = new Set(kept);
   const added = incoming.filter(id => !keptSet.has(id));
-  return [...kept, ...added];
+  return placeTrailingLast([...kept, ...added]);
 }
 
 export function reorderIds(ids: string[], fromId: string, toId: string): string[] {
@@ -116,10 +129,14 @@ export function groupTabsBySection(tabs: ChatTab[]): Array<{ section: string; ta
   return out;
 }
 
-export function orderGroups(groups: TabGroup[], order: string[]): TabGroup[] {
+export function orderGroups(
+  groups: TabGroup[],
+  order: string[],
+  opts?: { trailingIds?: readonly string[] },
+): TabGroup[] {
   const byId = new Map(groups.map(g => [g.windowId, g]));
   const incoming = groups.map(g => g.windowId);
-  return mergeIncoming(order, incoming)
+  return mergeIncoming(order, incoming, opts)
     .map(id => byId.get(id))
     .filter((g): g is TabGroup => Boolean(g));
 }

@@ -6,9 +6,8 @@ import type { HubContext, HubHeads } from './context.js';
 import type { MappedSteps } from './map.js';
 import { join } from 'node:path';
 import { mapSteps } from './map.js';
+import { hubConversationTitle, isHubSubagent } from './meta.js';
 
-/** One session title must not push the census row over the socket budget. */
-const TITLE_MAX_CHARS = 120;
 const NO_SNAPSHOT_DIR = '__no-snapshot__';
 
 /** The poller has not written a steps snapshot for this conversation yet. */
@@ -30,9 +29,14 @@ export class HubNotReadyError extends Error {
  */
 export class AntigravitySource implements ContentSource {
   readonly ide = 'antigravity' as const;
+  private readonly includeProcess: boolean;
   private cache: ProjectionCache | null = null;
 
-  constructor(private readonly context: HubContext) {
+  constructor(
+    private readonly context: HubContext,
+    opts?: { includeProcess?: boolean },
+  ) {
+    this.includeProcess = opts?.includeProcess !== false;
   }
 
   probe(): SourceProbe {
@@ -103,6 +107,29 @@ export class AntigravitySource implements ContentSource {
     return !this.context.knownMissing().has(sessionId);
   }
 
+  hasEarlierHistory(sessionId: string): boolean {
+    return this.context.hasEarlierSteps?.(sessionId) === true;
+  }
+
+  earlierUnavailableReason(sessionId: string): 'too_large' | undefined {
+    return this.context.isBackfillTooLarge?.(sessionId) === true ? 'too_large' : undefined;
+  }
+
+  /**
+   * Switching between partial-tail, capped-tail, and full history must force an
+   * authoritative `session:full` in ContentLiveRuntime rather than diffing
+   * incompatible flatIndex ranges.
+   */
+  sessionSourceKey(sessionId: string): string {
+    const start = this.context.stepsStartOffset?.(sessionId) ?? 0;
+    const base = start <= 0
+      ? 'full'
+      : this.context.isBackfillTooLarge?.(sessionId) === true
+        ? `partial-cap:${start}`
+        : `partial:${start}`;
+    return this.includeProcess ? base : `${base}:no-process`;
+  }
+
   bubbleSizes(sessionId: string): Map<string, number> {
     if (this.context.stepsSnapshot(sessionId) === null)
       return new Map();
@@ -151,7 +178,7 @@ export class AntigravitySource implements ContentSource {
     this.cache = {
       steps,
       sessionId,
-      mapped: mapSteps(steps, { conversationId: sessionId }),
+      mapped: mapSteps(steps, { conversationId: sessionId, includeProcess: this.includeProcess }),
     };
     return this.cache;
   }
@@ -170,7 +197,7 @@ interface HeadRow {
   summary?: HubTrajectorySummary;
 }
 
-/** First-page conversations plus every loaded trajectory summary, keyed by conversation id. */
+/** Top-level conversations plus loaded top-level trajectory summaries, keyed by conversation id. */
 function buildMetas(heads: HubHeads): SessionMeta[] {
   const rows = new Map<string, HeadRow>();
   for (const conversation of heads.conversations)
@@ -182,14 +209,20 @@ function buildMetas(heads: HubHeads): SessionMeta[] {
     else
       row.summary = summary;
   }
-  return [...rows].map(([id, row]) => metaOf(id, row));
+  const metas: SessionMeta[] = [];
+  for (const [id, row] of rows) {
+    if (isHubSubagent(id, row.conversation, row.summary))
+      continue;
+    metas.push(metaOf(id, row));
+  }
+  return metas;
 }
 
 function metaOf(id: string, row: HeadRow): SessionMeta {
   const { conversation, summary } = row;
   return {
     ref: { ide: 'antigravity', workspaceId: '', sessionId: id },
-    title: titleOf(conversation, id),
+    title: hubConversationTitle(conversation, summary),
     createdAt: parseTime(conversation?.metadata?.createTime ?? summary?.createdTime),
     lastUpdatedAt: parseTime(conversation?.state?.updateTime ?? summary?.lastModifiedTime),
     status: statusOf(conversation?.state?.runState ?? summary?.status),
@@ -197,32 +230,6 @@ function metaOf(id: string, row: HeadRow): SessionMeta {
     isArchived: false,
     isSubagent: false,
   };
-}
-
-function titleOf(conversation: HubConversation | undefined, id: string): string {
-  const annotated = conversation?.annotations?.title;
-  const title = annotated !== undefined && annotated.length > 0
-    ? annotated
-    : firstLine(conversation?.state?.summary) ?? id;
-  return title.length > TITLE_MAX_CHARS ? title.slice(0, safeCut(title, TITLE_MAX_CHARS)) : title;
-}
-
-/** Never end a truncated title between a high and low surrogate. */
-function safeCut(value: string, max: number): number {
-  let cut = Math.max(0, Math.min(max, value.length));
-  if (cut > 0 && cut < value.length) {
-    const code = value.charCodeAt(cut - 1);
-    if (code >= 0xD800 && code <= 0xDBFF)
-      cut--;
-  }
-  return cut;
-}
-
-function firstLine(value: string | undefined): string | undefined {
-  if (typeof value !== 'string')
-    return undefined;
-  const line = value.split(/\r?\n/, 1)[0]?.trim();
-  return line !== undefined && line.length > 0 ? line : undefined;
 }
 
 function statusOf(runState: string | undefined): SessionMeta['status'] {

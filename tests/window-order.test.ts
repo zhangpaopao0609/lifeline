@@ -29,6 +29,19 @@ describe('mergeIncoming', () => {
   it('drops ids that disappeared', () => {
     assert.deepEqual(mergeIncoming(['a', 'b', 'c'], ['c', 'a']), ['a', 'c']);
   });
+
+  it('keeps trailingIds at the end even when pinned early or when new projects arrive later', () => {
+    // Cold-start placeholder ['hub'] must not pin 'hub' above arriving projects.
+    assert.deepEqual(
+      mergeIncoming(['hub'], ['hub:project:p1', 'hub'], { trailingIds: ['hub'] }),
+      ['hub:project:p1', 'hub'],
+    );
+    // Deep scan projects arriving after page 1 must appear before 'hub', while keeping pinned project order.
+    assert.deepEqual(
+      mergeIncoming(['hub:project:p1', 'hub'], ['hub:project:p2', 'hub:project:p1', 'hub:project:p3', 'hub'], { trailingIds: ['hub'] }),
+      ['hub:project:p1', 'hub:project:p2', 'hub:project:p3', 'hub'],
+    );
+  });
 });
 
 describe('reorderIds', () => {
@@ -109,6 +122,21 @@ describe('orderGroups', () => {
       { windowId: 'w1', title: 'a', tabs: [] },
     ];
     assert.deepEqual(orderGroups(groups, ['w1', 'w2']).map(g => g.windowId), ['w1', 'w2']);
+  });
+
+  it('keeps trailingIds last in orderGroups when passed, while manual order without trailingIds can place hub first', () => {
+    const groups = [
+      { windowId: 'hub:project:p1', title: 'proj', tabs: [] },
+      { windowId: 'hub', title: '未归属项目', tabs: [] },
+    ];
+    assert.deepEqual(
+      orderGroups(groups, ['hub'], { trailingIds: ['hub'] }).map(g => g.windowId),
+      ['hub:project:p1', 'hub'],
+    );
+    assert.deepEqual(
+      orderGroups(groups, ['hub', 'hub:project:p1']).map(g => g.windowId),
+      ['hub', 'hub:project:p1'],
+    );
   });
 });
 

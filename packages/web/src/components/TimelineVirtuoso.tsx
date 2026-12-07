@@ -81,6 +81,15 @@ function LoadEarlierHeader() {
   );
 }
 
+/** Shown at the top when remote earlier history exceeded the Hub's 64 MiB RPC limit. */
+function EarlierTooLargeHeader() {
+  return (
+    <div className="content-col px-4 py-2 text-center text-[length:var(--text-chrome)] text-[var(--text-weak)]">
+      更早历史超过 64 MiB 上限，仅展示最近内容
+    </div>
+  );
+}
+
 export interface TimelineVirtuosoProps {
   /** `sessionBodyKey(ide, sessionId)` — the body this timeline renders. Remount per session (key={...}) in production. */
   sessionKey: string;
@@ -98,6 +107,7 @@ export function TimelineVirtuoso({ sessionKey, bindHandle, bindScroller, onMaybe
   const body = useSessionsStore(s => (sessionKey ? s.bodies[sessionKey] : undefined));
   const pendingSends = useSessionsStore(s => s.pendingSends);
   const hasMore = useSessionsStore(s => (sessionKey ? s.pageMeta[sessionKey]?.hasMore === true : false));
+  const earlierUnavailable = useSessionsStore(s => (sessionKey ? s.pageMeta[sessionKey]?.earlierUnavailable : undefined));
 
   const prevSegmentsRef = useRef<Segment[] | undefined>(undefined);
   const segments = useMemo(() => {
@@ -511,8 +521,15 @@ export function TimelineVirtuoso({ sessionKey, bindHandle, bindScroller, onMaybe
   // `components` must stay an object — passing `undefined` overwrites the library's internal default {} and crashes it.
   // Memoized: a fresh object each render would churn the library's component-context subscribers.
   const components = useMemo(
-    () => ({ Header: hasMore ? LoadEarlierHeader : undefined, List: TlList }),
-    [hasMore],
+    () => ({
+      Header: hasMore
+        ? LoadEarlierHeader
+        : earlierUnavailable === 'too_large'
+          ? EarlierTooLargeHeader
+          : undefined,
+      List: TlList,
+    }),
+    [hasMore, earlierUnavailable],
   );
 
   if (!body || segments.length === 0)

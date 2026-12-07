@@ -290,8 +290,78 @@ describe('HubPoller chat tabs', () => {
     assert.equal(tabs[1].isActive, false);
     assert.equal(tabs[2].status, 'unknown');
     assert.equal(tabs[3].title.length, 120);
-    assert.equal(tabs[4].title, 'conv-old');
+    assert.equal(tabs[4].title, 'Untitled Conversation');
     assert.equal(tabs[4].status, 'idle');
+  });
+
+  it('reads trajectory summary title for summary-only rows and falls back to Untitled Conversation instead of raw UUID', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('ecab3050-5139-4f83-a46e-9a732caf448d', {
+          annotations: {},
+          state: { runState: 'RUN_STATE_IDLE' },
+        }),
+      ], {
+        'cf615282-f552-4b22-87a7-b6808ebbc59a': {
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          stepCount: 424,
+          summary: 'Niche Website Market Research And Monetization',
+        },
+      }),
+    });
+    state.steps.set('ecab3050-5139-4f83-a46e-9a732caf448d', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('ecab3050-5139-4f83-a46e-9a732caf448d');
+
+    const tabs = poller.state().chatTabs;
+    assert.equal(tabs.find(t => t.composerId === 'ecab3050-5139-4f83-a46e-9a732caf448d')?.title, 'Untitled Conversation');
+    assert.equal(
+      tabs.find(t => t.composerId === 'cf615282-f552-4b22-87a7-b6808ebbc59a')?.title,
+      'Niche Website Market Research And Monetization',
+    );
+  });
+
+  it('filters subagent conversations and trajectories, skips running subagents in defaultActive, and still learns workspace from subagent summaries', async () => {
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      heads: heads([
+        conversation('sub-page', {
+          state: { summary: 'subagent prompt', runState: 'RUN_STATE_RUNNING' },
+          metadata: { projectId: 'proj-1', rootConversationId: 'root-1' },
+        }),
+        conversation('root-1', {
+          annotations: { title: 'Main Task' },
+          state: { runState: 'RUN_STATE_IDLE' },
+          metadata: { projectId: 'proj-1', rootConversationId: 'root-1' },
+        }),
+      ], {
+        'sub-traj': {
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/my-awesome-skills' }],
+          trajectoryMetadata: {
+            projectId: 'proj-1',
+            parentConversationId: 'root-1',
+            rootConversationId: 'root-1',
+            nestingDepth: 1,
+            subagentSpec: { role: 'Helper' },
+          },
+        },
+      }),
+    });
+    state.steps.set('root-1', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    // Must not default-select a running subagent.
+    assert.equal(poller.active(), 'root-1');
+    const wins = poller.windows();
+    assert.equal(wins.length, 1);
+    assert.equal(wins[0].id, 'hub:project:proj-1');
+    // Still learned workspace name from subagent trajectory metadata!
+    assert.equal(wins[0].title, 'my-awesome-skills');
+    assert.deepEqual(wins[0].chatTabs?.map(t => t.composerId), ['root-1']);
   });
 });
 
@@ -799,5 +869,122 @@ describe('HubPoller agentStatus while RUNNING', () => {
     finally {
       poller.stop();
     }
+  });
+
+  it('groups conversations by project, learns workspace names, disambiguates duplicate basenames, and falls back to hub', async () => {
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      heads: heads(
+        [
+          conversation('c1', { annotations: { title: 'Task A' }, metadata: { projectId: '11111111-aaaa-bbbb-cccc-000000000001' } }),
+          conversation('c2', { annotations: { title: 'Task B' }, metadata: { projectId: '22222222-aaaa-bbbb-cccc-000000000002' } }),
+          conversation('c3', { annotations: { title: 'Task C' }, metadata: { projectId: '33333333-aaaa-bbbb-cccc-000000000003' } }),
+          conversation('c4', { annotations: { title: 'Loose' }, metadata: { projectId: 'outside-of-project' } }),
+        ],
+        {
+          c1: { status: 'CASCADE_RUN_STATUS_IDLE', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/alpha/repo' }] },
+          c2: { status: 'CASCADE_RUN_STATUS_IDLE', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/beta/repo' }] },
+          c5: { status: 'CASCADE_RUN_STATUS_IDLE', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/alpha/repo' }] },
+          c6: { status: 'CASCADE_RUN_STATUS_IDLE', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/gamma/solo' }] },
+        },
+      ),
+    });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    await poller.pollOnce('c2');
+
+    const wins = poller.windows();
+    assert.deepEqual(
+      wins.map(w => ({ id: w.id, title: w.title, workspacePath: w.workspacePath, tabs: w.chatTabs?.map(t => t.composerId) })),
+      [
+        { id: 'hub:project:11111111-aaaa-bbbb-cccc-000000000001', title: 'alpha/repo', workspacePath: '/Users/dev/alpha/repo', tabs: ['c1', 'c5'] },
+        { id: 'hub:project:22222222-aaaa-bbbb-cccc-000000000002', title: 'beta/repo', workspacePath: '/Users/dev/beta/repo', tabs: ['c2'] },
+        { id: 'hub:project:33333333-aaaa-bbbb-cccc-000000000003', title: '项目 33333333', workspacePath: undefined, tabs: ['c3'] },
+        { id: 'hub:ws:/Users/dev/gamma/solo', title: 'solo', workspacePath: '/Users/dev/gamma/solo', tabs: ['c6'] },
+        { id: 'hub', title: '未归属项目', workspacePath: undefined, tabs: ['c4'] },
+      ],
+    );
+    assert.equal(poller.activeWindowId(), 'hub:project:22222222-aaaa-bbbb-cccc-000000000002');
+    assert.equal(poller.state().activeWindowId, 'hub:project:22222222-aaaa-bbbb-cccc-000000000002');
+    assert.deepEqual(poller.state().chatTabs.map(t => t.composerId), ['c2']);
+
+    // Even after c1 drops from summaries, project 1 remembers its learned workspace path and title.
+    state.heads = heads(
+      [conversation('c1', { annotations: { title: 'Task A' }, metadata: { projectId: '11111111-aaaa-bbbb-cccc-000000000001' } })],
+      {},
+    );
+    await poller.pollOnce('c1');
+    const remembered = poller.windows();
+    assert.equal(remembered.length, 1);
+    assert.equal(remembered[0].title, 'repo');
+    assert.equal(remembered[0].workspacePath, '/Users/dev/alpha/repo');
+
+    // Empty Hub returns a single fallback 'hub' window titled 'Antigravity Hub'.
+    state.heads = heads([], {});
+    await poller.pollOnce(null);
+    assert.deepEqual(
+      poller.windows().map(w => ({ id: w.id, title: w.title, tabs: w.chatTabs })),
+      [{ id: 'hub', title: 'Antigravity Hub', tabs: [] }],
+    );
+    assert.equal(poller.activeWindowId(), 'hub');
+  });
+
+  it('always places ungrouped hub window after project windows even when an ungrouped conversation is most recent', async () => {
+    const { context } = createFakeContext({
+      daemon: daemon(),
+      heads: heads(
+        [
+          conversation('loose-newest', { annotations: { title: 'Loose' }, metadata: { projectId: 'outside-of-project' } }),
+          conversation('proj-1-chat', { annotations: { title: 'In Project' }, metadata: { projectId: 'proj-1' } }),
+        ],
+        {
+          'proj-1-chat': { status: 'CASCADE_RUN_STATUS_IDLE', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///Users/dev/lifeline' }] },
+        },
+      ),
+    });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    await poller.pollOnce('loose-newest');
+
+    assert.deepEqual(
+      poller.windows().map(w => ({ id: w.id, title: w.title })),
+      [
+        { id: 'hub:project:proj-1', title: 'lifeline' },
+        { id: 'hub', title: '未归属项目' },
+      ],
+    );
+  });
+
+  it('populates composerQueue from WAITING/PENDING USER_INPUT steps and does not flag a queued-only session as draft', async () => {
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      heads: heads([conversation('c1', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('c1', [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_WAITING',
+        idx: 0,
+        userInput: { items: [{ text: 'queued first' }] },
+      },
+    ]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    await poller.pollOnce('c1');
+
+    assert.deepEqual(poller.state().composerQueue, {
+      items: [{ id: 'step:0', text: 'queued first' }],
+      queueLabel: '1 Queued',
+    });
+    assert.equal(poller.state().chatTabs[0]?.isDraft, false);
+
+    // Once the queued step finishes, composerQueue clears.
+    state.steps.set('c1', [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        idx: 0,
+        userInput: { items: [{ text: 'queued first' }] },
+      },
+    ]);
+    await poller.pollOnce('c1');
+    assert.deepEqual(poller.state().composerQueue, { items: [] });
   });
 });

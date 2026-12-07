@@ -34,6 +34,10 @@ export interface ContentSource {
    * forces an authoritative `session:full` instead of diffing incompatible IDs.
    */
   sessionSourceKey?: (sessionId: string) => string;
+  /** True when the source currently holds only a tail window and earlier history can be backfilled on demand. */
+  hasEarlierHistory?: (sessionId: string) => boolean;
+  /** Non-empty when earlier history exists on the source but backfill hit a hard cap (e.g. Hub 64 MiB limit). */
+  earlierUnavailableReason?: (sessionId: string) => 'too_large' | undefined;
   /** PK `length(value)` per index bubble — skip projectSession when unchanged. */
   bubbleSizes?: (sessionId: string) => Map<string, number>;
   /** Fallback fingerprint when `bubbleSizes` is absent (e.g. CodeBuddy mtimes). */

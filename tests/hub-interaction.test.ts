@@ -5,6 +5,7 @@ import { emptyCursorState } from '../packages/protocol/src/index.js';
 import { commandPayloadSchema } from '../packages/protocol/src/schema.js';
 import {
   approvalCommand,
+  isHubQuestionAnswered,
   questionSkipCommand,
   questionSubmitCommand,
 } from '../packages/web/src/lib/hub-interaction.ts';
@@ -148,6 +149,53 @@ describe('questionSubmitCommand', () => {
     const questionnaire = hubQuestionnaire();
     delete questionnaire.interaction;
     assert.throws(() => questionSubmitCommand('antigravity', questionnaire, {}), /hub interaction/);
+  });
+
+  it('supports write-in answers, per-question skip, and ignores isFreeform option ids', () => {
+    const questionnaire = hubQuestionnaire();
+    questionnaire.questions[0].options.push({
+      letter: '3',
+      label: 'Other',
+      isFreeform: true,
+      selectorPath: 'hub:0:other',
+      optionId: 'other',
+    });
+    const cmd = questionSubmitCommand('antigravity', questionnaire, {
+      picked: { 'hub:0:other': true, 'hub:0:a': true, 'hub:1:zh': true },
+      writeIns: { 0: '  custom text  ', 1: '  extra  ' },
+      skippedQs: {},
+    });
+    assert.deepEqual(cmd.answers, [
+      { question: 'A or B?', selectedOptionIds: [], isMultiSelect: false, writeInResponse: 'custom text' },
+      { question: 'zh or en?', selectedOptionIds: ['zh'], isMultiSelect: true, writeInResponse: 'extra' },
+    ]);
+
+    const skippedCmd = questionSubmitCommand('antigravity', questionnaire, {
+      picked: { 'hub:0:a': true },
+      writeIns: { 0: 'ignored' },
+      skippedQs: { 0: true, 1: true },
+    });
+    assert.deepEqual(skippedCmd.answers, [
+      { question: 'A or B?', selectedOptionIds: [], isMultiSelect: false, skipped: true },
+      { question: 'zh or en?', selectedOptionIds: [], isMultiSelect: true, skipped: true },
+    ]);
+
+    // isHubQuestionAnswered checks skipped / trimmed write-in / non-freeform option.
+    assert.equal(isHubQuestionAnswered(questionnaire.questions[0], 0, {
+      picked: { 'hub:0:other': true },
+      writeIns: { 0: '   ' },
+      skippedQs: {},
+    }), false);
+    assert.equal(isHubQuestionAnswered(questionnaire.questions[0], 0, {
+      picked: {},
+      writeIns: { 0: 'my answer' },
+      skippedQs: {},
+    }), true);
+    assert.equal(isHubQuestionAnswered(questionnaire.questions[0], 0, {
+      picked: {},
+      writeIns: {},
+      skippedQs: { 0: true },
+    }), true);
   });
 });
 

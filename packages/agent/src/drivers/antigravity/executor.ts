@@ -5,12 +5,12 @@ import type { ContentLiveRuntime } from '../../content-runtime.js';
 import type { CommandResult, SendMessageOptions, StopOptions } from '../../types.js';
 import type { HubClient, HubInteractionPayload, HubQuestionResponse } from './client.js';
 import type { HubContext } from './context.js';
-import { HubAuthError, HubNotFoundError } from './client.js';
+import { HubAuthError, HubCertError, HubNotFoundError } from './client.js';
 
 /** Hub has no CDP surface: the executor only needs the API client and its refresh hooks. */
 export type HubExecutorContext = Pick<
   HubContext,
-  'client' | 'invalidate' | 'refreshSteps' | 'refreshHeads' | 'markMissing'
+  'client' | 'invalidate' | 'refreshSteps' | 'refreshHeads' | 'markMissing' | 'reportCertError'
 >;
 
 export interface HubExecutorOptions {
@@ -36,7 +36,6 @@ type HubAction = 'allow' | 'deny' | 'skip' | 'submit';
 type AnswersResult = { payload: HubInteractionPayload } | { error: string };
 
 const ANSWER_ALL_QUESTIONS = 'answer all questions before submitting';
-const FREE_TEXT_UNSUPPORTED = 'free-text/skip answers are not supported yet';
 const CANNOT_ANSWER = 'this approval cannot be answered from the console';
 const NOT_SUPPORTED = 'not supported for Antigravity Hub';
 
@@ -98,7 +97,7 @@ export class HubExecutor implements CommandExecutorApi {
       return { commandId, ok: true };
     }
     catch (err) {
-      return this.fail(commandId, err, cid);
+      return this.fail(commandId, err, cid, client);
     }
   }
 
@@ -146,7 +145,7 @@ export class HubExecutor implements CommandExecutorApi {
       return { commandId, ok: true };
     }
     catch (err) {
-      return this.fail(commandId, err, active);
+      return this.fail(commandId, err, active, client);
     }
   }
 
@@ -169,14 +168,15 @@ export class HubExecutor implements CommandExecutorApi {
     return { commandId, ok: true };
   }
 
-  async newChat(commandId: string): Promise<CommandResult> {
+  async newChat(commandId: string, opts?: { section?: string; windowId?: string }): Promise<CommandResult> {
     const client = this.context.client();
     if (client === null)
       return notConnected(commandId);
 
+    const projectId = projectIdFromWindowId(opts?.windowId);
     let sessionId: string | null = null;
     try {
-      const id = await this.createAndActivate(client);
+      const id = await this.createAndActivate(client, projectId);
       sessionId = id;
       await this.refresh(id);
       // A new conversation is only addressable once heads lists it.
@@ -184,7 +184,7 @@ export class HubExecutor implements CommandExecutorApi {
       return { commandId, ok: true, data: { sessionId: id } };
     }
     catch (err) {
-      return this.fail(commandId, err, sessionId);
+      return this.fail(commandId, err, sessionId, client);
     }
   }
 
@@ -262,17 +262,18 @@ export class HubExecutor implements CommandExecutorApi {
     return this.sendInteraction(client, commandId, interaction, payload);
   }
 
-  private async createAndActivate(client: HubClient): Promise<string> {
-    const id = await client.createConversation();
+  private async createAndActivate(client: HubClient, projectId?: string): Promise<string> {
+    const id = projectId !== undefined
+      ? await client.createConversation({ projectId })
+      : await client.createConversation();
     this.setActive(id);
     this.runtime?.setActiveSession(id);
     return id;
   }
 
-  /** A command invalidates the cached steps so the next read cannot join a pre-command request. */
+  /** Non-evicting forced tail refresh so commands never join a pre-command read or wipe cached history. */
   private async refresh(cid: string): Promise<void> {
-    this.context.invalidate(cid);
-    await this.context.refreshSteps(cid);
+    await this.context.refreshSteps(cid, { tail: true, force: true });
   }
 
   private resolveInteraction(
@@ -319,11 +320,16 @@ export class HubExecutor implements CommandExecutorApi {
       return { commandId, ok: true };
     }
     catch (err) {
-      return this.fail(commandId, err, interaction.conversationId);
+      return this.fail(commandId, err, interaction.conversationId, client);
     }
   }
 
-  private fail(commandId: string, err: unknown, cid: string | null): CommandResult {
+  private fail(commandId: string, err: unknown, cid: string | null, client?: HubClient): CommandResult {
+    if (err instanceof HubCertError) {
+      if (client !== undefined)
+        this.context.reportCertError?.(client, err);
+      return notConnected(commandId);
+    }
     if (err instanceof HubAuthError)
       return notConnected(commandId);
     if (err instanceof HubNotFoundError) {
@@ -335,6 +341,15 @@ export class HubExecutor implements CommandExecutorApi {
     }
     return { commandId, ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+const HUB_PROJECT_WINDOW_PREFIX = 'hub:project:';
+
+function projectIdFromWindowId(windowId: string | undefined): string | undefined {
+  if (typeof windowId !== 'string' || !windowId.startsWith(HUB_PROJECT_WINDOW_PREFIX))
+    return undefined;
+  const projectId = windowId.slice(HUB_PROJECT_WINDOW_PREFIX.length).trim();
+  return projectId.length > 0 && projectId !== 'outside-of-project' ? projectId : undefined;
 }
 
 function hubActionOf(selectorPath: string): HubAction | null {
@@ -368,8 +383,9 @@ function approvalPayload(interaction: HubInteraction, allow: boolean): HubIntera
 
 /**
  * One submission for every question; a partially answered set would leave the
- * Hub waiting forever. Phase 1 is option-only: `skipped` / `writeInResponse`
- * cannot be passed through yet, so accepting them would silently send nothing.
+ * Hub waiting forever. Each question may be answered by option selection,
+ * non-empty write-in text (optionally combined with picks in multi-select),
+ * or explicit per-question skip.
  */
 function answerPayload(
   interaction: HubInteraction,
@@ -381,14 +397,35 @@ function answerPayload(
 
   const responses: HubQuestionResponse[] = [];
   for (const answer of answers) {
-    if (answer.skipped === true || (typeof answer.writeInResponse === 'string' && answer.writeInResponse.trim().length > 0))
-      return { error: FREE_TEXT_UNSUPPORTED };
-    if (!Array.isArray(answer.selectedOptionIds) || answer.selectedOptionIds.length === 0)
+    const base: Pick<HubQuestionResponse, 'question' | 'isMultiSelect'> = {
+      question: answer.question,
+      ...(answer.isMultiSelect !== undefined ? { isMultiSelect: answer.isMultiSelect } : {}),
+    };
+    if (answer.skipped === true) {
+      responses.push({
+        ...base,
+        selectedOptionIds: [],
+        skipped: true,
+      });
+      continue;
+    }
+    const writeIn = typeof answer.writeInResponse === 'string' ? answer.writeInResponse.trim() : '';
+    const selected = Array.isArray(answer.selectedOptionIds)
+      ? answer.selectedOptionIds.filter(id => typeof id === 'string' && id.length > 0)
+      : [];
+    if (writeIn.length > 0) {
+      responses.push({
+        ...base,
+        selectedOptionIds: answer.isMultiSelect === true ? selected : [],
+        writeInResponse: writeIn,
+      });
+      continue;
+    }
+    if (selected.length === 0)
       return { error: ANSWER_ALL_QUESTIONS };
     responses.push({
-      question: answer.question,
-      isMultiSelect: answer.isMultiSelect,
-      selectedOptionIds: answer.selectedOptionIds,
+      ...base,
+      selectedOptionIds: selected,
     });
   }
 

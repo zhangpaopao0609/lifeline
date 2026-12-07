@@ -22,7 +22,12 @@ export interface HubConversation {
   id: string;
   annotations?: { title?: string };
   state?: { summary?: string; runState?: string; updateTime?: string };
-  metadata?: { createTime?: string; projectId?: string };
+  metadata?: {
+    createTime?: string;
+    projectId?: string;
+    parentConversationId?: string;
+    rootConversationId?: string;
+  };
 }
 
 export interface HubTrajectorySummary {
@@ -30,7 +35,15 @@ export interface HubTrajectorySummary {
   lastModifiedTime?: string;
   status?: string;
   createdTime?: string;
+  summary?: string;
   workspaces?: Array<{ workspaceFolderAbsoluteUri?: string }>;
+  trajectoryMetadata?: {
+    projectId?: string;
+    parentConversationId?: string;
+    rootConversationId?: string;
+    nestingDepth?: number;
+    subagentSpec?: Record<string, unknown>;
+  };
 }
 
 export interface HubStep {
@@ -133,6 +146,7 @@ const CANCEL_PATH = '/exa.language_server_pb.LanguageServerService/CancelCascade
 const HANDLE_INTERACTION_PATH = '/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction';
 
 const LIST_TIMEOUT_MS = 5_000;
+const DEEP_LIST_TIMEOUT_MS = 15_000;
 const LIST_MAX_BYTES = 8 * 1024 * 1024;
 const STEPS_TIMEOUT_MS = 15_000;
 const STEPS_MAX_BYTES = 64 * 1024 * 1024;
@@ -148,6 +162,7 @@ interface RequestLimits {
 }
 
 const LIST_LIMITS: RequestLimits = { timeoutMs: LIST_TIMEOUT_MS, maxBytes: LIST_MAX_BYTES, retryTransient: true };
+const DEEP_LIST_LIMITS: RequestLimits = { timeoutMs: DEEP_LIST_TIMEOUT_MS, maxBytes: LIST_MAX_BYTES, retryTransient: true };
 const STEPS_LIMITS: RequestLimits = { timeoutMs: STEPS_TIMEOUT_MS, maxBytes: STEPS_MAX_BYTES, retryTransient: true };
 const COMMAND_LIMITS: RequestLimits = { timeoutMs: COMMAND_TIMEOUT_MS, maxBytes: COMMAND_MAX_BYTES, retryTransient: false };
 
@@ -180,12 +195,20 @@ export class HubClient {
     this.onRediscover = opts.onRediscover;
   }
 
-  async listConversations(pageToken?: string): Promise<{ conversations: HubConversation[]; nextPageToken?: string }> {
-    const body = pageToken === undefined ? {} : { pageToken };
+  async listConversations(
+    pageToken?: string,
+    opts?: { pageSize?: number },
+  ): Promise<{ conversations: HubConversation[]; nextPageToken?: string }> {
+    const body: Record<string, unknown> = {};
+    if (pageToken !== undefined)
+      body.pageToken = pageToken;
+    if (opts?.pageSize !== undefined)
+      body.pageSize = opts.pageSize;
+    const limits = opts?.pageSize !== undefined ? DEEP_LIST_LIMITS : LIST_LIMITS;
     const res = await this.postJson<{ conversations?: unknown; nextPageToken?: unknown }>(
       LIST_CONVERSATIONS_PATH,
       body,
-      LIST_LIMITS,
+      limits,
     );
     if (!isRecord(res) || !Array.isArray(res.conversations))
       throw new HubMalformedError(`Malformed ListConversations response`);
@@ -245,8 +268,12 @@ export class HubClient {
     await this.postJson<unknown>(CANCEL_PATH, { cascadeId }, COMMAND_LIMITS);
   }
 
-  async createConversation(): Promise<string> {
-    const res = await this.postJson<{ conversation?: unknown }>(CREATE_CONVERSATION_PATH, {}, COMMAND_LIMITS);
+  async createConversation(opts?: { projectId?: string }): Promise<string> {
+    const projectId = opts?.projectId?.trim();
+    const body: Record<string, unknown> = projectId && projectId !== 'outside-of-project'
+      ? { projectId }
+      : {};
+    const res = await this.postJson<{ conversation?: unknown }>(CREATE_CONVERSATION_PATH, body, COMMAND_LIMITS);
     if (!isRecord(res) || !isRecord(res.conversation) || typeof res.conversation.id !== 'string' || res.conversation.id.length === 0)
       throw new HubMalformedError(`Malformed CreateConversation response`);
     return res.conversation.id;
@@ -460,6 +487,10 @@ export function createHttpsTransport(): HubTransport {
     keepAlive: true,
     keepAliveMsecs: 1_000,
     maxSockets: 4,
+    // Disable TLS session resumption so every newly opened socket runs a full
+    // handshake and receives the peer certificate; resumed TLS 1.3 sessions
+    // omit the cert and would falsely trip `no-cert` -> `HubCertError`.
+    maxCachedSessions: 0,
     rejectUnauthorized: false,
   });
   const verifiedSockets = new WeakSet<TLSSocket>();

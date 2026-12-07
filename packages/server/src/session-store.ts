@@ -131,6 +131,17 @@ export function sessionIndexTimestamp(session: {
   return 0;
 }
 
+export interface SessionHistoryState {
+  seq: number;
+  remoteEarlier: boolean;
+  earlierUnavailable?: 'too_large';
+}
+
+export interface WriteSessionOptions {
+  remoteEarlier?: boolean;
+  earlierUnavailable?: 'too_large';
+}
+
 export class SessionStore {
   private readonly sqlite: Database.Database;
   private readonly orm: LifelineDb;
@@ -327,6 +338,7 @@ export class SessionStore {
     body: ChatElement[],
     ide: IdeKind,
     seq?: number,
+    opts?: WriteSessionOptions,
   ): void {
     const apply = this.sqlite.transaction(() => {
       this.orm
@@ -348,8 +360,8 @@ export class SessionStore {
           })
           .run();
       }
-      if (seq !== undefined)
-        this.upsertSeq(agentId, ide, sessionId, seq);
+      if (seq !== undefined || opts !== undefined)
+        this.upsertHistoryState(agentId, ide, sessionId, seq, opts);
     });
     apply();
   }
@@ -369,6 +381,31 @@ export class SessionStore {
     return row ? row.lastSeq : null;
   }
 
+  readSessionHistoryState(agentId: string, sessionId: string, ide: IdeKind): SessionHistoryState | null {
+    const row = this.orm
+      .select({
+        lastSeq: sessionSeq.lastSeq,
+        remoteEarlier: sessionSeq.remoteEarlier,
+        earlierUnavailable: sessionSeq.earlierUnavailable,
+      })
+      .from(sessionSeq)
+      .where(
+        and(
+          eq(sessionSeq.agentId, agentId),
+          eq(sessionSeq.ide, ide),
+          eq(sessionSeq.sessionId, sessionId),
+        ),
+      )
+      .get();
+    if (!row)
+      return null;
+    return {
+      seq: row.lastSeq,
+      remoteEarlier: row.remoteEarlier === 1,
+      earlierUnavailable: row.earlierUnavailable === 'too_large' ? 'too_large' : undefined,
+    };
+  }
+
   private upsertSeq(agentId: string, ide: IdeKind, sessionId: string, seq: number): void {
     this.orm
       .insert(sessionSeq)
@@ -376,6 +413,43 @@ export class SessionStore {
       .onConflictDoUpdate({
         target: [sessionSeq.agentId, sessionSeq.ide, sessionSeq.sessionId],
         set: { lastSeq: sql`excluded.last_seq` },
+      })
+      .run();
+  }
+
+  private upsertHistoryState(
+    agentId: string,
+    ide: IdeKind,
+    sessionId: string,
+    seq: number | undefined,
+    opts?: WriteSessionOptions,
+  ): void {
+    const remoteEarlier = opts?.remoteEarlier ? 1 : 0;
+    const earlierUnavailable = opts?.earlierUnavailable ?? null;
+    if (seq !== undefined) {
+      this.orm
+        .insert(sessionSeq)
+        .values({ agentId, ide, sessionId, lastSeq: seq, remoteEarlier, earlierUnavailable })
+        .onConflictDoUpdate({
+          target: [sessionSeq.agentId, sessionSeq.ide, sessionSeq.sessionId],
+          set: {
+            lastSeq: sql`excluded.last_seq`,
+            remoteEarlier: sql`excluded.remote_earlier`,
+            earlierUnavailable: sql`excluded.earlier_unavailable`,
+          },
+        })
+        .run();
+      return;
+    }
+    this.orm
+      .insert(sessionSeq)
+      .values({ agentId, ide, sessionId, lastSeq: 0, remoteEarlier, earlierUnavailable })
+      .onConflictDoUpdate({
+        target: [sessionSeq.agentId, sessionSeq.ide, sessionSeq.sessionId],
+        set: {
+          remoteEarlier: sql`excluded.remote_earlier`,
+          earlierUnavailable: sql`excluded.earlier_unavailable`,
+        },
       })
       .run();
   }

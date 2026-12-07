@@ -9,6 +9,7 @@ import type {
   IdeHost,
   PatchSeqBaseline,
   SessionBodyPayload,
+  SessionEarlierFailedPayload,
   SessionGetPayload,
   SessionMeta,
   SessionMissingPayload,
@@ -16,6 +17,8 @@ import type {
   SessionSyncPayload,
 } from '../../protocol/src/index.js';
 import type { AgentIdesState, IdeKind } from './ide.js';
+import type { SessionPage } from './pages/session-page.js';
+import type { SessionHistoryState } from './session-store.js';
 import type { ChatElement, ChatTab, CommandPayload, CommandResult, CursorState } from './types.js';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
@@ -56,7 +59,17 @@ import { decideRegister } from './register-outcome.js';
 import { SessionStore } from './session-store.js';
 import { timingLastBubble, timingLog, timingPreview } from './timing-log.js';
 
-export type { SessionBodyPayload, SessionMissingPayload, SessionPatchPayload, SessionSyncPayload };
+export type {
+  SessionBodyPayload,
+  SessionEarlierFailedPayload,
+  SessionMissingPayload,
+  SessionPatchPayload,
+  SessionSyncPayload,
+};
+
+export interface BroadcastSessionOptions {
+  excludeSocketIds?: string[];
+}
 
 export interface SessionsIndexPayload {
   sessions: SessionMeta[];
@@ -264,6 +277,20 @@ const SESSION_REFRESH_COOLDOWN_MS = 60 * 1000;
  */
 const SESSION_MISSING_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Max lifetime of a pending remote-earlier backfill request before stale waiters are pruned
+ * and a retry is allowed to re-issue `session:get { before }`.
+ */
+const SESSION_EARLIER_TTL_MS = 30 * 1000;
+
+interface PendingEarlierRequest {
+  replyTo: AgentSocket;
+  before: number;
+  limit?: number;
+  anchorId?: string;
+  at: number;
+}
+
 export class AgentDirectory extends EventEmitter {
   private store: IdentityStore;
   private persistDebounceMs: number;
@@ -298,6 +325,8 @@ export class AgentDirectory extends EventEmitter {
   private readonly refreshedAt = new Map<string, number>();
   /** "This machine does not have this session" cache: (agentId\0ide\0sessionId) → report time. */
   private readonly missingSessionsAt = new Map<string, number>();
+  /** In-flight remote earlier-history backfill waiters: (ownerAgentId\0ide\0sessionId) → waiters. */
+  private readonly pendingEarlier = new Map<string, PendingEarlierRequest[]>();
   /** After dispose() do not persist: the SQLite connection is already closed; another write would throw. */
   private disposed = false;
 
@@ -962,30 +991,107 @@ export class AgentDirectory extends EventEmitter {
       timingLog('hub:session-full', { agentId, ide, sessionId, n: 0, total: 0, empty: true, seq });
       return;
     }
+    const prevHistory = this.sessionStore?.readSessionHistoryState(agentId, sessionId, ide);
+    const rawHasRemoteEarlier = payload.hasMore === true;
+    const rawEarlierUnavailable = payload.earlierUnavailable === 'too_large' ? 'too_large' as const : undefined;
+    // Preserve persisted `earlier_unavailable = 'too_large'` across incoming partial tails
+    // (e.g. after agent restart or cache eviction); only a non-partial [0..N] full clears it.
+    const stickyTooLarge = rawHasRemoteEarlier
+      && rawEarlierUnavailable === undefined
+      && prevHistory?.earlierUnavailable === 'too_large';
+    const hasRemoteEarlier = stickyTooLarge ? false : rawHasRemoteEarlier;
+    const earlierUnavailable = stickyTooLarge ? 'too_large' as const : rawEarlierUnavailable;
     try {
-      this.sessionStore?.writeSession(agentId, sessionId, messages, ide, seq);
+      this.sessionStore?.writeSession(agentId, sessionId, messages, ide, seq, {
+        remoteEarlier: hasRemoteEarlier,
+        earlierUnavailable,
+      });
     }
     catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[agent-hub] writeSession failed: ${message}`);
     }
     // There is a body now: revoke this machine's "this session does not exist" cache.
-    this.missingSessionsAt.delete(`${agentId}\0${ide}\0${sessionId}`);
+    const earlierKey = `${agentId}\0${ide}\0${sessionId}`;
+    this.missingSessionsAt.delete(earlierKey);
+
+    // Only a non-partial full (full backfill or cap notice) completes in-flight earlier-page waiters;
+    // an interleaved tail refresh (`hasMore: true`) leaves pending waiters waiting for the real backfill.
+    let waiters: PendingEarlierRequest[] = [];
+    if (!hasRemoteEarlier) {
+      waiters = this.prunePendingEarlier(earlierKey);
+      this.pendingEarlier.delete(earlierKey);
+    }
+    const excludeSocketIds = [...new Set(waiters.map(w => w.replyTo.id))];
+    const broadcastOpts: BroadcastSessionOptions | undefined
+      = excludeSocketIds.length > 0 ? { excludeSocketIds } : undefined;
+
     // The DB holds the full body; only the tail page is sent out: a phone must not haul a whole history for one session.
     // (Don't annotate `: SessionBodyPayload` — it widens ide to optional, which fights relayToWatchers' required ide.)
     const page = tailPage(messages);
-    const relayPayload = page.hasMore
-      ? { sessionId, messages: page.messages, ide, seq, isPage: true, hasMore: true, nextBefore: page.nextBefore }
-      : { sessionId, messages: page.messages, ide, seq };
-    this.emit('session:full', agentId, relayPayload);
-    this.relayToWatchers(ide, sessionId, 'session:full', relayPayload, agentId);
+    const effectiveHasMore = page.hasMore || hasRemoteEarlier;
+    const effectiveNextBefore = effectiveHasMore
+      ? (page.hasMore ? page.nextBefore : page.messages[0]?.flatIndex)
+      : undefined;
+    const relayPayload = effectiveHasMore
+      ? {
+          sessionId,
+          messages: page.messages,
+          ide,
+          seq,
+          isPage: true,
+          hasMore: true,
+          ...(effectiveNextBefore !== undefined ? { nextBefore: effectiveNextBefore } : {}),
+        }
+      : {
+          sessionId,
+          messages: page.messages,
+          ide,
+          seq,
+          ...(earlierUnavailable ? { earlierUnavailable } : {}),
+        };
+    if (broadcastOpts)
+      this.emit('session:full', agentId, relayPayload, broadcastOpts);
+    else
+      this.emit('session:full', agentId, relayPayload);
+    this.relayToWatchers(ide, sessionId, 'session:full', relayPayload, agentId, broadcastOpts);
+
+    for (const waiter of waiters) {
+      if (!waiter.replyTo.connected)
+        continue;
+      const anchor = waiter.anchorId !== undefined
+        ? messages.find(m => m.id === waiter.anchorId)
+        : undefined;
+      if (anchor && this.sessionStore) {
+        const earlier = this.sessionStore.readSessionPage(agentId, sessionId, ide, {
+          before: anchor.flatIndex,
+          limit: waiter.limit,
+        });
+        if (earlier) {
+          waiter.replyTo.emit('session:full', {
+            sessionId,
+            messages: earlier.messages,
+            ide,
+            seq,
+            isPage: true,
+            before: waiter.before,
+            hasMore: earlier.hasMore,
+            ...(earlier.hasMore && earlier.nextBefore !== undefined ? { nextBefore: earlier.nextBefore } : {}),
+            ...(!earlier.hasMore && earlierUnavailable ? { earlierUnavailable } : {}),
+          });
+          continue;
+        }
+      }
+      waiter.replyTo.emit('session:full', relayPayload);
+    }
+
     timingLog('hub:session-full', {
       agentId,
       ide,
       sessionId,
       n: relayPayload.messages.length,
       total: messages.length,
-      page: page.hasMore === true,
+      page: effectiveHasMore,
       last: timingLastBubble(relayPayload.messages) || undefined,
       seq,
     });
@@ -1057,10 +1163,31 @@ export class AgentDirectory extends EventEmitter {
     }
     // The mirror eats the full body; the copy forwarded to watchers is tail-sliced like full — "phones never receive a full body" gets no back door.
     // patch-all (the seq-behind path) is a full projection, the easiest place to push the whole session to a phone again.
+    const historyState = this.sessionStore?.readSessionHistoryState(agentId, sessionId, ide);
+    const hasRemoteEarlier = historyState?.remoteEarlier === true;
+    const earlierUnavailable = historyState?.earlierUnavailable;
     const page = tailPage(stored);
-    const relayPayload = page.hasMore
-      ? { sessionId, messages: page.messages, ide, seq, isPage: true, hasMore: true, nextBefore: page.nextBefore }
-      : { sessionId, messages: page.messages, ide, seq };
+    const effectiveHasMore = page.hasMore || hasRemoteEarlier;
+    const effectiveNextBefore = effectiveHasMore
+      ? (page.hasMore ? page.nextBefore : page.messages[0]?.flatIndex)
+      : undefined;
+    const relayPayload = effectiveHasMore
+      ? {
+          sessionId,
+          messages: page.messages,
+          ide,
+          seq,
+          isPage: true,
+          hasMore: true,
+          ...(effectiveNextBefore !== undefined ? { nextBefore: effectiveNextBefore } : {}),
+        }
+      : {
+          sessionId,
+          messages: page.messages,
+          ide,
+          seq,
+          ...(earlierUnavailable ? { earlierUnavailable } : {}),
+        };
     this.emit('session:patch', agentId, relayPayload);
     this.relayToWatchers(ide, sessionId, 'session:patch', relayPayload, agentId);
     timingLog('hub:session-patch', {
@@ -1090,6 +1217,31 @@ export class AgentDirectory extends EventEmitter {
   }
 
   /**
+   * Agent reported a transient failure during on-demand earlier-history backfill while the cached tail
+   * stays readable. Clear the in-flight dedup lock so the browser's retry can re-issue `session:get { before }`
+   * immediately without hiding the session or marking it missing.
+   */
+  applySessionEarlierFailed(socket: AgentSocket, payload: SessionEarlierFailedPayload): void {
+    if (!this.isActiveSocket(socket))
+      return;
+    const agentId = this.socketToAgent.get(socket.id)!;
+    const sessionId = payload?.sessionId;
+    if (typeof sessionId !== 'string' || sessionId.length === 0)
+      return;
+    const ide = readInboundIde(this.agents.get(agentId), payload?.ide, 'session:earlier-failed');
+    if (ide === null)
+      return;
+    this.pendingEarlier.delete(`${agentId}\0${ide}\0${sessionId}`);
+    timingLog('hub:session-earlier-failed', {
+      agentId,
+      ide,
+      sessionId,
+      before: payload?.before,
+      reason: payload?.reason,
+    });
+  }
+
+  /**
    * Agent explicitly answers "this machine does not have this session" (not on disk). Record in cache:
    * within the TTL a frontend re-ask returns session:unavailable directly and does not poke in vain;
    * also tell watchers who are waiting for it.
@@ -1104,6 +1256,8 @@ export class AgentDirectory extends EventEmitter {
     const ide = readInboundIde(this.agents.get(agentId), payload?.ide, 'session:missing');
     if (ide === null)
       return;
+    // Defense-in-depth: never leave an in-flight earlier backfill lock wedged on session:missing.
+    this.pendingEarlier.delete(`${agentId}\0${ide}\0${sessionId}`);
     // Transient Hub failures should not poison the missing-session cache for a full TTL.
     if (payload?.reason !== 'unavailable')
       this.missingSessionsAt.set(`${agentId}\0${ide}\0${sessionId}`, this.now());
@@ -1165,7 +1319,7 @@ export class AgentDirectory extends EventEmitter {
    */
   private emitSessionGet(
     conn: AgentConn | undefined,
-    payload: { sessionId?: string; tabTitle?: string; ide: IdeKind; sinceSeq?: number },
+    payload: { sessionId?: string; tabTitle?: string; ide: IdeKind; sinceSeq?: number; before?: number },
   ): boolean {
     if (!conn || !canRouteTo(conn, payload.ide))
       return false;
@@ -1208,11 +1362,9 @@ export class AgentDirectory extends EventEmitter {
     if (typeof sessionId === 'string' && sessionId.length > 0) {
       this.watchSession(ide, sessionId, agentId);
 
-      const own = this.replySessionFromStore(agentId, sessionId, ide, replyTo, sinceSeq, page);
-      if (own) {
-        this.refreshContent(agentId, agentId, sessionId, ide, own.seq ?? undefined);
+      const own = this.serveSessionFromStore(agentId, agentId, sessionId, ide, replyTo, sinceSeq, page);
+      if (own !== 'miss')
         return;
-      }
 
       // Only look at the same person's machines: the ledger is server-wide; a cross-person content source must not hitch a ride on this route.
       // (Local mode / both unowned: undefined === undefined, same behavior as before.)
@@ -1221,11 +1373,9 @@ export class AgentDirectory extends EventEmitter {
         .filter(owner => owner !== agentId)
         .filter(owner => this.agents.get(owner)?.owner === requesterOwner);
       for (const owner of owners) {
-        const hit = this.replySessionFromStore(owner, sessionId, ide, replyTo, sinceSeq, page);
-        if (hit) {
-          this.refreshContent(agentId, owner, sessionId, ide, hit.seq ?? undefined);
+        const hit = this.serveSessionFromStore(owner, agentId, sessionId, ide, replyTo, sinceSeq, page);
+        if (hit !== 'miss')
           return;
-        }
       }
 
       const owner = owners.find(id => this.agents.get(id)?.socket?.connected);
@@ -1324,32 +1474,53 @@ export class AgentDirectory extends EventEmitter {
   }
 
   /**
-   * Answer as soon as some store level hits: no before and it fits → authoritative full; everything else is a page
-   * (a request with before is a page even if hasMore=false — the first page of a long session must not wipe the already-loaded tail).
-   * When `sinceSeq` matches that level's seq, only `session:sync` is returned (lightweight reconnect reconcile, no body retransmit;
-   * page-up requests don't send sinceSeq, so they are not short-circuited).
-   * The return value hands the store's seq to the caller — it will poke the content machine (prefer a patch over a full).
+   * Serve a session body or earlier page from `storeAgentId`'s SQLite mirror.
+   * When a `before` page reaches the local top while `remote_earlier = 1`, enqueue the requester in
+   * `pendingEarlier` and trigger a remote backfill on the owner agent (or reply `hasMore: false` if offline).
    */
-  private replySessionFromStore(
+  private serveSessionFromStore(
     storeAgentId: string,
+    requesterAgentId: string,
     sessionId: string,
     ide: IdeKind,
     replyTo: AgentSocket,
     sinceSeq?: number,
     page?: { before?: number; limit?: number },
-  ): { seq: number | null } | null {
-    const storedSeq = this.sessionStore?.readSessionSeq(storeAgentId, sessionId, ide) ?? null;
-    const hit = this.sessionStore?.readSessionPage(storeAgentId, sessionId, ide, page);
+  ): 'served' | 'backfill' | 'miss' {
+    const historyState = this.sessionStore?.readSessionHistoryState(storeAgentId, sessionId, ide) ?? null;
+    const hit = this.sessionStore?.readSessionPage(storeAgentId, sessionId, ide, page) ?? null;
+
+    if (
+      page?.before !== undefined
+      && historyState?.remoteEarlier === true
+      && (!hit || (!hit.hasMore && hit.messages.length <= 1))
+    ) {
+      this.requestRemoteEarlier(storeAgentId, sessionId, ide, page.before, page.limit, hit, historyState, replyTo);
+      return 'backfill';
+    }
+
     if (!hit)
-      return null;
+      return 'miss';
+
+    const storedSeq = historyState?.seq ?? this.sessionStore?.readSessionSeq(storeAgentId, sessionId, ide) ?? null;
     if (sinceSeq !== undefined && storedSeq === sinceSeq) {
       timingLog('hub:session-sync', { agentId: storeAgentId, sessionId, ide, seq: sinceSeq });
       replyTo.emit('session:sync', { sessionId, ide, seq: sinceSeq });
-      return { seq: storedSeq };
+      if (page?.before === undefined)
+        this.refreshContent(requesterAgentId, storeAgentId, sessionId, ide, storedSeq ?? undefined);
+      return 'served';
     }
+
     const seq = Math.max(storedSeq ?? 0, 0);
     const isEarlier = page?.before !== undefined;
-    if (isEarlier || hit.hasMore) {
+    const hasRemoteEarlier = historyState?.remoteEarlier === true;
+    const earlierUnavailable = historyState?.earlierUnavailable;
+    const effectiveHasMore = hit.hasMore || hasRemoteEarlier;
+    const effectiveNextBefore = effectiveHasMore
+      ? (hit.hasMore ? hit.nextBefore : hit.messages[0]?.flatIndex)
+      : undefined;
+
+    if (isEarlier || effectiveHasMore) {
       timingLog('hub:session-get', {
         agentId: storeAgentId,
         sessionId,
@@ -1357,7 +1528,7 @@ export class AgentDirectory extends EventEmitter {
         source: 'store-page',
         n: hit.messages.length,
         before: page?.before,
-        nextBefore: hit.nextBefore,
+        nextBefore: effectiveNextBefore,
         seq,
       });
       replyTo.emit('session:full', {
@@ -1366,22 +1537,93 @@ export class AgentDirectory extends EventEmitter {
         ide,
         seq,
         isPage: true,
-        hasMore: hit.hasMore,
-        ...(hit.hasMore ? { nextBefore: hit.nextBefore } : {}),
+        hasMore: effectiveHasMore,
+        ...(effectiveHasMore && effectiveNextBefore !== undefined ? { nextBefore: effectiveNextBefore } : {}),
         ...(isEarlier ? { before: page.before } : {}),
+        ...(!effectiveHasMore && earlierUnavailable ? { earlierUnavailable } : {}),
       });
-      return { seq: storedSeq };
     }
-    timingLog('hub:session-get', {
-      agentId: storeAgentId,
-      sessionId,
-      ide,
-      source: 'store',
-      n: hit.messages.length,
-      seq: storedSeq ?? undefined,
-    });
-    replyTo.emit('session:full', { sessionId, messages: hit.messages, ide, seq });
-    return { seq: storedSeq };
+    else {
+      timingLog('hub:session-get', {
+        agentId: storeAgentId,
+        sessionId,
+        ide,
+        source: 'store',
+        n: hit.messages.length,
+        seq: storedSeq ?? undefined,
+      });
+      replyTo.emit('session:full', {
+        sessionId,
+        messages: hit.messages,
+        ide,
+        seq,
+        ...(earlierUnavailable ? { earlierUnavailable } : {}),
+      });
+    }
+
+    if (!isEarlier)
+      this.refreshContent(requesterAgentId, storeAgentId, sessionId, ide, storedSeq ?? undefined);
+    return 'served';
+  }
+
+  private requestRemoteEarlier(
+    ownerAgentId: string,
+    sessionId: string,
+    ide: IdeKind,
+    before: number,
+    limit: number | undefined,
+    hit: SessionPage | null,
+    historyState: SessionHistoryState,
+    replyTo: AgentSocket,
+  ): void {
+    const conn = this.agents.get(ownerAgentId);
+    if (!conn?.socket?.connected || !canRouteTo(conn, ide)) {
+      timingLog('hub:session-get', { agentId: ownerAgentId, sessionId, ide, source: 'backfill-offline', before });
+      replyTo.emit('session:full', {
+        sessionId,
+        messages: hit?.messages ?? [],
+        ide,
+        seq: Math.max(historyState.seq, 0),
+        isPage: true,
+        before,
+        hasMore: false,
+      });
+      return;
+    }
+
+    const key = `${ownerAgentId}\0${ide}\0${sessionId}`;
+    const existing = this.prunePendingEarlier(key);
+    const alreadyInFlight = existing.length > 0;
+    const anchorId = hit?.messages.at(-1)?.id;
+    const next = existing.filter(w => w.replyTo.id !== replyTo.id);
+    next.push({ replyTo, before, limit, anchorId, at: this.now() });
+    this.pendingEarlier.set(key, next);
+
+    if (!alreadyInFlight) {
+      timingLog('hub:session-get', { agentId: ownerAgentId, sessionId, ide, source: 'backfill', before });
+      this.emitSessionGet(conn, { sessionId, ide, before });
+    }
+  }
+
+  private prunePendingEarlier(key: string): PendingEarlierRequest[] {
+    const entries = this.pendingEarlier.get(key);
+    if (!entries || entries.length === 0)
+      return [];
+    const now = this.now();
+    const alive = entries.filter(w => w.replyTo.connected && now - w.at <= SESSION_EARLIER_TTL_MS);
+    if (alive.length === 0)
+      this.pendingEarlier.delete(key);
+    else if (alive.length !== entries.length)
+      this.pendingEarlier.set(key, alive);
+    return alive;
+  }
+
+  private clearPendingEarlierForAgent(agentId: string): void {
+    const prefix = `${agentId}\0`;
+    for (const key of this.pendingEarlier.keys()) {
+      if (key.startsWith(prefix))
+        this.pendingEarlier.delete(key);
+    }
   }
 
   /** Register "this machine is looking at this session": later the content machine's full/append is forwarded to its viewers. */
@@ -1428,8 +1670,10 @@ export class AgentDirectory extends EventEmitter {
       isPage?: boolean;
       hasMore?: boolean;
       nextBefore?: number;
+      earlierUnavailable?: 'too_large';
     },
     ownerAgentId: string,
+    opts?: BroadcastSessionOptions,
   ): void {
     const watchers = this.sessionWatchers.get(`${ide}\0${sessionId}`);
     if (!watchers || watchers.size === 0)
@@ -1442,7 +1686,10 @@ export class AgentDirectory extends EventEmitter {
       }
       if (requester === ownerAgentId)
         continue;
-      this.emit(event, requester, payload);
+      if (opts)
+        this.emit(event, requester, payload, opts);
+      else
+        this.emit(event, requester, payload);
     }
   }
 
@@ -1520,6 +1767,7 @@ export class AgentDirectory extends EventEmitter {
     }
     this.persistNow(conn);
     this.failPending(agentId, 'Agent disconnected');
+    this.clearPendingEarlierForAgent(agentId);
     this.emit('machines:changed');
     this.emit('uplink:changed', this.hasAgent());
   }
@@ -1766,12 +2014,19 @@ export class AgentDirectory extends EventEmitter {
       this.cliViewers.delete(agentId);
   }
 
-  /** Browser disconnect: drop its pending commands and its CLI subscription. */
+  /** Browser disconnect: drop its pending commands, pending earlier backfills, and its CLI subscription. */
   releaseRequester(socket: AgentSocket): void {
     this.detachCliViewer(socket);
     for (const [key, pending] of this.pending) {
       if (pending.replyTo.id === socket.id)
         this.deletePending(key);
+    }
+    for (const [key, waiters] of this.pendingEarlier) {
+      const remaining = waiters.filter(w => w.replyTo.id !== socket.id);
+      if (remaining.length === 0)
+        this.pendingEarlier.delete(key);
+      else if (remaining.length !== waiters.length)
+        this.pendingEarlier.set(key, remaining);
     }
   }
 
@@ -2210,6 +2465,12 @@ export class AgentHub extends EventEmitter {
         this.directory.applySessionMissing(socket, payload);
       });
 
+      socket.on('session:earlier-failed', (payload: SessionEarlierFailedPayload) => {
+        if (!this.directory.isActiveSocket(socket))
+          return;
+        this.directory.applySessionEarlierFailed(socket, payload);
+      });
+
       socket.on('disconnect', (reason) => {
         if (!this.directory.isActiveSocket(socket)) {
           console.log(`[agent-hub] Idle agent socket disconnected (${reason})`);
@@ -2330,8 +2591,11 @@ export class AgentHub extends EventEmitter {
     this.directory.on('sessions:index', (agentId: string, payload: SessionsIndexPayload) => {
       this.emit('sessions:index', agentId, payload);
     });
-    this.directory.on('session:full', (agentId: string, payload: SessionBodyPayload) => {
-      this.emit('session:full', agentId, payload);
+    this.directory.on('session:full', (agentId: string, payload: SessionBodyPayload, opts?: BroadcastSessionOptions) => {
+      if (opts)
+        this.emit('session:full', agentId, payload, opts);
+      else
+        this.emit('session:full', agentId, payload);
     });
     this.directory.on('session:append', (agentId: string, payload: SessionBodyPayload) => {
       this.emit('session:append', agentId, payload);

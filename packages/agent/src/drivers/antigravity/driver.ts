@@ -53,6 +53,6 @@ export const antigravityDriver: HubApiIdeDriver = {
     return hubInstalled(exists, home, platform);
   },
 
-  openDiskAdapter: () => new AntigravitySource(getHubContext('antigravity')),
+  openDiskAdapter: opts => new AntigravitySource(getHubContext('antigravity'), opts),
   capabilities: { getPlanFull: false },
 };

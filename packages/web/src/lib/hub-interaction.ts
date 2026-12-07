@@ -1,4 +1,12 @@
-import type { Approval, CommandPayload, HubInteraction, IdeKind, QuestionAnswer, Questionnaire } from '../net/protocol';
+import type {
+  Approval,
+  CommandPayload,
+  HubInteraction,
+  IdeKind,
+  QuestionAnswer,
+  Questionnaire,
+  QuestionnaireQuestion,
+} from '../net/protocol';
 
 /**
  * Approval payloads are addressed two ways:
@@ -30,30 +38,88 @@ interface QuestionSkipCommand {
   selectorPath: 'hub:skip';
 }
 
+export interface HubQuestionnaireInputState {
+  picked: Record<string, boolean>;
+  writeIns?: Record<number, string>;
+  skippedQs?: Record<number, boolean>;
+}
+
+function normalizeInputState(
+  input: Record<string, boolean> | HubQuestionnaireInputState,
+): {
+  picked: Record<string, boolean>;
+  writeIns: Record<number, string>;
+  skippedQs: Record<number, boolean>;
+} {
+  if ('picked' in input && typeof input.picked === 'object' && input.picked !== null) {
+    const structured = input as HubQuestionnaireInputState;
+    return {
+      picked: structured.picked,
+      writeIns: structured.writeIns ?? {},
+      skippedQs: structured.skippedQs ?? {},
+    };
+  }
+  return { picked: input as Record<string, boolean>, writeIns: {}, skippedQs: {} };
+}
+
+export function isHubQuestionAnswered(
+  question: QuestionnaireQuestion,
+  index: number,
+  state: HubQuestionnaireInputState,
+): boolean {
+  if (state.skippedQs?.[index] === true)
+    return true;
+  if ((state.writeIns?.[index]?.trim().length ?? 0) > 0)
+    return true;
+  return question.options.some(option => !option.isFreeform && (state.picked[option.selectorPath] ?? option.selected === true));
+}
+
 /**
- * Hub asks every question on one step, so the web collects option clicks locally and
- * submits one `answers` entry per question (a partial set would leave the Hub waiting).
+ * Hub asks every question on one step, so the web collects option clicks, write-in text,
+ * and per-question skips locally and submits one `answers` entry per question.
  * Option clicks never send their own commands; only this full submission does.
  */
 export function questionSubmitCommand(
   ide: IdeKind,
   questionnaire: Questionnaire,
-  picked: Record<string, boolean>,
+  input: Record<string, boolean> | HubQuestionnaireInputState,
 ): QuestionSubmitCommand {
   const interaction = questionnaire.interaction;
   if (!interaction)
     throw new Error('questionSubmitCommand requires a hub interaction');
 
+  const { picked, writeIns, skippedQs } = normalizeInputState(input);
   return {
     ide,
     interaction,
-    answers: questionnaire.questions.map(question => ({
-      question: question.text,
-      selectedOptionIds: question.options
-        .filter(option => picked[option.selectorPath] ?? option.selected === true)
-        .map(option => option.optionId ?? option.letter),
-      isMultiSelect: question.multiSelect === true,
-    })),
+    answers: questionnaire.questions.map((question, index): QuestionAnswer => {
+      const isMultiSelect = question.multiSelect === true;
+      if (skippedQs[index] === true) {
+        return {
+          question: question.text,
+          selectedOptionIds: [],
+          isMultiSelect,
+          skipped: true,
+        };
+      }
+      const selectedOptionIds = question.options
+        .filter(option => !option.isFreeform && (picked[option.selectorPath] ?? option.selected === true))
+        .map(option => option.optionId ?? option.letter);
+      const writeIn = writeIns[index]?.trim() ?? '';
+      if (writeIn.length > 0) {
+        return {
+          question: question.text,
+          selectedOptionIds: isMultiSelect ? selectedOptionIds : [],
+          isMultiSelect,
+          writeInResponse: writeIn,
+        };
+      }
+      return {
+        question: question.text,
+        selectedOptionIds,
+        isMultiSelect,
+      };
+    }),
   };
 }
 

@@ -105,6 +105,65 @@ describe('sessions store paging', () => {
     assert.equal(useSessionsStore.getState().beginEarlier(KEY), null);
     assert.equal(useSessionsStore.getState().beginEarlier('cursor:nope'), null);
   });
+
+  it('preserves existing pageMeta cursor when a tail refresh keeps the earlier prefix', () => {
+    // Initial tail page [a200, a201] with nextBefore=200, then user loads earlier page [a100..a200] with nextBefore=100.
+    useSessionsStore.getState().applySessionFull(
+      page([a('a200', 200), a('a201', 201)], { isPage: true, hasMore: true, nextBefore: 200 }),
+      '',
+    );
+    useSessionsStore.getState().applySessionFull(
+      page([a('a100', 100), a('a199', 199), a('a200', 200)], { isPage: true, hasMore: true, before: 200, nextBefore: 100 }),
+      '',
+    );
+    assert.equal(useSessionsStore.getState().pageMeta[KEY]?.nextBefore, 100);
+
+    // Later tail refresh arrives [a200, a201, a202] with nextBefore=240: prefix [a100, a199] is kept so cursor must stay 100.
+    useSessionsStore.getState().applySessionFull(
+      page([a('a200', 240), a('a201', 241), a('a202', 242)], { isPage: true, hasMore: true, nextBefore: 240, seq: 5 }),
+      '',
+    );
+    assert.deepEqual(useSessionsStore.getState().bodies[KEY].map(m => m.id), ['a100', 'a199', 'a200', 'a201', 'a202']);
+    assert.deepEqual(useSessionsStore.getState().pageMeta[KEY], {
+      hasMore: true,
+      nextBefore: 100,
+      loadingAt: 0,
+    });
+  });
+
+  it('records earlierUnavailable=too_large on an anchored earlier-page cap response without losing body', () => {
+    useSessionsStore.getState().applySessionFull(
+      page([a('a400', 0), a('a401', 1)], { isPage: true, hasMore: true, nextBefore: 0 }),
+      '',
+    );
+    assert.deepEqual(useSessionsStore.getState().beginEarlier(KEY), { before: 0 });
+
+    useSessionsStore.getState().applySessionFull(
+      page([a('a400', 0)], { isPage: true, before: 0, hasMore: false, earlierUnavailable: 'too_large' }),
+      '',
+    );
+    assert.deepEqual(useSessionsStore.getState().bodies[KEY].map(m => m.id), ['a400', 'a401']);
+    assert.deepEqual(useSessionsStore.getState().pageMeta[KEY], {
+      hasMore: false,
+      loadingAt: 0,
+      earlierUnavailable: 'too_large',
+    });
+    assert.equal(useSessionsStore.getState().beginEarlier(KEY), null);
+  });
+
+  it('retains earlierUnavailable=too_large in pageMeta on non-page reload/second-device full body', () => {
+    useSessionsStore.getState().applySessionFull(
+      page([a('a400', 0), a('a401', 1)], { earlierUnavailable: 'too_large' }),
+      '',
+    );
+    assert.deepEqual(useSessionsStore.getState().bodies[KEY].map(m => m.id), ['a400', 'a401']);
+    assert.deepEqual(useSessionsStore.getState().pageMeta[KEY], {
+      hasMore: false,
+      loadingAt: 0,
+      earlierUnavailable: 'too_large',
+    });
+    assert.equal(useSessionsStore.getState().beginEarlier(KEY), null);
+  });
 });
 
 function h(id: string, flatIndex: number, text = id): ChatElement {
@@ -160,5 +219,27 @@ describe('sessions store pending send reconcile', () => {
     useSessionsStore.getState().applySessionAppend(page([h('h2', 1, '好')], { seq: 2 }));
     assert.deepEqual(pendingIds(), []);
     assert.deepEqual(useSessionsStore.getState().bodies[KEY].map(m => m.id), ['h1', 'h2']);
+  });
+
+  it('reconcileQueuedPending pops matching delivered pending sends one-to-one without touching sending or failed', () => {
+    const s = useSessionsStore.getState();
+    s.echoPendingSend('queued msg', 'q1', KEY);
+    s.resolveCommandResult({ commandId: 'q1', ok: true });
+    s.echoPendingSend('queued msg', 'q2', KEY);
+    s.resolveCommandResult({ commandId: 'q2', ok: true });
+    s.echoPendingSend('still sending', 'q3', KEY);
+    s.echoPendingSend('failed msg', 'q4', KEY);
+    s.resolveCommandResult({ commandId: 'q4', ok: false, error: 'boom' });
+
+    useSessionsStore.getState().reconcileQueuedPending(KEY, ['queued msg', 'still sending', 'failed msg']);
+
+    assert.deepEqual(
+      useSessionsStore.getState().bodies[KEY].map(m => m.id),
+      ['pending-send:q2', 'pending-send:q3', 'pending-send:q4'],
+    );
+    assert.equal(useSessionsStore.getState().pendingSends.q1, undefined);
+    assert.ok(useSessionsStore.getState().pendingSends.q2);
+    assert.ok(useSessionsStore.getState().pendingSends.q3);
+    assert.ok(useSessionsStore.getState().pendingSends.q4);
   });
 });

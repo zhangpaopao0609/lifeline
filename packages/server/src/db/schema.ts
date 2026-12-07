@@ -78,6 +78,8 @@ export const sessionSeq = sqliteTable(
     ide: text('ide').notNull(),
     sessionId: text('session_id').notNull(),
     lastSeq: integer('last_seq').notNull(),
+    remoteEarlier: integer('remote_earlier').notNull().default(0),
+    earlierUnavailable: text('earlier_unavailable'),
   },
   t => [primaryKey({ columns: [t.agentId, t.ide, t.sessionId] })],
 );

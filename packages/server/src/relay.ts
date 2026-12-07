@@ -645,8 +645,17 @@ export class Relay {
     });
   }
 
-  private emitToAgentViewers(agentId: string, event: string, payload: unknown): void {
-    this.io.to(machineRoom(agentId)).emit(event, payload);
+  private emitToAgentViewers(
+    agentId: string,
+    event: string,
+    payload: unknown,
+    opts?: { excludeSocketIds?: string[] },
+  ): void {
+    const room = this.io.to(machineRoom(agentId));
+    if (opts?.excludeSocketIds && opts.excludeSocketIds.length > 0)
+      room.except(opts.excludeSocketIds).emit(event, payload);
+    else
+      room.emit(event, payload);
   }
 
   private machinesPayload(
@@ -683,9 +692,12 @@ export class Relay {
     this.agentHub.on('sessions:index', (agentId: string, payload: unknown) => {
       this.emitToAgentViewers(agentId, 'sessions:index', payload);
     });
-    this.agentHub.on('session:full', (agentId: string, payload: unknown) => {
-      this.emitToAgentViewers(agentId, 'session:full', payload);
-    });
+    this.agentHub.on(
+      'session:full',
+      (agentId: string, payload: unknown, opts?: { excludeSocketIds?: string[] }) => {
+        this.emitToAgentViewers(agentId, 'session:full', payload, opts);
+      },
+    );
     this.agentHub.on('session:append', (agentId: string, payload: unknown) => {
       this.emitToAgentViewers(agentId, 'session:append', payload);
     });

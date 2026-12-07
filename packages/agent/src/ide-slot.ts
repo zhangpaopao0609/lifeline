@@ -55,7 +55,10 @@ export interface IdeSlot {
    * the shared context without mutating the poller's active conversation or
    * broadcasting state:patch to all viewers.
    */
-  ensureSessionSteps?: (sessionId: string) => Promise<'ok' | 'not-found' | 'too-large' | 'transient'>;
+  ensureSessionSteps?: (
+    sessionId: string,
+    opts?: { full?: boolean },
+  ) => Promise<'ok' | 'not-found' | 'too-large' | 'transient'>;
   cdp?: CDPBridge;
   cdpUrl?: string;
   extractor?: AnyExtractor;

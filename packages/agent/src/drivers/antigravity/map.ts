@@ -3,6 +3,7 @@ import type {
   AssistantMessage,
   ChatElement,
   CodeBlockItem,
+  ComposerQueueItem,
   DiffLineKind,
   HubInteraction,
   HumanMessage,
@@ -11,7 +12,6 @@ import type {
   Questionnaire,
   QuestionnaireOption,
   QuestionnaireQuestion,
-  RunCommand,
   ToolCallElement,
 } from '@lifeline/protocol';
 import type { HubStep } from './client.js';
@@ -29,6 +29,10 @@ const TRUNCATION_MARK = '…[truncated]';
 
 const STATUS_WAITING = 'CORTEX_STEP_STATUS_WAITING';
 const STATUS_RUNNING = 'CORTEX_STEP_STATUS_RUNNING';
+const QUEUED_USER_STATUSES = new Set([
+  STATUS_WAITING,
+  'CORTEX_STEP_STATUS_PENDING',
+]);
 
 const SKIPPED_STEP_TYPES = new Set([
   'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
@@ -36,9 +40,19 @@ const SKIPPED_STEP_TYPES = new Set([
   'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE',
 ]);
 
+/** Internal UI-status tools (Hub's live pill / checklist) that never render as timeline rows. */
+const SKIPPED_GENERIC_TOOLS = new Set([
+  'update_focus',
+  'update_steps',
+]);
+
 const FILE_PATH_KEYS = [
   'absolutePath',
   'absolute_path',
+  'absolutePathUri',
+  'absolute_path_uri',
+  'absoluteUri',
+  'absolute_uri',
   'filePath',
   'file_path',
   'targetFile',
@@ -61,6 +75,7 @@ export interface MappedSteps {
   messages: ChatElement[];
   approvals: Approval[];
   questionnaire: Questionnaire | null;
+  queuedInputs: ComposerQueueItem[];
   waiting: boolean;
   lastStepType?: string;
 }
@@ -81,12 +96,17 @@ interface MappedQuestion extends QuestionnaireQuestion {
  * full-list mapping: the poller re-reads a tail and hands the merged list back
  * here every round.
  */
-export function mapSteps(steps: HubStep[], opts?: { conversationId?: string }): MappedSteps {
+export function mapSteps(
+  steps: HubStep[],
+  opts?: { conversationId?: string; includeProcess?: boolean },
+): MappedSteps {
   const conversationId = opts?.conversationId ?? '';
+  const includeProcess = opts?.includeProcess !== false;
   const indices = resolveStepIndices(steps);
   const headers: MessageHeader[] = [];
   const messages: ChatElement[] = [];
   const approvals: Approval[] = [];
+  const queuedInputs: ComposerQueueItem[] = [];
   const seenInteractions = new Set<string>();
   const seenElementIds = new Set<string>();
   let questionnaire: Questionnaire | null = null;
@@ -134,6 +154,13 @@ export function mapSteps(steps: HubStep[], opts?: { conversationId?: string }): 
         const text = userInputText(step);
         if (text.trim().length === 0)
           break;
+        if (QUEUED_USER_STATUSES.has(step.status)) {
+          queuedInputs.push({
+            id: uniqueId(`step:${idx}`, idx),
+            text,
+          });
+          break;
+        }
         const message: HumanMessage = {
           type: 'human',
           id: uniqueId(`step:${idx}`, idx),
@@ -163,26 +190,43 @@ export function mapSteps(steps: HubStep[], opts?: { conversationId?: string }): 
       }
 
       case 'CORTEX_STEP_TYPE_RUN_COMMAND': {
+        if (!includeProcess)
+          break;
         const payload = asRecord(step.runCommand);
         const toolCall = asRecord(step.metadata?.toolCall);
         const toolCallId = uniqueId(stringField(toolCall, ['id']), idx);
+        const toolName = stringField(toolCall, ['name']) || 'run_command';
         const command = stringField(payload, ['commandLine', 'command_line', 'command']) ?? '';
-        const baseDesc = stringField(toolCall, ['name']) || 'Run command';
         const exitCode = numberField(payload, ['exitCode', 'exit_code']);
-        const description = exitCode !== undefined && exitCode !== 0
-          ? `${baseDesc} (exit ${exitCode})`
-          : baseDesc;
-        const row: RunCommand = {
-          type: 'run_command',
+        const action = exitCode !== undefined && exitCode !== 0
+          ? `Run command (exit ${exitCode})`
+          : 'Run command';
+        const summaryLine = command.split(/\r?\n/, 1)[0]?.trim();
+        const summaryText = summaryLine && summaryLine.length > 0
+          ? (summaryLine.length > TOOL_SUMMARY_MAX_CHARS ? truncate(summaryLine, TOOL_SUMMARY_MAX_CHARS) : summaryLine)
+          : undefined;
+        const output = runOutput(payload).trim();
+        const rawDetails = command && output
+          ? `$ ${command}\n\n${output}`
+          : command
+            ? `$ ${command}`
+            : output;
+        // Align with Cursor (`run_terminal_command_v2`) and CodeBuddy (`run_command`):
+        // emit a `tool` row so consecutive tools fold into `ToolGroup` instead of
+        // rendering always-expanded `RunCommandCard` blocks.
+        const element: ToolCallElement = {
+          type: 'tool',
           id: toolCallId,
           flatIndex: idx,
           toolCallId,
-          description,
-          candidates: truncate(runOutput(payload), RUN_OUTPUT_MAX_CHARS),
-          command,
-          actions: [],
+          status: mapToolStatus(step.status),
+          action,
+          toolName,
+          details: truncate(rawDetails, RUN_OUTPUT_MAX_CHARS),
+          ...(summaryText ? { summaryText } : {}),
+          ...createdAtField(createdAt),
         };
-        push(row, 'tool', command || row.description);
+        push(element, 'tool', summaryText || action);
         break;
       }
 
@@ -218,11 +262,15 @@ export function mapSteps(steps: HubStep[], opts?: { conversationId?: string }): 
       case 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT':
       case 'CORTEX_STEP_TYPE_GENERIC':
       default: {
+        if (!includeProcess)
+          break;
         // Unknown Hub step types degrade to one tool row instead of dropping the whole session.
         const payload = stepPayload(step);
         const toolCall = asRecord(step.metadata?.toolCall);
-        const toolCallId = uniqueId(stringField(toolCall, ['id']), idx);
         const toolName = stringField(toolCall, ['name']);
+        if (step.type === 'CORTEX_STEP_TYPE_GENERIC' && toolName && SKIPPED_GENERIC_TOOLS.has(toolName))
+          break;
+        const toolCallId = uniqueId(stringField(toolCall, ['id']), idx);
         const filename = extractFilename(payload);
         const diffInfo = extractDiffBlock(payload, filename);
         const details = truncate(toolDetails(step.type, payload), TOOL_DETAILS_MAX_CHARS);
@@ -233,7 +281,7 @@ export function mapSteps(steps: HubStep[], opts?: { conversationId?: string }): 
           flatIndex: idx,
           toolCallId,
           status: mapToolStatus(step.status),
-          action: toolAction(step.type, payload),
+          action: toolAction(step.type, filename),
           details,
           ...(toolName ? { toolName } : {}),
           ...(filename ? { filename } : {}),
@@ -270,6 +318,7 @@ export function mapSteps(steps: HubStep[], opts?: { conversationId?: string }): 
     messages,
     approvals,
     questionnaire,
+    queuedInputs,
     waiting,
     ...(last ? { lastStepType: last.type } : {}),
   };
@@ -352,7 +401,9 @@ function errorText(step: HubStep): string {
   if (typeof raw === 'string' && raw.length > 0)
     return raw;
   const payload = asRecord(raw);
-  const text = stringField(payload, ['message', 'text', 'error', 'description']);
+  const nested = asRecord(payload?.error);
+  const text = stringField(payload, ['userErrorMessage', 'message', 'text', 'error', 'description'])
+    ?? stringField(nested, ['userErrorMessage', 'shortError', 'message', 'text', 'description']);
   if (text)
     return text;
   return typeof step.error === 'string' && step.error.length > 0 ? step.error : 'Unknown error';
@@ -380,7 +431,9 @@ function mapToolStatus(status: string | undefined): ToolCallElement['status'] {
 }
 
 function extractFilename(payload: Record<string, any> | null): string | undefined {
-  const raw = stringField(payload, FILE_PATH_KEYS);
+  const raw = stringField(payload, FILE_PATH_KEYS)
+    ?? stringField(asRecord(asRecord(payload?.actionResult)?.edit), FILE_PATH_KEYS)
+    ?? stringField(asRecord(asRecord(payload?.actionSpec)?.editFile), FILE_PATH_KEYS);
   if (!raw)
     return undefined;
   return raw.startsWith('file://') ? raw.slice('file://'.length) : raw;
@@ -445,12 +498,10 @@ function extractDiffBlock(
   };
 }
 
-function toolAction(type: string, payload: Record<string, any> | null): string {
+function toolAction(type: string, filename: string | undefined): string {
   switch (type) {
-    case 'CORTEX_STEP_TYPE_VIEW_FILE': {
-      const path = stringField(payload, FILE_PATH_KEYS);
-      return path ? `Read ${path}` : 'Read';
-    }
+    case 'CORTEX_STEP_TYPE_VIEW_FILE':
+      return filename ? `Read ${filename}` : 'Read';
     case 'CORTEX_STEP_TYPE_CODE_ACTION':
     case 'CORTEX_STEP_TYPE_REPLACE_FILE_CONTENT':
     case 'CORTEX_STEP_TYPE_MULTI_REPLACE_FILE_CONTENT':
@@ -647,7 +698,7 @@ function questionnaireForStep(step: HubStep, idx: number, conversationId: string
       return {
         letter: String(optionIndex + 1),
         label: stringField(option, ['text', 'label', 'title']) ?? optionId,
-        isFreeform: false,
+        isFreeform: option.isFreeform === true || option.is_freeform === true,
         selectorPath: `hub:${questionIndex}:${optionId}`,
         optionId,
       };

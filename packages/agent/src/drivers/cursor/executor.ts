@@ -1498,7 +1498,7 @@ export class CommandExecutor {
     return { commandId, ok: true, data: { runOn: runOn.after } };
   }
 
-  async newChat(commandId: string, opts?: { section?: string }): Promise<CommandResult> {
+  async newChat(commandId: string, opts?: { section?: string; windowId?: string }): Promise<CommandResult> {
     if (this.windowKind() === 'agents') {
       return this.newAgentsChat(commandId, opts?.section);
     }

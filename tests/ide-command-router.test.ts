@@ -1296,4 +1296,26 @@ describe('attachCommandHandlers without a cdpBridge', () => {
     assert.equal(refreshes, 4);
     assert.ok(results.every(r => r.ok));
   });
+
+  it('forwards windowId to newChat on hub-api slots', async () => {
+    const seen: Array<{ section?: string; windowId?: string } | undefined> = [];
+    const executor = {
+      newChat: async (commandId: string, opts?: { section?: string; windowId?: string }): Promise<CommandResult> => {
+        seen.push(opts);
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:new_chat', {
+      commandId: 'nc-1',
+      type: 'new_chat',
+      windowId: 'hub:project:proj-xyz',
+    });
+
+    assert.equal(results[0]?.ok, true);
+    assert.deepEqual(seen, [{ section: undefined, windowId: 'hub:project:proj-xyz' }]);
+  });
 });

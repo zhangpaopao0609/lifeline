@@ -667,7 +667,142 @@ describe('HubContext', () => {
     assert.equal(ctx.headsSnapshot()?.conversations[0].id, 'c1');
   });
 
-  it('drops the client on HubCertError for the same daemon and recovers when a new daemon appears', async () => {
+  it('re-learns one certificate rotation on the same daemon, then refuses a second', async () => {
+    const now = 0;
+    const currentDaemon = makeDaemon({ pid: 1, httpsPort: 50_001 });
+    const fake = createFakeHub();
+    let attempt = 0;
+    let failNext = false;
+    const ctx = createHubContext({
+      discover: () => currentDaemon,
+      transport: () => {
+        const id = ++attempt;
+        return {
+          request: async (opts) => {
+            if (id === 1 || failNext) {
+              failNext = false;
+              throw new HubCertError(opts.host, opts.port);
+            }
+            return fake.transport.request(opts);
+          },
+        };
+      },
+      now: () => now,
+    });
+
+    // The first rotation drops the rejected client but allows a fresh transport
+    // to learn the new certificate.
+    assert.equal(await ctx.refreshHeads(), null);
+    assert.equal(ctx.lastErrorFatal?.(), false);
+    assert.ok(ctx.client() !== null);
+    assert.ok((await ctx.refreshHeads({ force: true })) !== null);
+    assert.equal(ctx.health().ok, true);
+
+    // A second rotation on the same daemon identity is refused.
+    failNext = true;
+    assert.equal(await ctx.refreshHeads({ force: true }), null);
+    assert.equal(ctx.client(), null);
+    assert.equal(ctx.health().ok, false);
+    assert.equal(ctx.lastErrorFatal?.(), true);
+  });
+
+  it('counts concurrent HubCertError calls on the same client as one rotation instead of failing closed', async () => {
+    const currentDaemon = makeDaemon({ pid: 1, httpsPort: 50_001 });
+    const fake = createFakeHub({ conversations: [{ id: 'c1' }], steps: { c1: [step('ok')] } });
+    let attempt = 0;
+    let releaseFirstClient!: () => void;
+    const firstClientGate = new Promise<void>((resolve) => {
+      releaseFirstClient = resolve;
+    });
+    let inFlightOnFirst = 0;
+    let failSecond = false;
+
+    const ctx = createHubContext({
+      discover: () => currentDaemon,
+      transport: () => {
+        const id = ++attempt;
+        return {
+          request: async (opts) => {
+            if (id === 1) {
+              inFlightOnFirst++;
+              await firstClientGate;
+              throw new HubCertError(opts.host, opts.port);
+            }
+            if (failSecond) {
+              failSecond = false;
+              throw new HubCertError(opts.host, opts.port);
+            }
+            return fake.transport.request(opts);
+          },
+        };
+      },
+      now: () => 0,
+    });
+
+    // Launch refreshHeads and refreshSteps concurrently on client #1 before the first failure resolves.
+    const headsP = ctx.refreshHeads();
+    const stepsP = ctx.refreshSteps('c1');
+    assert.equal(inFlightOnFirst, 2);
+    releaseFirstClient();
+    const [headsRes, stepsRes] = await Promise.all([headsP, stepsP]);
+
+    assert.equal(headsRes, null);
+    assert.equal(stepsRes, null);
+    // Must count as ONE rotation (not two): client #2 can relearn the new cert and recover.
+    assert.equal(ctx.lastErrorFatal?.(), false);
+    assert.ok(ctx.client() !== null);
+    assert.ok((await ctx.refreshHeads({ force: true })) !== null);
+    assert.equal(ctx.health().ok, true);
+
+    // A genuine second rotation on client #2 still fails closed.
+    failSecond = true;
+    assert.equal(await ctx.refreshSteps('c1', { force: true }), null);
+    assert.equal(ctx.client(), null);
+    assert.equal(ctx.health().ok, false);
+    assert.equal(ctx.lastErrorFatal?.(), true);
+  });
+
+  it('re-learns a certificate rotation that hits during 404 GetConversation verification', async () => {
+    const currentDaemon = makeDaemon({ pid: 1, httpsPort: 50_001 });
+    let attempt = 0;
+    let listed = false;
+
+    const ctx = createHubContext({
+      discover: () => currentDaemon,
+      transport: () => {
+        const id = ++attempt;
+        return {
+          request: async (opts) => {
+            if (opts.path === LIST_PATH) {
+              listed = true;
+              return { status: 200, body: JSON.stringify({ conversations: [{ id: 'fresh' }] }) };
+            }
+            if (opts.path === TRAJECTORIES_PATH)
+              return { status: 200, body: JSON.stringify({ trajectorySummaries: {} }) };
+            if (opts.path === STEPS_PATH)
+              return { status: 404, body: '' };
+            if (opts.path === GET_PATH) {
+              if (id === 1)
+                throw new HubCertError(opts.host, opts.port);
+              return { status: 200, body: JSON.stringify({ id: 'fresh' }) };
+            }
+            return { status: 404, body: '' };
+          },
+        };
+      },
+      now: () => 0,
+    });
+
+    await ctx.refreshHeads();
+    assert.equal(listed, true);
+    assert.equal(await ctx.refreshSteps('fresh'), null);
+    assert.equal(ctx.lastErrorFatal?.(), false);
+    assert.ok(ctx.client() !== null);
+    assert.deepEqual(await ctx.refreshSteps('fresh', { force: true }), []);
+    assert.equal(ctx.health().ok, true);
+  });
+
+  it('recovers after a certificate rejection when a new daemon appears', async () => {
     let now = 0;
     let currentDaemon = makeDaemon({ pid: 1, httpsPort: 50_001 });
     let shouldCertFail = true;
@@ -685,9 +820,7 @@ describe('HubContext', () => {
     });
 
     assert.equal(await ctx.refreshHeads(), null);
-    assert.equal(ctx.client(), null);
-    assert.equal(ctx.health().ok, false);
-    assert.equal(ctx.lastErrorFatal?.(), true);
+    assert.ok(ctx.client() !== null);
 
     // Hub restarts with a new pid/port -> client and health recover automatically.
     shouldCertFail = false;
@@ -808,5 +941,479 @@ describe('HubContext', () => {
     assert.ok(ctx.stepsSnapshot('c1') !== null);
     assert.ok(ctx.stepsSnapshot('c3') !== null);
     assert.equal(ctx.stepsSnapshot('c2'), null);
+  });
+
+  it('loads tail-first when summary stepCount exceeds initialTailSteps, polls using maxIdx, and backfills full history on demand', async () => {
+    let now = 0;
+    const all = Array.from({ length: 250 }, (_, index) => explicitStep(index));
+    const fake = createFakeHub({
+      conversations: [{ id: 'c1' }],
+      summaries: { c1: { stepCount: 250 } },
+      steps: { c1: all },
+    });
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport: fake.transport,
+      now: () => now,
+      initialTailSteps: 50,
+    });
+
+    await ctx.refreshHeads();
+    const tail = await ctx.refreshSteps('c1', { tail: true });
+    assert.equal(tail?.length, 50);
+    assert.equal(tail?.[0].idx, 200);
+    assert.equal(tail?.[49].idx, 249);
+    assert.deepEqual(stepBodies(fake.calls).at(-1), { cascadeId: 'c1', stepOffset: 200 });
+    assert.equal(ctx.hasEarlierSteps?.('c1'), true);
+    assert.equal(ctx.stepsStartOffset?.('c1'), 200);
+
+    // Incremental poll must anchor from maxIdx + 1 (250 - 20 = 230), NOT previous.length - 20 (30).
+    all.push(explicitStep(250));
+    fake.state.summaries.c1 = { stepCount: 251 };
+    now += 1_000;
+    const updated = await ctx.refreshSteps('c1', { tail: true });
+    assert.equal(updated?.length, 51);
+    assert.equal(updated?.[0].idx, 200);
+    assert.equal(updated?.[50].idx, 250);
+    assert.deepEqual(stepBodies(fake.calls).at(-1), { cascadeId: 'c1', stepOffset: 230 });
+    assert.equal(ctx.hasEarlierSteps?.('c1'), true);
+
+    // Full backfill bypasses TTL, loads from 0, and clears hasEarlierSteps.
+    const full = await ctx.refreshSteps('c1', { full: true });
+    assert.equal(full?.length, 251);
+    assert.equal(full?.[0].idx, 0);
+    assert.deepEqual(stepBodies(fake.calls).at(-1), { cascadeId: 'c1', stepOffset: 0 });
+    assert.equal(ctx.hasEarlierSteps?.('c1'), false);
+    assert.equal(ctx.stepsStartOffset?.('c1'), 0);
+  });
+
+  it('falls back to offset 0 if initial tail-first read returns empty due to stale summary stepCount', async () => {
+    const all = Array.from({ length: 10 }, (_, index) => explicitStep(index));
+    const fake = createFakeHub({
+      conversations: [{ id: 'c1' }],
+      summaries: { c1: { stepCount: 300 } },
+      steps: { c1: all },
+    });
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport: fake.transport,
+      now: () => 0,
+      initialTailSteps: 50,
+    });
+
+    await ctx.refreshHeads();
+    const loaded = await ctx.refreshSteps('c1', { tail: true });
+    assert.equal(loaded?.length, 10);
+    assert.equal(loaded?.[0].idx, 0);
+    assert.equal(ctx.hasEarlierSteps?.('c1'), false);
+    assert.deepEqual(stepBodies(fake.calls), [
+      { cascadeId: 'c1', stepOffset: 250 },
+      { cascadeId: 'c1', stepOffset: 0 },
+    ]);
+  });
+
+  it('preserves cached tail and marks backfillTooLarge when full backfill hits HubTooLargeError', async () => {
+    let now = 0;
+    const all = Array.from({ length: 250 }, (_, index) => explicitStep(index));
+    const transport: HubTransport = {
+      request: async (opts) => {
+        const body = JSON.parse(opts.body) as RequestBody;
+        if (opts.path === LIST_PATH)
+          return { status: 200, body: JSON.stringify({ conversations: [{ id: 'c1' }] }) };
+        if (opts.path === TRAJECTORIES_PATH)
+          return { status: 200, body: JSON.stringify({ trajectorySummaries: { c1: { stepCount: all.length } } }) };
+        if (opts.path === STEPS_PATH) {
+          const offset = body.stepOffset ?? 0;
+          if (offset === 0)
+            throw new HubTooLargeError(STEPS_PATH, 64 * 1024 * 1024);
+          return { status: 200, body: JSON.stringify({ steps: all.slice(offset) }) };
+        }
+        return { status: 404, body: '' };
+      },
+    };
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport,
+      now: () => now,
+      initialTailSteps: 50,
+    });
+
+    await ctx.refreshHeads();
+    const tail = await ctx.refreshSteps('c1', { tail: true });
+    assert.equal(tail?.length, 50);
+    assert.equal(ctx.hasEarlierSteps?.('c1'), true);
+    const sigBefore = ctx.signal();
+
+    const backfill = await ctx.refreshSteps('c1', { full: true });
+    assert.equal(backfill, null);
+    assert.equal(ctx.lastStepError?.('c1')?.kind, 'too-large');
+    assert.equal(ctx.stepsSnapshot('c1')?.length, 50, 'cached tail must survive too-large backfill');
+    assert.equal(ctx.isBackfillTooLarge?.('c1'), true);
+    assert.equal(ctx.hasEarlierSteps?.('c1'), false);
+    assert.ok(ctx.signal() > sigBefore);
+
+    // Forced post-command tail refresh keeps cached tail and backfillTooLarge flag intact.
+    all.push(explicitStep(250));
+    const refreshed = await ctx.refreshSteps('c1', { tail: true, force: true });
+    assert.equal(refreshed?.length, 51);
+    assert.equal(ctx.isBackfillTooLarge?.('c1'), true);
+    assert.equal(ctx.stepsStartOffset?.('c1'), 200);
+    now += 100;
+  });
+
+  it('force: true bypasses TTL, expires heads TTL, and does not evict full history', async () => {
+    const all = Array.from({ length: 60 }, (_, index) => explicitStep(index));
+    const fake = createFakeHub({
+      conversations: [{ id: 'c1' }],
+      summaries: { c1: { stepCount: 60 } },
+      steps: { c1: all },
+    });
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport: fake.transport,
+      now: () => 0,
+      initialTailSteps: 30,
+    });
+
+    await ctx.refreshHeads();
+    await ctx.refreshSteps('c1'); // full 0..59
+    assert.equal(ctx.stepsSnapshot('c1')?.length, 60);
+    assert.equal(ctx.stepsStartOffset?.('c1'), 0);
+
+    // Within TTL (now still 0): force refresh re-reads only tail overlap without truncating 0..59.
+    all.push(explicitStep(60));
+    const refreshed = await ctx.refreshSteps('c1', { tail: true, force: true });
+    assert.equal(refreshed?.length, 61);
+    assert.equal(refreshed?.[0].idx, 0);
+    assert.deepEqual(stepBodies(fake.calls).at(-1), { cascadeId: 'c1', stepOffset: 40 });
+
+    // Heads TTL was expired by force: true.
+    const listsBefore = listCount(fake.calls);
+    await ctx.refreshHeads();
+    assert.equal(listCount(fake.calls), listsBefore + 1);
+  });
+
+  it('retains backfillTooLarge across LRU eviction and cold full-backfill errors', async () => {
+    const all = Array.from({ length: 250 }, (_, index) => explicitStep(index));
+    const small = [explicitStep(0), explicitStep(1)];
+    const transport: HubTransport = {
+      request: async (opts) => {
+        const body = JSON.parse(opts.body) as RequestBody;
+        if (opts.path === LIST_PATH) {
+          return {
+            status: 200,
+            body: JSON.stringify({ conversations: [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }] }),
+          };
+        }
+        if (opts.path === TRAJECTORIES_PATH) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              trajectorySummaries: {
+                c1: { stepCount: all.length },
+                c2: { stepCount: small.length },
+                c3: { stepCount: small.length },
+                c4: { stepCount: all.length },
+              },
+            }),
+          };
+        }
+        if (opts.path === STEPS_PATH) {
+          const offset = body.stepOffset ?? 0;
+          if ((body.cascadeId === 'c1' || body.cascadeId === 'c4') && offset === 0)
+            throw new HubTooLargeError(STEPS_PATH, 64 * 1024 * 1024);
+          const list = body.cascadeId === 'c1' || body.cascadeId === 'c4' ? all : small;
+          return { status: 200, body: JSON.stringify({ steps: list.slice(offset) }) };
+        }
+        return { status: 404, body: '' };
+      },
+    };
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport,
+      now: () => 0,
+      initialTailSteps: 50,
+      maxCachedConversations: 2,
+    });
+
+    await ctx.refreshHeads();
+    await ctx.refreshSteps('c1', { tail: true });
+    assert.equal(await ctx.refreshSteps('c1', { full: true }), null);
+    assert.equal(ctx.isBackfillTooLarge?.('c1'), true);
+
+    // Evict c1 from the 2-entry step LRU by loading c2 and c3.
+    await ctx.refreshSteps('c2', { tail: true });
+    await ctx.refreshSteps('c3', { tail: true });
+    assert.equal(ctx.stepsSnapshot('c1'), null);
+    assert.equal(ctx.isBackfillTooLarge?.('c1'), true, 'LRU eviction must not forget backfillTooLarge');
+
+    // Reloading c1 in tail mode preserves backfillTooLarge and keeps hasEarlierSteps false.
+    const reloaded = await ctx.refreshSteps('c1', { tail: true });
+    assert.equal(reloaded?.length, 50);
+    assert.equal(ctx.isBackfillTooLarge?.('c1'), true);
+    assert.equal(ctx.hasEarlierSteps?.('c1'), false);
+
+    // Cold full backfill on c4 (never cached) hitting HubTooLargeError also records backfillTooLarge.
+    assert.equal(await ctx.refreshSteps('c4', { full: true }), null);
+    assert.equal(ctx.isBackfillTooLarge?.('c4'), true);
+    const coldTail = await ctx.refreshSteps('c4', { tail: true });
+    assert.equal(coldTail?.length, 50);
+    assert.equal(ctx.isBackfillTooLarge?.('c4'), true);
+    assert.equal(ctx.hasEarlierSteps?.('c4'), false);
+  });
+
+  it('filters subagents and paginates deep root conversations in the background without dropping them on hot polls', async () => {
+    let now = 0;
+    const page2Gate = defer();
+    const listBodies: RequestBody[] = [];
+    const pages: Record<string, { conversations: Array<Record<string, unknown>>; nextPageToken?: string }> = {
+      '': {
+        conversations: [
+          { id: 'root-1', annotations: { title: 'Root 1' }, metadata: { projectId: 'p1', rootConversationId: 'root-1' } },
+          { id: 'sub-1', metadata: { projectId: 'p1', rootConversationId: 'root-1' } },
+          { id: 'sub-2', metadata: { projectId: 'p1', parentConversationId: 'root-1', rootConversationId: 'root-1' } },
+        ],
+        nextPageToken: 'tok-2',
+      },
+      'tok-2': {
+        conversations: [
+          { id: 'sub-3', metadata: { projectId: 'p1', rootConversationId: 'root-1' } },
+          { id: 'root-2', annotations: { title: 'Root 2' }, metadata: { projectId: 'p2', rootConversationId: 'root-2' } },
+        ],
+        nextPageToken: 'tok-3',
+      },
+      'tok-3': {
+        conversations: [
+          { id: 'root-3', annotations: { title: 'Root 3' }, metadata: { projectId: 'outside-of-project', rootConversationId: 'root-3' } },
+        ],
+      },
+    };
+    const transport: HubTransport = {
+      request: async (opts) => {
+        const body = opts.body.length > 0 ? JSON.parse(opts.body) as RequestBody : {};
+        if (opts.path === LIST_PATH) {
+          listBodies.push(body);
+          const token = typeof body.pageToken === 'string' ? body.pageToken : '';
+          if (token === 'tok-2')
+            await page2Gate.promise;
+          return { status: 200, body: JSON.stringify(pages[token] ?? { conversations: [] }) };
+        }
+        if (opts.path === TRAJECTORIES_PATH)
+          return { status: 200, body: JSON.stringify({ trajectorySummaries: {} }) };
+        return { status: 404, body: '' };
+      },
+    };
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport,
+      now: () => now,
+      deepListTtlMs: 60_000,
+      deepPageSize: 50,
+    });
+
+    // Hot refresh returns immediately with page 1 roots only (subagents filtered), while deep scan waits on page 2.
+    const first = await ctx.refreshHeads();
+    assert.deepEqual(first?.conversations.map(c => c.id), ['root-1']);
+    const sigAfterPage1 = ctx.signal();
+
+    // Release background deep scan and wait for it to finish and merge roots from pages 2-3.
+    page2Gate.resolve();
+    for (let i = 0; i < 50 && (ctx.headsSnapshot()?.conversations.length ?? 0) < 3; i++)
+      await new Promise(resolve => setTimeout(resolve, 2));
+
+    assert.deepEqual(ctx.headsSnapshot()?.conversations.map(c => c.id), ['root-1', 'root-2', 'root-3']);
+    assert.ok(ctx.signal() > sigAfterPage1);
+    assert.deepEqual(listBodies.slice(1), [
+      { pageToken: 'tok-2', pageSize: 50 },
+      { pageToken: 'tok-3', pageSize: 50 },
+    ]);
+
+    // Subsequent hot refresh within deepListTtlMs reuses cached deep roots without re-scanning pages 2-3.
+    now += 2_000;
+    const countBeforeHot = listBodies.length;
+    const hot = await ctx.refreshHeads();
+    assert.deepEqual(hot?.conversations.map(c => c.id), ['root-1', 'root-2', 'root-3']);
+    assert.equal(listBodies.length, countBeforeHot + 1);
+
+    // markMissing removes a deleted deep root and hot refresh does not resurrect it from deep cache.
+    ctx.markMissing('root-2');
+    now += 2_000;
+    const afterMissing = await ctx.refreshHeads();
+    assert.deepEqual(afterMissing?.conversations.map(c => c.id), ['root-1', 'root-3']);
+    assert.equal(ctx.knownMissing().has('root-2'), true);
+  });
+
+  it('stops deep pagination once targetRootConversations is reached', async () => {
+    const listTokens: string[] = [];
+    const pages: Record<string, { conversations: Array<Record<string, unknown>>; nextPageToken?: string }> = {
+      '': {
+        conversations: [{ id: 'r1', annotations: { title: 'R1' } }],
+        nextPageToken: 'p2',
+      },
+      'p2': {
+        conversations: [{ id: 'r2', annotations: { title: 'R2' } }],
+        nextPageToken: 'p3',
+      },
+      'p3': {
+        conversations: [{ id: 'r3', annotations: { title: 'R3' } }],
+      },
+    };
+    const transport: HubTransport = {
+      request: async (opts) => {
+        const body = opts.body.length > 0 ? JSON.parse(opts.body) as RequestBody : {};
+        if (opts.path === LIST_PATH) {
+          const token = typeof body.pageToken === 'string' ? body.pageToken : '';
+          listTokens.push(token);
+          return { status: 200, body: JSON.stringify(pages[token] ?? { conversations: [] }) };
+        }
+        if (opts.path === TRAJECTORIES_PATH)
+          return { status: 200, body: JSON.stringify({ trajectorySummaries: {} }) };
+        return { status: 404, body: '' };
+      },
+    };
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport,
+      now: () => 0,
+      targetRootConversations: 2,
+    });
+
+    await ctx.refreshHeads();
+    for (let i = 0; i < 50 && (ctx.headsSnapshot()?.conversations.length ?? 0) < 2; i++)
+      await new Promise(resolve => setTimeout(resolve, 2));
+
+    assert.deepEqual(ctx.headsSnapshot()?.conversations.map(c => c.id), ['r1', 'r2']);
+    assert.deepEqual(listTokens, ['', 'p2']);
+  });
+
+  it('discards stale deep scan results after a Hub daemon change mid-scan', async () => {
+    let currentDaemon = makeDaemon({ pid: 100 });
+    const page2Started = defer();
+    const page2Gate = defer();
+    let page2Calls = 0;
+    const transport: HubTransport = {
+      request: async (opts) => {
+        const body = opts.body.length > 0 ? JSON.parse(opts.body) as RequestBody : {};
+        if (opts.path === LIST_PATH) {
+          const token = typeof body.pageToken === 'string' ? body.pageToken : '';
+          if (currentDaemon.pid === 100 && token === '') {
+            return {
+              status: 200,
+              body: JSON.stringify({
+                conversations: [{ id: 'd1-r1', annotations: { title: 'D1 R1' } }],
+                nextPageToken: 'p2',
+              }),
+            };
+          }
+          if (token === 'p2') {
+            page2Calls++;
+            page2Started.resolve();
+            await page2Gate.promise;
+            return {
+              status: 200,
+              body: JSON.stringify({
+                conversations: [{ id: 'd1-r2', annotations: { title: 'D1 R2' } }],
+              }),
+            };
+          }
+          return {
+            status: 200,
+            body: JSON.stringify({ conversations: [{ id: 'd2-r1', annotations: { title: 'D2 R1' } }] }),
+          };
+        }
+        if (opts.path === TRAJECTORIES_PATH)
+          return { status: 200, body: JSON.stringify({ trajectorySummaries: {} }) };
+        return { status: 404, body: '' };
+      },
+    };
+    let now = 0;
+    const ctx = createHubContext({
+      discover: () => currentDaemon,
+      transport,
+      now: () => now,
+    });
+
+    await ctx.refreshHeads();
+    await Promise.race([
+      page2Started.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('deep scan did not start')), 50)),
+    ]);
+    assert.equal(page2Calls, 1);
+
+    // Switch daemon while deep scan for pid 100 is still in flight.
+    now += 10_000;
+    currentDaemon = makeDaemon({ pid: 200, httpsPort: 50_999, csrfToken: 'tok-2' });
+    await ctx.refreshHeads();
+    page2Gate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // Old daemon's deep scan must not pollute the new daemon's heads.
+    assert.deepEqual(ctx.headsSnapshot()?.conversations.map(c => c.id), ['d2-r1']);
+  });
+
+  it('keeps partial deep roots on cold scan failure and retries after deepRetryMs', async () => {
+    let now = 0;
+    let failPage3 = true;
+    let page3Calls = 0;
+    const firstPage3 = defer();
+    const transport: HubTransport = {
+      request: async (opts) => {
+        const body = opts.body.length > 0 ? JSON.parse(opts.body) as RequestBody : {};
+        if (opts.path === LIST_PATH) {
+          const token = typeof body.pageToken === 'string' ? body.pageToken : '';
+          if (token === '') {
+            return {
+              status: 200,
+              body: JSON.stringify({ conversations: [{ id: 'r1' }], nextPageToken: 'p2' }),
+            };
+          }
+          if (token === 'p2') {
+            return {
+              status: 200,
+              body: JSON.stringify({ conversations: [{ id: 'r2' }], nextPageToken: 'p3' }),
+            };
+          }
+          if (token === 'p3') {
+            page3Calls++;
+            firstPage3.resolve();
+            if (failPage3)
+              return { status: 400, body: 'boom' };
+            return { status: 200, body: JSON.stringify({ conversations: [{ id: 'r3' }] }) };
+          }
+        }
+        if (opts.path === TRAJECTORIES_PATH)
+          return { status: 200, body: JSON.stringify({ trajectorySummaries: {} }) };
+        return { status: 404, body: '' };
+      },
+    };
+    const ctx = createHubContext({
+      discover: () => makeDaemon(),
+      transport,
+      now: () => now,
+      deepListTtlMs: 60_000,
+      deepRetryMs: 5_000,
+    });
+
+    await ctx.refreshHeads();
+    await firstPage3.promise;
+    await new Promise(resolve => setTimeout(resolve, 5));
+
+    // Partial result from p2 is preserved even though p3 failed.
+    assert.deepEqual(ctx.headsSnapshot()?.conversations.map(c => c.id), ['r1', 'r2']);
+
+    // Before deepRetryMs expires, hot polls do not re-trigger deep scan.
+    now += 2_000;
+    await ctx.refreshHeads();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(page3Calls, 1);
+
+    // After deepRetryMs expires, deep scan retries and finishes with r3.
+    failPage3 = false;
+    now += 5_000;
+    await ctx.refreshHeads();
+    for (let i = 0; i < 50 && (ctx.headsSnapshot()?.conversations.length ?? 0) < 3; i++)
+      await new Promise(resolve => setTimeout(resolve, 2));
+
+    assert.deepEqual(ctx.headsSnapshot()?.conversations.map(c => c.id), ['r1', 'r2', 'r3']);
   });
 });

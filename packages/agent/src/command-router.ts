@@ -294,7 +294,7 @@ async function dispatchCommand(
         }
       }
       const result = await withRaiseFallback(cdpBridge, commandId, ide, () =>
-        commandExecutor.newChat(payload.commandId!, { section: payload.section }));
+        commandExecutor.newChat(payload.commandId!, { section: payload.section, windowId: payload.windowId }));
       done(result);
       return;
     }

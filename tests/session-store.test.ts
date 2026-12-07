@@ -349,4 +349,87 @@ describe('SessionStore', () => {
     assert.equal(store.readSession('agent-c', 's-orphan', 'codebuddy-insiders'), null);
     assert.equal(store.readSessionSeq('agent-c', 's-orphan', 'codebuddy-insiders'), null);
   });
+
+  it('persists remoteEarlier and earlierUnavailable across store reopen, preserves them on append, and migrates pre-existing DBs', () => {
+    const msg = (id: string, flatIndex: number): ChatElement => ({ type: 'assistant', id, flatIndex, text: id });
+    store.writeSession('agent-a', 's-tail', [msg('m200', 0), msg('m201', 1)], 'antigravity', 0, {
+      remoteEarlier: true,
+    });
+    assert.deepEqual(store.readSessionHistoryState('agent-a', 's-tail', 'antigravity'), {
+      seq: 0,
+      remoteEarlier: true,
+      earlierUnavailable: undefined,
+    });
+
+    // appendMessages preserves remoteEarlier.
+    store.appendMessages('agent-a', 's-tail', [msg('m202', 2)], 'antigravity', 1);
+    assert.deepEqual(store.readSessionHistoryState('agent-a', 's-tail', 'antigravity'), {
+      seq: 1,
+      remoteEarlier: true,
+      earlierUnavailable: undefined,
+    });
+
+    // Cap hit persists earlierUnavailable and clears remoteEarlier.
+    store.writeSession('agent-a', 's-tail', [msg('m200', 0), msg('m201', 1), msg('m202', 2)], 'antigravity', 0, {
+      remoteEarlier: false,
+      earlierUnavailable: 'too_large',
+    });
+    const dbFile = join(dir, 'sessions.sqlite');
+    store.close();
+    store = new SessionStore(dbFile);
+    assert.deepEqual(store.readSessionHistoryState('agent-a', 's-tail', 'antigravity'), {
+      seq: 0,
+      remoteEarlier: false,
+      earlierUnavailable: 'too_large',
+    });
+
+    // Full backfill clears both flags.
+    store.writeSession('agent-a', 's-tail', [msg('m0', 0), msg('m200', 1)], 'antigravity', 0, {
+      remoteEarlier: false,
+    });
+    assert.deepEqual(store.readSessionHistoryState('agent-a', 's-tail', 'antigravity'), {
+      seq: 0,
+      remoteEarlier: false,
+      earlierUnavailable: undefined,
+    });
+  });
+
+  it('migrates pre-existing session_seq table idempotently without losing last_seq', async () => {
+    const { loadBetterSqlite3 } = await import('../packages/server/src/load-sqlite.js');
+    const Database = loadBetterSqlite3();
+    const legacyPath = join(dir, 'legacy.sqlite');
+    const raw = new Database(legacyPath);
+    raw.exec(`
+      CREATE TABLE session_seq (
+        agent_id TEXT NOT NULL,
+        ide TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        last_seq INTEGER NOT NULL,
+        PRIMARY KEY (agent_id, ide, session_id)
+      );
+      INSERT INTO session_seq (agent_id, ide, session_id, last_seq)
+      VALUES ('agent-legacy', 'antigravity', 's-old', 7);
+    `);
+    raw.close();
+
+    const migrated = new SessionStore(legacyPath);
+    try {
+      assert.deepEqual(migrated.readSessionHistoryState('agent-legacy', 's-old', 'antigravity'), {
+        seq: 7,
+        remoteEarlier: false,
+        earlierUnavailable: undefined,
+      });
+      migrated.writeSession('agent-legacy', 's-old', [
+        { type: 'assistant', id: 'm1', flatIndex: 0, text: 'hi' },
+      ], 'antigravity', 8, { remoteEarlier: true });
+      assert.deepEqual(migrated.readSessionHistoryState('agent-legacy', 's-old', 'antigravity'), {
+        seq: 8,
+        remoteEarlier: true,
+        earlierUnavailable: undefined,
+      });
+    }
+    finally {
+      migrated.close();
+    }
+  });
 });

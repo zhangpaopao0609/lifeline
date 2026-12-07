@@ -4,7 +4,6 @@ import type {
   HumanMessage,
   NotificationElement,
   Questionnaire,
-  RunCommand,
   ToolCallElement,
 } from '../packages/protocol/src/index.js';
 import assert from 'node:assert/strict';
@@ -102,7 +101,7 @@ describe('mapSteps', () => {
     assert.ok(text.endsWith(TRUNCATION_MARK));
   });
 
-  it('maps a run command to a RunCommand with truncated output', () => {
+  it('maps a run command to a tool row with command summary and truncated details so it folds like Cursor and CodeBuddy', () => {
     const out = mapSteps([{
       ...fixtures.runCommand,
       runCommand: {
@@ -110,15 +109,17 @@ describe('mapSteps', () => {
         combinedOutput: { full: 'x'.repeat(5000) },
       },
     }]);
-    const row = out.messages[0] as RunCommand;
-    assert.equal(row.type, 'run_command');
+    const row = out.messages[0] as ToolCallElement;
+    assert.equal(row.type, 'tool');
     assert.equal(row.id, 'call_run_1');
     assert.equal(row.toolCallId, 'call_run_1');
-    assert.equal(row.command, 'echo hi');
-    assert.equal(row.description, 'run_command');
-    assert.deepEqual(row.actions, []);
-    assert.equal(row.candidates.length, 4096);
-    assert.ok(row.candidates.endsWith(TRUNCATION_MARK));
+    assert.equal(row.toolName, 'run_command');
+    assert.equal(row.action, 'Run command');
+    assert.equal(row.status, 'completed');
+    assert.equal(row.summaryText, 'echo hi');
+    assert.ok(row.details.startsWith('$ echo hi\n'));
+    assert.equal(row.details.length, 4096);
+    assert.ok(row.details.endsWith(TRUNCATION_MARK));
 
     assert.equal(out.headers[0].role, 'tool');
     assert.equal(out.headers[0].complete, true);
@@ -210,6 +211,17 @@ describe('mapSteps', () => {
     const title = (long.messages[0] as NotificationElement).title;
     assert.equal(title.length, 2000);
     assert.ok(title.endsWith(TRUNCATION_MARK));
+
+    const nested = mapSteps([{
+      ...fixtures.errorMessage,
+      errorMessage: {
+        error: {
+          userErrorMessage: 'Agent execution terminated due to error.',
+          shortError: 'upstream timeout',
+        },
+      },
+    }]);
+    assert.equal((nested.messages[0] as NotificationElement).title, 'Agent execution terminated due to error.');
   });
 
   it('maps a single ask_question to a questionnaire, not a chat bubble', () => {
@@ -457,9 +469,143 @@ describe('mapSteps', () => {
     assert.deepEqual(out.messages.map(m => m.id), ['call_view_1', 'call_view_1:2', 'step:3', 'step:4', 'step:7']);
     assert.equal((out.messages[2] as HumanMessage).text, 'look at this');
     assert.equal((out.messages[3] as HumanMessage).text, '[attachment]');
-    assert.equal((out.messages[4] as RunCommand).description, 'Run command (exit 1)');
+    assert.equal((out.messages[4] as ToolCallElement).action, 'Run command (exit 1)');
     assert.equal(out.approvals.length, 1);
     assert.equal(out.approvals[0].interaction?.kind, 'run_command');
     assert.equal(out.approvals[0].description, 'rm -rf /tmp/x');
+  });
+
+  it('routes WAITING/PENDING USER_INPUT steps into queuedInputs instead of timeline messages', () => {
+    const doneUser: HubStep = {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 0,
+      userInput: { items: [{ text: 'first turn' }] },
+    };
+    const waitingUser: HubStep = {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      idx: 4,
+      userInput: { items: [{ text: 'queued one' }] },
+    };
+    const pendingUser: HubStep = {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_PENDING',
+      idx: 5,
+      userInput: { items: [{ text: 'queued two' }] },
+    };
+    const runningUser: HubStep = {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      idx: 6,
+      userInput: { items: [{ text: 'active turn' }] },
+    };
+
+    const out = mapSteps([doneUser, waitingUser, pendingUser, runningUser], { conversationId: 'conv-q' });
+
+    assert.deepEqual(out.messages.map(m => m.id), ['step:0', 'step:6']);
+    assert.deepEqual(out.headers.map(h => h.messageId), ['step:0', 'step:6']);
+    assert.deepEqual(out.queuedInputs, [
+      { id: 'step:4', text: 'queued one' },
+      { id: 'step:5', text: 'queued two' },
+    ]);
+    assert.equal(out.waiting, false);
+  });
+
+  it('propagates isFreeform / is_freeform on ask_question options', () => {
+    const askStep: HubStep = {
+      type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      idx: 2,
+      metadata: { sourceTrajectoryStepInfo: { trajectoryId: 't1', stepIndex: 2 } },
+      requestedInteraction: {
+        askQuestion: {
+          questions: [{
+            question: 'Pick or write',
+            options: [
+              { id: '1', text: 'A' },
+              { id: 'other', text: 'Other', isFreeform: true },
+              { id: 'other2', text: 'Custom', is_freeform: true },
+            ],
+          }],
+        },
+      },
+    };
+    const out = mapSteps([askStep], { conversationId: 'conv-f' });
+    assert.deepEqual(
+      out.questionnaire?.questions[0].options.map(o => ({ id: o.optionId, isFreeform: o.isFreeform })),
+      [
+        { id: '1', isFreeform: false },
+        { id: 'other', isFreeform: true },
+        { id: 'other2', isFreeform: true },
+      ],
+    );
+  });
+
+  it('omits tool and run_command timeline entries when includeProcess is false while keeping human, assistant, errors, queuedInputs, approvals and questionnaire', () => {
+    const queuedUser: HubStep = {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_WAITING',
+      idx: 10,
+      userInput: { items: [{ text: 'queued follow-up' }] },
+    };
+    const out = mapSteps([
+      fixtures.userInput,
+      fixtures.viewFile,
+      fixtures.codeAction,
+      fixtures.runCommand,
+      fixtures.generic,
+      fixtures.plannerResponse,
+      fixtures.errorMessage,
+      fixtures.runCommandWaiting,
+      fixtures.askQuestion,
+      queuedUser,
+    ], { conversationId: 'conv-clean', includeProcess: false });
+
+    assert.deepEqual(out.messages.map(m => m.type), ['human', 'assistant', 'notification']);
+    assert.deepEqual(out.headers.map(h => h.role), ['human', 'assistant', 'assistant']);
+    assert.equal(out.approvals.length, 1);
+    assert.equal(out.approvals[0].interaction?.kind, 'run_command');
+    assert.ok(out.questionnaire);
+    assert.deepEqual(out.queuedInputs, [{ id: 'step:10', text: 'queued follow-up' }]);
+    assert.equal(out.waiting, true);
+  });
+
+  it('extracts Hub 2.37 absolutePathUri and nested edit absoluteUri and skips UI bookkeeping tools', () => {
+    const viewUri: HubStep = {
+      type: 'CORTEX_STEP_TYPE_VIEW_FILE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 1,
+      metadata: { toolCall: { id: 'call_v', name: 'read_file' } },
+      viewFile: { absolutePathUri: 'file:///Users/dev/repo/SKILL.md', content: 'body' },
+    };
+    const editUri: HubStep = {
+      type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 2,
+      metadata: { toolCall: { id: 'call_e', name: 'edit_file' } },
+      codeAction: { actionResult: { edit: { absoluteUri: 'file:///Users/dev/repo/app.ts' } } },
+    };
+    const focusStep: HubStep = {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 3,
+      metadata: { toolCall: { id: 'call_f', name: 'update_focus' } },
+      generic: { args: { focus: 'Investigating' } },
+    };
+    const stepsStep: HubStep = {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 4,
+      metadata: { toolCall: { id: 'call_s', name: 'update_steps' } },
+      generic: { args: { steps: [] } },
+    };
+
+    const out = mapSteps([viewUri, editUri, focusStep, stepsStep], { includeProcess: true });
+    assert.equal(out.messages.length, 2);
+    const [viewRow, editRow] = out.messages as ToolCallElement[];
+    assert.equal(viewRow.filename, '/Users/dev/repo/SKILL.md');
+    assert.equal(viewRow.action, 'Read /Users/dev/repo/SKILL.md');
+    assert.equal(editRow.filename, '/Users/dev/repo/app.ts');
   });
 });

@@ -2,11 +2,11 @@ import type { HubClient, HubInteractionPayload } from '../packages/agent/src/dri
 import type { HubInteraction, QuestionAnswer } from '../packages/protocol/src/index.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { HubAuthError, HubNotFoundError } from '../packages/agent/src/drivers/antigravity/client.js';
+import { HubAuthError, HubCertError, HubNotFoundError } from '../packages/agent/src/drivers/antigravity/client.js';
 import { HubExecutor } from '../packages/agent/src/drivers/antigravity/executor.js';
 
 interface FakeClient {
-  createConversation: () => Promise<string>;
+  createConversation: (opts?: { projectId?: string }) => Promise<string>;
   sendMessage: (cascadeId: string, text: string) => Promise<void>;
   cancel: (cascadeId: string) => Promise<void>;
   handleInteraction: (cascadeId: string, interaction: HubInteractionPayload) => Promise<void>;
@@ -14,13 +14,16 @@ interface FakeClient {
 
 interface HarnessCalls {
   created: number;
+  createdOpts: Array<{ projectId?: string } | undefined>;
   sent: Array<{ cascadeId: string; text: string }>;
   cancelled: string[];
   interactions: Array<{ cascadeId: string; interaction: HubInteractionPayload }>;
   invalidate: Array<string | undefined>;
   refreshSteps: string[];
+  refreshStepOpts: Array<{ tail?: boolean; full?: boolean; force?: boolean } | undefined>;
   refreshHeads: number;
   markMissing: string[];
+  certErrors: HubCertError[];
   setActive: Array<string | null>;
   runtimeActive: Array<string | null>;
 }
@@ -42,20 +45,24 @@ function createHarness(opts: HarnessOptions = {}): {
 } {
   const calls: HarnessCalls = {
     created: 0,
+    createdOpts: [],
     sent: [],
     cancelled: [],
     interactions: [],
     invalidate: [],
     refreshSteps: [],
+    refreshStepOpts: [],
     refreshHeads: 0,
     markMissing: [],
+    certErrors: [],
     setActive: [],
     runtimeActive: [],
   };
 
   const fakeClient: FakeClient = {
-    createConversation: async () => {
+    createConversation: async (createOpts) => {
       calls.created += 1;
+      calls.createdOpts.push(createOpts);
       return opts.createId ?? 'new-1';
     },
     sendMessage: async (cascadeId, text) => {
@@ -82,8 +89,9 @@ function createHarness(opts: HarnessOptions = {}): {
     invalidate: (cid?: string) => {
       calls.invalidate.push(cid);
     },
-    refreshSteps: async (cid: string) => {
+    refreshSteps: async (cid: string, refreshOpts?: { tail?: boolean; full?: boolean; force?: boolean }) => {
       calls.refreshSteps.push(cid);
+      calls.refreshStepOpts.push(refreshOpts);
       return [];
     },
     refreshHeads: async () => {
@@ -92,6 +100,9 @@ function createHarness(opts: HarnessOptions = {}): {
     },
     markMissing: (cid: string) => {
       calls.markMissing.push(cid);
+    },
+    reportCertError: (_client: HubClient, err: HubCertError) => {
+      calls.certErrors.push(err);
     },
   };
 
@@ -153,8 +164,9 @@ describe('HubExecutor.sendMessage', () => {
 
     assert.deepEqual(result, { commandId: 'c1', ok: true });
     assert.deepEqual(h.calls.sent, [{ cascadeId: 'conv-1', text: 'hello' }]);
-    assert.deepEqual(h.calls.invalidate, ['conv-1']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['conv-1']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
     assert.equal(h.calls.refreshHeads, 0);
     assert.equal(h.calls.created, 0);
   });
@@ -169,8 +181,9 @@ describe('HubExecutor.sendMessage', () => {
     assert.deepEqual(h.calls.setActive, ['new-7']);
     assert.deepEqual(h.calls.runtimeActive, ['new-7']);
     assert.deepEqual(h.calls.sent, [{ cascadeId: 'new-7', text: 'first' }]);
-    assert.deepEqual(h.calls.invalidate, ['new-7']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['new-7']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
     assert.equal(h.calls.refreshHeads, 1);
     assert.equal(h.active(), 'new-7');
   });
@@ -203,8 +216,9 @@ describe('HubExecutor.stop', () => {
 
     assert.deepEqual(result, { commandId: 'c1', ok: true });
     assert.deepEqual(h.calls.cancelled, ['conv-1']);
-    assert.deepEqual(h.calls.invalidate, ['conv-1']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['conv-1']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
   });
 
   it('prefers explicit composerId over mutable active state on stop', async () => {
@@ -239,8 +253,9 @@ describe('HubExecutor.newChat', () => {
     assert.equal(h.calls.created, 1);
     assert.deepEqual(h.calls.setActive, ['conv-2']);
     assert.deepEqual(h.calls.runtimeActive, ['conv-2']);
-    assert.deepEqual(h.calls.invalidate, ['conv-2']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['conv-2']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
     assert.equal(h.calls.refreshHeads, 1);
     assert.equal(h.active(), 'conv-2');
   });
@@ -296,8 +311,9 @@ describe('HubExecutor approvals', () => {
       cascadeId: 'conv-1',
       interaction: { trajectoryId: 'traj-1', stepIndex: 4, permission: { allow: true } },
     }]);
-    assert.deepEqual(h.calls.invalidate, ['conv-1']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['conv-1']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
   });
 
   it('denies a permission interaction on reject', async () => {
@@ -440,8 +456,9 @@ describe('HubExecutor.clickAction ask_question', () => {
         },
       },
     }]);
-    assert.deepEqual(h.calls.invalidate, ['conv-1']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['conv-1']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
   });
 
   it('rejects an incomplete answer set before calling the Hub', async () => {
@@ -487,8 +504,9 @@ describe('HubExecutor.clickAction ask_question', () => {
         askQuestion: { cancelled: true },
       },
     }]);
-    assert.deepEqual(h.calls.invalidate, ['conv-1']);
+    assert.deepEqual(h.calls.invalidate, []);
     assert.deepEqual(h.calls.refreshSteps, ['conv-1']);
+    assert.deepEqual(h.calls.refreshStepOpts, [{ tail: true, force: true }]);
   });
 
   it('rejects hub:submit without answers before calling the Hub', async () => {
@@ -500,34 +518,59 @@ describe('HubExecutor.clickAction ask_question', () => {
     assert.deepEqual(h.calls.interactions, []);
   });
 
-  it('rejects a free-text answer instead of sending an empty option list', async () => {
+  it('submits a trimmed write-in answer (and clears selectedOptionIds on single-select)', async () => {
     const h = createHarness({ active: 'conv-1' });
 
     const result = await h.ex.clickAction('c1', 'hub:submit', '提交', {
       interaction: askInteraction(),
-      answers: [{ question: 'Which?', selectedOptionIds: [], writeInResponse: 'custom' }],
+      answers: [{ question: 'Which?', selectedOptionIds: ['a'], isMultiSelect: false, writeInResponse: '  custom  ' }],
     });
 
-    assert.deepEqual(result, {
-      commandId: 'c1',
-      ok: false,
-      error: 'free-text/skip answers are not supported yet',
-    });
-    assert.deepEqual(h.calls.interactions, []);
+    assert.equal(result.ok, true);
+    assert.deepEqual(h.calls.interactions, [{
+      cascadeId: 'conv-1',
+      interaction: {
+        trajectoryId: 'traj-1',
+        stepIndex: 9,
+        askQuestion: {
+          responses: [{ question: 'Which?', isMultiSelect: false, selectedOptionIds: [], writeInResponse: 'custom' }],
+        },
+      },
+    }]);
   });
 
-  it('rejects a skipped answer instead of sending an empty option list', async () => {
+  it('submits multi-select picks alongside writeInResponse and supports per-question skipped in mixed questionnaires', async () => {
+    const h = createHarness({ active: 'conv-1', questionCount: 3 });
+
+    const result = await h.ex.clickAction('c1', 'hub:submit', '提交', {
+      interaction: askInteraction(),
+      answers: [
+        { question: 'Q1?', selectedOptionIds: ['1'], isMultiSelect: false },
+        { question: 'Q2?', selectedOptionIds: ['zh'], isMultiSelect: true, writeInResponse: '  extra  ' },
+        { question: 'Q3?', selectedOptionIds: ['x'], isMultiSelect: false, writeInResponse: 'ignored', skipped: true },
+      ],
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(h.calls.interactions[0]?.interaction.askQuestion?.responses, [
+      { question: 'Q1?', isMultiSelect: false, selectedOptionIds: ['1'] },
+      { question: 'Q2?', isMultiSelect: true, selectedOptionIds: ['zh'], writeInResponse: 'extra' },
+      { question: 'Q3?', isMultiSelect: false, selectedOptionIds: [], skipped: true },
+    ]);
+  });
+
+  it('still rejects a whitespace-only writeInResponse when no options are selected and not skipped', async () => {
     const h = createHarness({ active: 'conv-1' });
 
     const result = await h.ex.clickAction('c1', 'hub:submit', '提交', {
       interaction: askInteraction(),
-      answers: [{ question: 'Which?', selectedOptionIds: [], skipped: true }],
+      answers: [{ question: 'Which?', selectedOptionIds: [], writeInResponse: '   ' }],
     });
 
     assert.deepEqual(result, {
       commandId: 'c1',
       ok: false,
-      error: 'free-text/skip answers are not supported yet',
+      error: 'answer all questions before submitting',
     });
     assert.deepEqual(h.calls.interactions, []);
   });
@@ -687,6 +730,16 @@ describe('HubExecutor error mapping', () => {
     assert.deepEqual(result, { commandId: 'c1', ok: false, error: 'Not connected to Antigravity Hub' });
   });
 
+  it('reports HubCertError to context for one-time rotation recovery and returns disconnected', async () => {
+    const certErr = new HubCertError('127.0.0.1', 50_001);
+    const h = createHarness({ active: 'conv-1', sendError: certErr });
+
+    const result = await h.ex.sendMessage('c1', 'hello');
+
+    assert.deepEqual(result, { commandId: 'c1', ok: false, error: 'Not connected to Antigravity Hub' });
+    assert.deepEqual(h.calls.certErrors, [certErr]);
+  });
+
   it('maps HubNotFoundError to session not found and marks the conversation missing', async () => {
     const h = createHarness({ active: 'conv-1', sendError: new HubNotFoundError('/steps') });
 
@@ -726,5 +779,18 @@ describe('HubExecutor error mapping', () => {
     const result = await h.ex.sendMessage('c1', 'hello');
 
     assert.deepEqual(result, { commandId: 'c1', ok: false, error: 'boom' });
+  });
+
+  it('passes projectId from hub:project:<id> windowId on newChat and omits it for hub / hub:ws:', async () => {
+    const h = createHarness({ createId: 'new-in-proj' });
+
+    const r1 = await h.ex.newChat('c1', { windowId: 'hub:project:proj-123' });
+    const r2 = await h.ex.newChat('c2', { windowId: 'hub' });
+    const r3 = await h.ex.newChat('c3', { windowId: 'hub:ws:/tmp/solo' });
+
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(r3.ok, true);
+    assert.deepEqual(h.calls.createdOpts, [{ projectId: 'proj-123' }, undefined, undefined]);
   });
 });

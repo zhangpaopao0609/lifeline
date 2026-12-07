@@ -1046,4 +1046,52 @@ describe('ContentLiveRuntime online source switch (legacy -> jsonl)', () => {
     assert.equal(rec.full[1].seq, 0);
     assert.deepEqual(rec.full[1].messages.map(m => m.id), ['m1', 'm2']);
   });
+
+  it('propagates hasMore and earlierUnavailable meta on onSessionFull across sourceKey transitions', () => {
+    let sourceKey = 'partial:200';
+    let hasEarlier = true;
+    let unavailable: 'too_large' | undefined;
+    let signal = 1;
+    const headers: MessageHeader[] = [{ messageId: 'm200', role: 'human', createdAt: 1, complete: true }];
+    const elements: ChatElement[] = [{ type: 'human', id: 'm200', flatIndex: 0, text: 'tail', mentions: [] }];
+    const stub: ContentSource = {
+      ...makeStubSource({
+        has: () => true,
+        changeSignal: () => signal,
+        readIndex: () => headers,
+        projectSession: () => elements,
+        bodySignal: () => `${sourceKey}:${headers.length}`,
+      }),
+      sessionSourceKey: () => sourceKey,
+      hasEarlierHistory: () => hasEarlier,
+      earlierUnavailableReason: () => unavailable,
+    };
+    const fullCalls: Array<{ hasMore?: boolean; earlierUnavailable?: 'too_large' }> = [];
+    const rt = new ContentLiveRuntime(stub, {
+      onIndex() {},
+      onSessionFull(_sessionId, _messages, _ide, _seq, meta) {
+        fullCalls.push({ hasMore: meta?.hasMore, earlierUnavailable: meta?.earlierUnavailable });
+      },
+      onSessionAppend() {},
+    });
+
+    rt.setActiveSession('s1');
+    rt.tick();
+    assert.deepEqual(fullCalls, [{ hasMore: true, earlierUnavailable: undefined }]);
+
+    // Backfill hits cap -> sourceKey flips -> authoritative full with earlierUnavailable.
+    sourceKey = 'partial-cap:200';
+    hasEarlier = false;
+    unavailable = 'too_large';
+    signal = 2;
+    rt.tick();
+    assert.deepEqual(fullCalls[1], { hasMore: false, earlierUnavailable: 'too_large' });
+
+    // Full history loaded -> sourceKey flips -> authoritative full without hasMore or cap.
+    sourceKey = 'full';
+    unavailable = undefined;
+    signal = 3;
+    rt.tick();
+    assert.deepEqual(fullCalls[2], { hasMore: undefined, earlierUnavailable: undefined });
+  });
 });

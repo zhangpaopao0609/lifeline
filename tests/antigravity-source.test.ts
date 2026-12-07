@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { antigravityDriver } from '../packages/agent/src/drivers/antigravity/driver.js';
 import { AntigravitySource, HubNotReadyError } from '../packages/agent/src/drivers/antigravity/source.js';
 
 interface FakeState {
@@ -150,10 +151,42 @@ describe('AntigravitySource.listSessions', () => {
     assert.equal(metas[2].isSubagent, false);
 
     assert.equal(metas[3].ref.sessionId, 'conv-3');
-    assert.equal(metas[3].title, 'conv-3');
+    assert.equal(metas[3].title, 'Untitled Conversation');
     assert.equal(metas[3].createdAt, Date.parse('2026-12-04T08:00:00.000Z'));
     assert.equal(metas[3].lastUpdatedAt, Date.parse('2026-12-04T08:30:00.000Z'));
     assert.equal(metas[3].messageCount, 2);
+  });
+
+  it('uses trajectory summary title and excludes subagent conversations and trajectories', () => {
+    const { context } = createFakeContext({
+      heads: heads([
+        conversation('root-1', {
+          annotations: { title: 'Root' },
+          metadata: { rootConversationId: 'root-1' },
+        }),
+        conversation('sub-list', {
+          state: { summary: 'sub prompt' },
+          metadata: { rootConversationId: 'root-1' },
+        }),
+      ], {
+        'traj-root': {
+          stepCount: 10,
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          summary: 'Niche Website Market Research',
+        },
+        'traj-sub': {
+          stepCount: 5,
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          trajectoryMetadata: { nestingDepth: 1, parentConversationId: 'root-1' },
+        },
+      }),
+    });
+
+    const metas = new AntigravitySource(context).listSessions();
+    assert.deepEqual(metas.map(m => ({ id: m.ref.sessionId, title: m.title })), [
+      { id: 'root-1', title: 'Root' },
+      { id: 'traj-root', title: 'Niche Website Market Research' },
+    ]);
   });
 
   it('maps CASCADE_RUN_STATUS_* from summary-only sessions', () => {
@@ -170,7 +203,7 @@ describe('AntigravitySource.listSessions', () => {
     assert.deepEqual(metas.map(meta => meta.status), ['generating', 'idle', 'completed']);
   });
 
-  it('falls back to the id and truncates a long title to 120 characters', () => {
+  it('falls back to Untitled Conversation and truncates a long title to 120 characters', () => {
     const longTitle = 'x'.repeat(200);
     const { context } = createFakeContext({
       heads: heads([
@@ -183,7 +216,7 @@ describe('AntigravitySource.listSessions', () => {
 
     assert.equal(metas[0].title.length, 120);
     assert.equal(metas[0].title, longTitle.slice(0, 120));
-    assert.equal(metas[1].title, 'no-title');
+    assert.equal(metas[1].title, 'Untitled Conversation');
   });
 
   it('does not split a surrogate pair when truncating a title', () => {
@@ -496,5 +529,57 @@ describe('AntigravitySource sync contract', () => {
     source.close();
 
     assert.notEqual(source.readIndex('conv-1'), headers);
+  });
+
+  it('exposes hasEarlierHistory, earlierUnavailableReason, and sessionSourceKey across partial -> full / capped transitions', () => {
+    let startOffset = 200;
+    let tooLarge = false;
+    const { context, state } = createFakeContext();
+    context.stepsStartOffset = () => startOffset;
+    context.hasEarlierSteps = () => startOffset > 0 && !tooLarge;
+    context.isBackfillTooLarge = () => tooLarge;
+    state.steps.set('conv-1', [userStep('hello')]);
+    const source = new AntigravitySource(context);
+
+    assert.equal(source.hasEarlierHistory('conv-1'), true);
+    assert.equal(source.earlierUnavailableReason('conv-1'), undefined);
+    assert.equal(source.sessionSourceKey('conv-1'), 'partial:200');
+
+    tooLarge = true;
+    assert.equal(source.hasEarlierHistory('conv-1'), false);
+    assert.equal(source.earlierUnavailableReason('conv-1'), 'too_large');
+    assert.equal(source.sessionSourceKey('conv-1'), 'partial-cap:200');
+
+    tooLarge = false;
+    startOffset = 0;
+    assert.equal(source.hasEarlierHistory('conv-1'), false);
+    assert.equal(source.earlierUnavailableReason('conv-1'), undefined);
+    assert.equal(source.sessionSourceKey('conv-1'), 'full');
+  });
+
+  it('omits tool and run_command entries when includeProcess is false and tags sessionSourceKey', () => {
+    const { context, state } = createFakeContext();
+    state.steps.set('conv-1', [
+      userStep('hello'),
+      toolStep('CORTEX_STEP_STATUS_DONE'),
+      {
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        runCommand: { commandLine: 'ls -la' },
+        metadata: { toolCall: { id: 'run-1', name: 'run_command' } },
+      },
+      plannerStep('done'),
+    ]);
+
+    const source = new AntigravitySource(context, { includeProcess: false });
+    assert.deepEqual(source.readIndex('conv-1').map(h => h.role), ['human', 'assistant']);
+    assert.deepEqual(source.projectSession('conv-1').map(m => m.type), ['human', 'assistant']);
+    assert.equal(source.sessionSourceKey('conv-1'), 'full:no-process');
+
+    // Verify antigravityDriver.openDiskAdapter actually forwards includeProcess.
+    const fromDriverFalse = antigravityDriver.openDiskAdapter({ includeProcess: false });
+    const fromDriverTrue = antigravityDriver.openDiskAdapter({ includeProcess: true });
+    assert.ok(fromDriverFalse?.sessionSourceKey?.('c1').endsWith(':no-process'));
+    assert.equal(fromDriverTrue?.sessionSourceKey?.('c1').endsWith(':no-process'), false);
   });
 });

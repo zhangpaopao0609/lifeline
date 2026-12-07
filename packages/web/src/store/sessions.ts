@@ -163,6 +163,8 @@ export interface PageMeta {
   nextBefore?: number;
   /** Timestamp of the last page request (0 = no in-flight request). */
   loadingAt: number;
+  /** Earlier history could not be fetched (e.g. Hub GetConversationSteps > 64 MiB). */
+  earlierUnavailable?: 'too_large';
 }
 
 interface SessionsStore {
@@ -208,6 +210,8 @@ interface SessionsStore {
   echoPendingSend: (text: string, commandId: string, key: string, attachments?: MessageAttachment[]) => void;
   /** command:result reconcile: ok → delivered, wait to pop; fail → failed + pendingRestore. */
   resolveCommandResult: (result: CommandResult) => void;
+  /** Pop delivered optimistic bubbles that have landed in the IDE's composerQueue (1-to-1 by text). */
+  reconcileQueuedPending: (key: string, queuedTexts: readonly string[]) => void;
   /** Drop the pending bubble and its meta (used after retry / restore). */
   removePendingBubble: (commandId: string) => void;
   /** Read and clear pendingRestore. */
@@ -265,11 +269,14 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     const seq = typeof payload?.seq === 'number' ? payload.seq : undefined;
     const isLive = key === liveKey;
     const isPage = payload?.isPage === true;
+    const earlierUnavailable = payload?.earlierUnavailable === 'too_large' ? 'too_large' as const : undefined;
     const current = get().bodies[key] ?? [];
+    const prevMeta = get().pageMeta[key];
 
     let copy: ChatElement[];
     let headAdded = 0;
     let keepPageMetaOnDrop = false;
+    let keptEarlierPrefix = false;
     if (!isPage) {
       // Authoritative full body: replace wholesale (old semantics) and clear paging state — otherwise window indices stay at the post-prepend values and a short body paints empty and freezes
       copy = isLive ? mergeIncomingWithPending(messages, current) : messages.slice();
@@ -288,17 +295,46 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     }
     else {
       // Tail page: keep the earlier prefix; if the boundary does not match, replace wholesale (local too old / projection changed)
-      copy = mergeTailPage(current, messages) ?? messages.slice();
+      const mergedTail = mergeTailPage(current, messages);
+      keptEarlierPrefix = mergedTail !== null
+        && mergedTail.length > 0
+        && messages.length > 0
+        && mergedTail[0].id !== messages[0].id;
+      copy = mergedTail ?? messages.slice();
       if (isLive)
         copy = mergeIncomingWithPending(copy, current);
     }
-    const pageMeta: PageMeta = keepPageMetaOnDrop
-      ? { ...(get().pageMeta[key] ?? { hasMore: false, loadingAt: 0 }), loadingAt: 0 }
-      : {
-          hasMore: payload?.hasMore === true,
-          nextBefore: payload?.nextBefore,
-          loadingAt: 0,
-        };
+
+    let pageMeta: PageMeta | undefined;
+    if (!isPage) {
+      if (earlierUnavailable)
+        pageMeta = { hasMore: false, loadingAt: 0, earlierUnavailable };
+    }
+    else if (keepPageMetaOnDrop) {
+      pageMeta = { ...(prevMeta ?? { hasMore: false, loadingAt: 0 }), loadingAt: 0 };
+    }
+    else if (payload.before === undefined && keptEarlierPrefix && prevMeta) {
+      // Tail refresh preserved an earlier prefix and we already had pagination state for that head:
+      // keep the older cursor/flags instead of rewinding nextBefore to the tail's boundary.
+      pageMeta = earlierUnavailable
+        ? { hasMore: false, loadingAt: 0, earlierUnavailable }
+        : {
+            hasMore: prevMeta.hasMore,
+            ...(prevMeta.nextBefore !== undefined ? { nextBefore: prevMeta.nextBefore } : {}),
+            ...(prevMeta.earlierUnavailable ? { earlierUnavailable: prevMeta.earlierUnavailable } : {}),
+            loadingAt: 0,
+          };
+    }
+    else {
+      const hasMore = payload?.hasMore === true;
+      pageMeta = {
+        hasMore,
+        ...(payload?.nextBefore !== undefined ? { nextBefore: payload.nextBefore } : {}),
+        ...(earlierUnavailable ? { earlierUnavailable } : {}),
+        loadingAt: 0,
+      };
+    }
+
     set((s) => {
       const bodies = { ...s.bodies, [key]: copy };
       const prependedItems = !isPage
@@ -310,8 +346,10 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         : headAdded > 0
           ? { ...s.prependedItems, [key]: (s.prependedItems[key] ?? 0) + headAdded }
           : s.prependedItems;
-      const nextMeta = { ...s.pageMeta, [key]: pageMeta };
-      if (!isPage)
+      const nextMeta = { ...s.pageMeta };
+      if (pageMeta)
+        nextMeta[key] = pageMeta;
+      else
         delete nextMeta[key];
       // Body is present: clear the "this session does not exist" mark
       const unavailable = { ...s.unavailable };
@@ -451,6 +489,48 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       },
       pendingRestore: info.text,
     }));
+  },
+
+  reconcileQueuedPending: (key, queuedTexts) => {
+    if (!key || queuedTexts.length === 0)
+      return;
+    const state = get();
+    const body = state.bodies[key];
+    if (!body || body.length === 0)
+      return;
+    const remaining = new Map<string, number>();
+    for (const text of queuedTexts) {
+      if (text)
+        remaining.set(text, (remaining.get(text) ?? 0) + 1);
+    }
+    if (remaining.size === 0)
+      return;
+
+    let popped: Set<number> | null = null;
+    for (let i = 0; i < body.length; i++) {
+      const m = body[i];
+      if (!isPendingSend(m))
+        continue;
+      const commandId = m.id.slice('pending-send:'.length);
+      const info = state.pendingSends[commandId];
+      if (!info || info.state !== 'delivered')
+        continue;
+      const left = remaining.get(info.text) ?? 0;
+      if (left <= 0)
+        continue;
+      remaining.set(info.text, left - 1);
+      (popped ??= new Set()).add(i);
+    }
+    if (!popped)
+      return;
+    set((s) => {
+      const cur = s.bodies[key];
+      if (!cur)
+        return s;
+      const nextBody = cur.filter((_, idx) => !popped.has(idx));
+      const bodies = { ...s.bodies, [key]: nextBody };
+      return { bodies, pendingSends: gcPendingSends(bodies, s.pendingSends) };
+    });
   },
 
   removePendingBubble: (commandId) => {

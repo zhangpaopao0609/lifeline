@@ -309,9 +309,20 @@ export function applyContentSource(
  * full to catch up. The sequence is not part of the content; old clients can
  * ignore it (backward compatible).
  */
+export interface SessionFullMeta {
+  hasMore?: boolean;
+  earlierUnavailable?: 'too_large';
+}
+
 export interface ContentLiveHandlers {
   onIndex: (sessions: SessionMeta[]) => void;
-  onSessionFull: (sessionId: string, messages: ChatElement[], ide: IdeKind, seq: number) => void;
+  onSessionFull: (
+    sessionId: string,
+    messages: ChatElement[],
+    ide: IdeKind,
+    seq: number,
+    meta?: SessionFullMeta,
+  ) => void;
   onSessionAppend: (sessionId: string, messages: ChatElement[], ide: IdeKind, seq: number) => void;
   /** Requester's checkpoint is behind: after this batch, its checkpoint is seq (merge by id; not part of append continuity). */
   onSessionPatch?: (sessionId: string, messages: ChatElement[], ide: IdeKind, seq: number) => void;
@@ -790,7 +801,15 @@ export class ContentLiveRuntime {
         last: timingLastBubble(messages) || undefined,
         seq: 0,
       });
-      this.handlers.onSessionFull(sessionId, messages, this.adapter.ide, 0);
+      const hasMore = this.adapter.hasEarlierHistory?.(sessionId) === true;
+      const earlierUnavailable = this.adapter.earlierUnavailableReason?.(sessionId);
+      const meta: SessionFullMeta | undefined = hasMore || earlierUnavailable !== undefined
+        ? {
+            hasMore,
+            ...(earlierUnavailable !== undefined ? { earlierUnavailable } : {}),
+          }
+        : undefined;
+      this.handlers.onSessionFull(sessionId, messages, this.adapter.ide, 0, meta);
       this.remember(sessionId, index, messages, sizes);
       return;
     }

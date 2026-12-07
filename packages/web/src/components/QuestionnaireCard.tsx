@@ -1,7 +1,7 @@
 import type { Questionnaire, QuestionnaireOption, QuestionnaireQuestion } from '../net/protocol';
 import { CaretDown, Check, ListChecks } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { questionSkipCommand, questionSubmitCommand } from '../lib/hub-interaction';
+import { isHubQuestionAnswered, questionSkipCommand, questionSubmitCommand } from '../lib/hub-interaction';
 import { questionnaireInflightKey, questionnaireProgressText } from '../lib/questionnaire-display';
 import { sendCommand, sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
@@ -56,6 +56,8 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   //   undefined = never clicked, use truth; true/false = clicked, wait for the next extract's selected state to converge.
   // Clicks in the IDE, page refresh/reconnect, and failure rollback all land on the same truth.
   const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [writeIns, setWriteIns] = useState<Record<number, string>>({});
+  const [skippedQs, setSkippedQs] = useState<Record<number, boolean>>({});
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
   const submitting = submittingKey === quizKey;
   const inflight = useRef<Set<string>>(new Set());
@@ -65,6 +67,8 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   useEffect(() => {
     liveKey.current = quizKey;
     setPicked({});
+    setWriteIns({});
+    setSkippedQs({});
     inflight.current.clear();
     lastServer.current = {};
   }, [quizKey]);
@@ -167,7 +171,7 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   };
 
   /** Option: flip optimistic first, then send; single-select only turns off **this question's** other items; failure rolls the whole group back to truth. */
-  const pick = (question: QuestionnaireQuestion, opt: QuestionnaireOption) => {
+  const pick = (question: QuestionnaireQuestion, questionIndex: number, opt: QuestionnaireOption) => {
     const path = opt.selectorPath;
     const on = !isOn(opt);
     const others = question.multiSelect
@@ -181,6 +185,15 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
         next[path] = on;
         return next;
       });
+      if (!question.multiSelect && on) {
+        setWriteIns((prev) => {
+          if (!prev[questionIndex])
+            return prev;
+          const next = { ...prev };
+          delete next[questionIndex];
+          return next;
+        });
+      }
       return;
     }
     const lockKey = questionnaireInflightKey(quizKey, path);
@@ -215,17 +228,37 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
       .finally(() => { inflight.current.delete(lockKey); });
   };
 
-  // Same meaning as the IDE: number of questions answered (any option selected on this question) / total.
-  const answered = q.questions.filter(question => question.options.some(o => isOn(o))).length;
-  // Hub submits every question at once, so Continue cannot light until each one has a selection.
-  // A freeform-only question has no options to pick -> stays disabled; Hub phase 1 cannot send
-  // write-in answers, so the hint below tells the user to answer that question inside Hub.
-  const allAnswered = q.questions.every(question => question.options.some(o => isOn(o)));
+  const updateWriteIn = (question: QuestionnaireQuestion, questionIndex: number, value: string) => {
+    setWriteIns(prev => ({ ...prev, [questionIndex]: value }));
+    if (!question.multiSelect && value.trim().length > 0) {
+      setPicked((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const opt of question.options) {
+          if (!opt.isFreeform && (next[opt.selectorPath] ?? opt.selected === true)) {
+            next[opt.selectorPath] = false;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  };
+
+  const toggleSkipQuestion = (questionIndex: number) => {
+    setSkippedQs(prev => ({ ...prev, [questionIndex]: !prev[questionIndex] }));
+  };
+
+  // Same meaning as the IDE: number of questions answered / total.
+  const hubInputState = { picked, writeIns, skippedQs };
+  const answered = q.interaction
+    ? q.questions.filter((question, qi) => isHubQuestionAnswered(question, qi, hubInputState)).length
+    : q.questions.filter(question => question.options.some(o => isOn(o))).length;
+  // Hub submits every question at once, so Continue cannot light until each question has an answer, write-in, or skip.
+  const allAnswered = q.interaction
+    ? q.questions.every((question, qi) => isHubQuestionAnswered(question, qi, hubInputState))
+    : q.questions.every(question => question.options.some(o => isOn(o)));
   const continueDisabled = submitting || q.continueDisabled || (q.interaction ? !allAnswered : false);
-  const showFreeformHint = q.interaction !== undefined
-    && !allAnswered
-    && q.questions.some(question => question.options.length === 0);
-  const freeformHint = '这道题需要在 Hub 内输入回答（请在 Hub 内回答）';
 
   return (
     <div className="rounded-b-[var(--radius-md)] border-t-2 border-[var(--accent)] bg-[var(--bg-2)] px-3.5 pb-3 pt-2.5">
@@ -243,10 +276,14 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
         <div key={quizKey} ref={listRef} onScroll={syncClipHint} className="qa-list-scroll -mr-1.5 pr-1.5">
           {q.questions.map((question, qi) => {
             const number = (question.number || String(qi + 1)).replace(/[.．、]\s*$/, '') || String(qi + 1);
+            const isSkipped = q.interaction !== undefined && skippedQs[qi] === true;
+            const visibleOptions = q.interaction
+              ? question.options.filter(opt => !opt.isFreeform)
+              : question.options;
             return (
               <div key={`${number}|${question.text}|${qi}`} className={qi > 0 ? 'mt-3 border-t border-[var(--hairline)] pt-3' : ''}>
                 <div className="mb-2 flex items-center gap-1.5 text-[var(--text-primary)]">
-                  <span>
+                  <span className={isSkipped ? 'opacity-50 line-through' : ''}>
                     {number}
                     .
                     {' '}
@@ -257,26 +294,54 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
                       多选
                     </span>
                   )}
+                  {q.interaction && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      aria-pressed={isSkipped}
+                      onClick={() => toggleSkipQuestion(qi)}
+                      className={`ml-auto shrink-0 rounded border px-1.5 py-0.5 text-[11px] leading-4 ${
+                        isSkipped
+                          ? 'border-[var(--accent)] text-[var(--accent)]'
+                          : 'border-[var(--hairline)] text-[var(--text-weak)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {isSkipped ? '已跳过' : '跳过'}
+                    </button>
+                  )}
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {question.options.map((opt) => {
-                    const on = isOn(opt);
-                    return (
-                      <button
-                        key={opt.selectorPath}
-                        type="button"
-                        disabled={submitting}
-                        aria-pressed={on}
-                        onClick={() => pick(question, opt)}
-                        className={`btn ${on ? 'btn-soft' : 'btn-ghost text-[var(--text-primary)]'} inline-flex min-h-11 lg:min-h-8 items-center gap-1.5`}
-                      >
-                        <span className="mono text-[var(--accent)]">{opt.letter}</span>
-                        {opt.label}
-                        {on && <Check size={13} weight="bold" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                {visibleOptions.length > 0 && (
+                  <div className={`flex flex-wrap gap-2 ${isSkipped ? 'opacity-50' : ''}`}>
+                    {visibleOptions.map((opt) => {
+                      const on = isOn(opt);
+                      return (
+                        <button
+                          key={opt.selectorPath}
+                          type="button"
+                          disabled={submitting || isSkipped}
+                          aria-pressed={on}
+                          onClick={() => pick(question, qi, opt)}
+                          className={`btn ${on ? 'btn-soft' : 'btn-ghost text-[var(--text-primary)]'} inline-flex min-h-11 lg:min-h-8 items-center gap-1.5`}
+                        >
+                          <span className="mono text-[var(--accent)]">{opt.letter}</span>
+                          {opt.label}
+                          {on && <Check size={13} weight="bold" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {q.interaction && (
+                  <input
+                    type="text"
+                    disabled={submitting || isSkipped}
+                    value={writeIns[qi] ?? ''}
+                    onChange={e => updateWriteIn(question, qi, e.target.value)}
+                    placeholder={visibleOptions.length === 0 ? '输入你的回答…' : '或输入其他回答…'}
+                    aria-label={`${number}. 自定义回答`}
+                    className={`mt-2 w-full rounded-[var(--radius-sm)] border border-[var(--hairline)] bg-[var(--bg-1)] px-2.5 py-1.5 text-[length:var(--text-chrome)] text-[var(--text-primary)] placeholder:text-[var(--text-weak)] focus:border-[var(--accent)] focus:outline-none ${isSkipped ? 'opacity-50' : ''}`}
+                  />
+                )}
               </div>
             );
           })}
@@ -287,11 +352,6 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
           </div>
         )}
       </div>
-      {showFreeformHint && (
-        <div role="note" className="mt-2 rounded border border-[var(--hairline)] px-2 py-1.5 text-[11px] text-[var(--text-weak)]">
-          {freeformHint}
-        </div>
-      )}
       {/* CodeBuddy single-mode questionnaires have no footer (clicking an option submits); empty paths mean no buttons.
           Copy matches IDE truth: CodeBuddy's primary is Complete, both Cursor kits are Continue —
           only older agents without a label fall back to Continue (2026-09-18 feedback: the page drew Continue
@@ -317,10 +377,9 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
             <button
               type="button"
               disabled={continueDisabled}
-              title={showFreeformHint ? freeformHint : undefined}
               onClick={() => {
                 if (q.interaction)
-                  sendHub(questionSubmitCommand(selectedIde, q, picked), '提交失败', '提交超时');
+                  sendHub(questionSubmitCommand(selectedIde, q, hubInputState), '提交失败', '提交超时');
                 else
                   click(q.continueSelectorPath);
               }}

@@ -134,11 +134,23 @@ function landedComposerIdOf(result: CommandResult): string {
  * and its "switching" state survived until the 8–10 s deadline even when the IDE had
  * landed in 500 ms — the exact symptom these reconciles exist for.
  */
+function reconcileQueuedSendsFor(ide: IdeKind, state: CursorState | undefined): void {
+  const items = state?.composerQueue?.items;
+  const activeId = state?.activeComposerId;
+  if (!activeId || !items || items.length === 0)
+    return;
+  useSessionsStore.getState().reconcileQueuedPending(
+    sessionBodyKey(activeId, ide),
+    items.map(item => item.text),
+  );
+}
+
 function reconcilePendingState(): void {
   const { ides } = useIdesStore.getState();
   for (const ide of Object.keys(ides) as IdeKind[]) {
     reconcilePendingSwitch(ide, ides[ide]);
     reconcilePendingNewChat(ide, ides[ide]);
+    reconcileQueuedSendsFor(ide, ides[ide]);
   }
 }
 
@@ -350,6 +362,11 @@ export function bindSocket(): void {
     if (resolveAwaitedCommand(result))
       return;
     sessions().resolveCommandResult(result);
+    if (result.ok) {
+      const { ides } = useIdesStore.getState();
+      for (const ide of Object.keys(ides) as IdeKind[])
+        reconcileQueuedSendsFor(ide, ides[ide]);
+    }
     // Optimistic "switching" reconcile: the server clicked and read back the composer bar; the result is whether the switch landed.
     //   - failure (including "clicked but landed on another session") → drop + explain;
     //   - success → become "confirmed", highlight stays on the target row, drop once state catches up.

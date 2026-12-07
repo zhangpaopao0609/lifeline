@@ -90,6 +90,16 @@ export interface SessionBodyPayload {
   nextBefore?: number;
   /** Which before this page is answering (default = tail page). Receiver picks the merge rule from this. */
   before?: number;
+  /** Non-empty when earlier history exists on the source but cannot be loaded (e.g. Hub >64 MiB cap). */
+  earlierUnavailable?: 'too_large';
+}
+
+/** Agent signals that an on-demand earlier-page backfill failed transiently without hiding the loaded tail. */
+export interface SessionEarlierFailedPayload {
+  sessionId: string;
+  ide?: IdeKind;
+  before?: number;
+  reason?: 'transient';
 }
 
 export interface SessionPatchPayload {

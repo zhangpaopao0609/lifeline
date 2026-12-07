@@ -545,8 +545,9 @@ export function SessionList({
                         >
                           <DotsSixVertical size={14} weight="bold" />
                         </button>
-                        {/* A content-source machine has no CDP: a create can only fail, so don't offer it. */}
-                        {!contentOnlyMachine && (
+                        {/* A content-source machine has no CDP: a create can only fail, so don't offer it.
+                            A workspace-only Hub bucket (`hub:ws:*`) has no projectId for CreateConversation, so hide +. */}
+                        {!contentOnlyMachine && !(selectedIde === 'antigravity' && g.windowId.startsWith('hub:ws:')) && (
                           <GroupNewChatButton windowTitle={g.title} onNewChat={() => newChat(g.windowId)} />
                         )}
                       </div>

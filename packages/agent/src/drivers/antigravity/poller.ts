@@ -3,11 +3,12 @@ import type { AgentStatus, ChatTab, CursorState, CursorWindow } from '../../type
 import type { HubConversation, HubStep, HubTrajectorySummary } from './client.js';
 import type { HubContext, HubHeads } from './context.js';
 import type { MappedSteps } from './map.js';
+import { basename, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { emptyCursorState } from '../../types.js';
 import { mapSteps } from './map.js';
+import { hubConversationTitle, isHubSubagent } from './meta.js';
 
-/** One session title must not push the tab row over the socket budget. */
-const TITLE_MAX_CHARS = 120;
 const DEFAULT_POLL_INTERVAL_MS = 1_000;
 /** How often a historical synthetic tab outside heads re-fetches runState/title. */
 const SYNTHETIC_TTL_MS = 2_000;
@@ -16,6 +17,11 @@ const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000] as const;
 
 const HUB_WINDOW_ID = 'hub';
 const HUB_WINDOW_TITLE = 'Antigravity Hub';
+const HUB_UNGROUPED_TITLE = '未归属项目';
+const HUB_PROJECT_PREFIX = 'hub:project:';
+const HUB_WORKSPACE_PREFIX = 'hub:ws:';
+const OUTSIDE_OF_PROJECT = 'outside-of-project';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const RUNNING_STATES = new Set(['RUN_STATE_RUNNING', 'CASCADE_RUN_STATUS_RUNNING']);
 const IDLE_STATES = new Set(['RUN_STATE_IDLE', 'CASCADE_RUN_STATUS_IDLE']);
@@ -65,7 +71,10 @@ export class HubPoller {
   private synthetic: HubConversation | null = null;
   private syntheticFetchedAt = 0;
   private snapshot: CursorState;
-  private tabs: ChatTab[] = [];
+  private windowList: CursorWindow[] = [];
+  private currentWindowId = HUB_WINDOW_ID;
+  private readonly projectWorkspaces = new Map<string, string>();
+  private readonly workspaceToProject = new Map<string, string>();
   private failures = 0;
   private inFlight: Promise<void> | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -111,19 +120,32 @@ export class HubPoller {
     };
   }
 
+  /** Active window id owning the current session, or the first window / 'hub' fallback. */
+  activeWindowId(): string {
+    return this.currentWindowId;
+  }
+
   /**
-   * The virtual Hub window. Kept out of `CursorState`: StateManager copies its
+   * Virtual Hub project windows. Kept out of `CursorState`: StateManager copies its
    * own `windows` back over whatever `onExtraction` produced.
    */
   windows(): CursorWindow[] {
     const daemon = this.context.discover();
-    return [{
-      id: HUB_WINDOW_ID,
-      title: HUB_WINDOW_TITLE,
-      url: daemon === null ? '' : `https://127.0.0.1:${daemon.httpsPort}/`,
-      kind: 'project',
-      chatTabs: this.tabs.map(tab => ({ ...tab })),
-    }];
+    const url = daemon === null ? '' : `https://127.0.0.1:${daemon.httpsPort}/`;
+    if (this.windowList.length === 0) {
+      return [{
+        id: HUB_WINDOW_ID,
+        title: HUB_WINDOW_TITLE,
+        url,
+        kind: 'project',
+        chatTabs: [],
+      }];
+    }
+    return this.windowList.map(win => ({
+      ...win,
+      url,
+      chatTabs: (win.chatTabs ?? []).map(tab => ({ ...tab })),
+    }));
   }
 
   setActive(conversationId: string | null): void {
@@ -443,18 +465,31 @@ export class HubPoller {
       ?? (active === null ? undefined : heads?.summaries[active]?.status);
 
     this.resolvedActive = active;
-    this.tabs = buildTabs(active, heads, this.synthetic, id => this.isConfirmedEmpty(id), this.droppedActive);
+    const grouped = buildProjectWindows(
+      active,
+      heads,
+      this.synthetic,
+      id => this.isConfirmedEmpty(id),
+      this.droppedActive,
+      this.projectWorkspaces,
+      this.workspaceToProject,
+    );
+    this.windowList = grouped.windows;
+    this.currentWindowId = grouped.activeWindowId;
     this.snapshot = {
       ...emptyCursorState(),
       connected: this.connected,
       agentStatus: deriveAgentStatus(active, runState, steps, mapped),
       pendingApprovals: mapped.approvals,
       questionnaire: mapped.questionnaire,
+      composerQueue: mapped.queuedInputs.length > 0
+        ? { items: mapped.queuedInputs, queueLabel: `${mapped.queuedInputs.length} Queued` }
+        : { items: [] },
       inputAvailable: this.connected && mapped.questionnaire === null,
-      chatTabs: this.tabs,
+      chatTabs: grouped.activeTabs,
       activeComposerId: active ?? '',
       windows: [],
-      activeWindowId: HUB_WINDOW_ID,
+      activeWindowId: grouped.activeWindowId,
       contentSource: 'ok',
     };
   }
@@ -496,13 +531,13 @@ export class HubPoller {
   }
 }
 
-/** First RUNNING conversation, else the first row of the first page; a dropped id is skipped. */
+/** First RUNNING top-level conversation, else the first top-level row of the page; dropped and subagent ids are skipped. */
 function defaultActive(heads: HubHeads | null, dropped: string | null): string | null {
   if (heads === null)
     return null;
 
   for (const conversation of heads.conversations) {
-    if (conversation.id === dropped)
+    if (conversation.id === dropped || isHubSubagent(conversation.id, conversation, heads.summaries[conversation.id]))
       continue;
     if (isRunning(conversation.state?.runState ?? heads.summaries[conversation.id]?.status))
       return conversation.id;
@@ -510,11 +545,21 @@ function defaultActive(heads: HubHeads | null, dropped: string | null): string |
 
   const page = new Set(heads.conversations.map(conversation => conversation.id));
   for (const [id, summary] of Object.entries(heads.summaries)) {
-    if (id !== dropped && !page.has(id) && isRunning(summary.status))
+    if (id !== dropped && !page.has(id) && !isHubSubagent(id, undefined, summary) && isRunning(summary.status))
       return id;
   }
 
-  return heads.conversations.find(conversation => conversation.id !== dropped)?.id ?? null;
+  const firstRoot = heads.conversations.find(
+    conversation => conversation.id !== dropped && !isHubSubagent(conversation.id, conversation, heads.summaries[conversation.id]),
+  );
+  if (firstRoot !== undefined)
+    return firstRoot.id;
+
+  for (const [id, summary] of Object.entries(heads.summaries)) {
+    if (id !== dropped && !page.has(id) && !isHubSubagent(id, undefined, summary))
+      return id;
+  }
+  return null;
 }
 
 function isInHeads(heads: HubHeads | null, id: string): boolean {
@@ -524,13 +569,28 @@ function isInHeads(heads: HubHeads | null, id: string): boolean {
     || Object.hasOwn(heads.summaries, id);
 }
 
-function buildTabs(
+interface GroupedWindows {
+  windows: CursorWindow[];
+  activeWindowId: string;
+  activeTabs: ChatTab[];
+}
+
+interface WindowBucket {
+  id: string;
+  projectId?: string;
+  workspacePath?: string;
+  tabs: ChatTab[];
+}
+
+function buildProjectWindows(
   active: string | null,
   heads: HubHeads | null,
   synthetic: HubConversation | null,
   isConfirmedEmpty: (id: string) => boolean,
   dropped: string | null,
-): ChatTab[] {
+  projectWorkspaces: Map<string, string>,
+  workspaceToProject: Map<string, string>,
+): GroupedWindows {
   const rows = new Map<string, { conversation?: HubConversation; summary?: HubTrajectorySummary }>();
   if (heads !== null) {
     for (const conversation of heads.conversations) {
@@ -547,20 +607,209 @@ function buildTabs(
   if (active !== null && !rows.has(active) && synthetic?.id === active)
     rows.set(active, { conversation: synthetic });
 
-  return [...rows]
-    .filter(([id]) => id !== dropped)
-    .map(([id, row]) => {
-      const runState = row.conversation?.state?.runState ?? row.summary?.status;
-      return {
-        composerId: id,
-        title: titleOf(row.conversation, id),
-        isActive: id === active,
-        status: tabStatus(runState),
-        selectorPath: '',
-        windowId: HUB_WINDOW_ID,
-        isDraft: id === active && isConfirmedEmpty(id),
+  // Learn projectId <-> workspacePath pairs whenever both appear together
+  // (including subagent trajectories, before filtering subagents out of tabs).
+  for (const row of rows.values()) {
+    const projectId = realProjectId(
+      row.conversation?.metadata?.projectId ?? row.summary?.trajectoryMetadata?.projectId,
+    );
+    const workspacePath = workspacePathOf(row.summary);
+    if (projectId !== undefined && workspacePath !== undefined) {
+      projectWorkspaces.set(projectId, workspacePath);
+      workspaceToProject.set(workspacePath, projectId);
+    }
+  }
+
+  const buckets = new Map<string, WindowBucket>();
+  let activeWindowId: string | null = null;
+
+  for (const [id, row] of rows) {
+    if (id === dropped)
+      continue;
+    if (id !== active && isHubSubagent(id, row.conversation, row.summary))
+      continue;
+    const directProjectId = realProjectId(
+      row.conversation?.metadata?.projectId ?? row.summary?.trajectoryMetadata?.projectId,
+    );
+    const directWorkspace = workspacePathOf(row.summary);
+    const mappedProjectId = directProjectId ?? (directWorkspace ? workspaceToProject.get(directWorkspace) : undefined);
+
+    let windowId: string;
+    let workspacePath: string | undefined;
+    if (mappedProjectId !== undefined) {
+      windowId = `${HUB_PROJECT_PREFIX}${mappedProjectId}`;
+      workspacePath = directWorkspace ?? projectWorkspaces.get(mappedProjectId);
+    }
+    else if (directWorkspace !== undefined) {
+      windowId = `${HUB_WORKSPACE_PREFIX}${directWorkspace}`;
+      workspacePath = directWorkspace;
+    }
+    else {
+      windowId = HUB_WINDOW_ID;
+    }
+
+    let bucket = buckets.get(windowId);
+    if (bucket === undefined) {
+      bucket = {
+        id: windowId,
+        ...(mappedProjectId !== undefined ? { projectId: mappedProjectId } : {}),
+        ...(workspacePath !== undefined ? { workspacePath } : {}),
+        tabs: [],
       };
+      buckets.set(windowId, bucket);
+    }
+    else if (bucket.workspacePath === undefined && workspacePath !== undefined) {
+      bucket.workspacePath = workspacePath;
+    }
+
+    const runState = row.conversation?.state?.runState ?? row.summary?.status;
+    const isActive = id === active;
+    bucket.tabs.push({
+      composerId: id,
+      title: hubConversationTitle(row.conversation, row.summary),
+      isActive,
+      status: tabStatus(runState),
+      selectorPath: '',
+      windowId,
+      isDraft: isActive && isConfirmedEmpty(id),
     });
+    if (isActive)
+      activeWindowId = windowId;
+  }
+
+  // Keep all project/workspace groups first (most recently active first) and
+  // place the ungrouped `未归属项目` bucket at the end, matching Hub's sidebar.
+  const allBuckets = [...buckets.values()];
+  const bucketList = [
+    ...allBuckets.filter(b => b.id !== HUB_WINDOW_ID),
+    ...allBuckets.filter(b => b.id === HUB_WINDOW_ID),
+  ];
+  if (bucketList.length === 0) {
+    return {
+      windows: [],
+      activeWindowId: HUB_WINDOW_ID,
+      activeTabs: [],
+    };
+  }
+
+  const hasGroupedProject = bucketList.some(b => b.id !== HUB_WINDOW_ID);
+  const titles = resolveBucketTitles(bucketList, hasGroupedProject);
+  const windows: CursorWindow[] = bucketList.map(bucket => ({
+    id: bucket.id,
+    title: titles.get(bucket.id) ?? HUB_WINDOW_TITLE,
+    url: '',
+    kind: 'project',
+    ...(bucket.workspacePath !== undefined ? { workspacePath: bucket.workspacePath } : {}),
+    chatTabs: bucket.tabs,
+  }));
+
+  const resolvedWindowId = activeWindowId ?? windows[0]?.id ?? HUB_WINDOW_ID;
+  const activeTabs = buckets.get(resolvedWindowId)?.tabs ?? [];
+  return {
+    windows,
+    activeWindowId: resolvedWindowId,
+    activeTabs,
+  };
+}
+
+function realProjectId(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string')
+    return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed === OUTSIDE_OF_PROJECT)
+    return undefined;
+  return trimmed;
+}
+
+function workspacePathOf(summary: HubTrajectorySummary | undefined): string | undefined {
+  const entries = summary?.workspaces;
+  if (!Array.isArray(entries))
+    return undefined;
+  for (const entry of entries) {
+    const uri = entry?.workspaceFolderAbsoluteUri;
+    if (typeof uri !== 'string' || uri.length === 0)
+      continue;
+    const parsed = parseLocalWorkspaceUri(uri);
+    if (parsed !== undefined)
+      return parsed;
+  }
+  return undefined;
+}
+
+function parseLocalWorkspaceUri(uri: string): string | undefined {
+  let raw: string | undefined;
+  if (uri.startsWith('file://')) {
+    try {
+      raw = fileURLToPath(uri);
+    }
+    catch {
+      try {
+        raw = decodeURIComponent(uri.slice('file://'.length));
+      }
+      catch {
+        raw = uri.slice('file://'.length);
+      }
+    }
+  }
+  else if (uri.startsWith('/') || /^[A-Z]:[\\/]/i.test(uri)) {
+    raw = uri;
+  }
+  if (!raw)
+    return undefined;
+  const trimmed = raw.replace(/[\\/]+$/, '');
+  return trimmed.length > 0 ? trimmed : raw;
+}
+
+function resolveBucketTitles(buckets: WindowBucket[], hasGroupedProject: boolean): Map<string, string> {
+  const baseById = new Map<string, string>();
+  const baseCounts = new Map<string, number>();
+
+  for (const bucket of buckets) {
+    let base: string;
+    if (bucket.id === HUB_WINDOW_ID) {
+      base = hasGroupedProject ? HUB_UNGROUPED_TITLE : HUB_WINDOW_TITLE;
+    }
+    else if (bucket.workspacePath !== undefined) {
+      base = basename(bucket.workspacePath) || bucket.workspacePath;
+    }
+    else {
+      base = fallbackProjectTitle(bucket.projectId ?? bucket.id);
+    }
+    baseById.set(bucket.id, base);
+    baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+  }
+
+  const withParent = new Map<string, string>();
+  const parentCounts = new Map<string, number>();
+  for (const bucket of buckets) {
+    const base = baseById.get(bucket.id) ?? HUB_WINDOW_TITLE;
+    let label = base;
+    if ((baseCounts.get(base) ?? 0) > 1 && bucket.workspacePath !== undefined) {
+      const parent = basename(dirname(bucket.workspacePath));
+      if (parent && parent !== '.' && parent !== '/')
+        label = `${parent}/${base}`;
+    }
+    withParent.set(bucket.id, label);
+    parentCounts.set(label, (parentCounts.get(label) ?? 0) + 1);
+  }
+
+  const resolved = new Map<string, string>();
+  for (const bucket of buckets) {
+    const label = withParent.get(bucket.id) ?? HUB_WINDOW_TITLE;
+    if ((parentCounts.get(label) ?? 0) > 1 && bucket.projectId) {
+      resolved.set(bucket.id, `${label} (${bucket.projectId.slice(0, 8)})`);
+    }
+    else {
+      resolved.set(bucket.id, label);
+    }
+  }
+  return resolved;
+}
+
+function fallbackProjectTitle(projectId: string): string {
+  if (UUID_PATTERN.test(projectId) || projectId.length > 24)
+    return `项目 ${projectId.slice(0, 8)}`;
+  return `项目 ${projectId}`;
 }
 
 function tabStatus(runState: string | undefined): string {
@@ -569,32 +818,6 @@ function tabStatus(runState: string | undefined): string {
   if (isIdle(runState))
     return 'idle';
   return 'unknown';
-}
-
-function titleOf(conversation: HubConversation | undefined, id: string): string {
-  const annotated = conversation?.annotations?.title;
-  const title = annotated !== undefined && annotated.length > 0
-    ? annotated
-    : firstLine(conversation?.state?.summary) ?? id;
-  return title.length > TITLE_MAX_CHARS ? title.slice(0, safeCut(title, TITLE_MAX_CHARS)) : title;
-}
-
-/** Never end a truncated title between a high and low surrogate. */
-function safeCut(value: string, max: number): number {
-  let cut = Math.max(0, Math.min(max, value.length));
-  if (cut > 0 && cut < value.length) {
-    const code = value.charCodeAt(cut - 1);
-    if (code >= 0xD800 && code <= 0xDBFF)
-      cut--;
-  }
-  return cut;
-}
-
-function firstLine(value: string | undefined): string | undefined {
-  if (typeof value !== 'string')
-    return undefined;
-  const line = value.split(/\r?\n/, 1)[0]?.trim();
-  return line !== undefined && line.length > 0 ? line : undefined;
 }
 
 function isRunning(runState: string | undefined): boolean {

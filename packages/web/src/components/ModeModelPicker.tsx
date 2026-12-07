@@ -1,6 +1,8 @@
+import type { PickerVisibility } from '../lib/mode-model-picker';
 import type { CursorState, IdeKind, ModeInfo, PermissionModeId } from '../net/protocol';
 import { CaretDown, Check } from '@phosphor-icons/react';
 import { useEffect, useRef, useState } from 'react';
+import { pickerVisibility } from '../lib/mode-model-picker';
 import { isPermissionModeId } from '../net/protocol';
 import { sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
@@ -92,6 +94,7 @@ function PermissionPicker({
 function ModeModelPickerInner({
   state,
   selectedIde,
+  visibility,
   permissionPending,
   onSubmitPermission,
   applyStatePatch,
@@ -99,6 +102,7 @@ function ModeModelPickerInner({
 }: {
   state: CursorState;
   selectedIde: IdeKind;
+  visibility: PickerVisibility;
   permissionPending: boolean;
   onSubmitPermission: (id: PermissionModeId, label: string) => void;
   applyStatePatch: ReturnType<typeof useIdesStore.getState>['applyStatePatch'];
@@ -186,27 +190,29 @@ function ModeModelPickerInner({
 
   return (
     <>
-      <FloatLayer
-        open={open === 'mode'}
-        onOpenChange={o => setOpen(o ? 'mode' : null)}
-        label="Mode"
-        trigger={(
-          <button type="button" className="pill">
-            <span className="overflow-hidden text-ellipsis whitespace-nowrap">{mode?.current || 'Agent'}</span>
-            <CaretDown size={12} className="shrink-0" />
-          </button>
-        )}
-      >
-        {(mode?.available ?? []).map(m => (
-          <button key={m.id} type="button" onClick={() => pickMode(m.id, m.label)} className="menu-item">
-            <span className="flex-1">{m.label}</span>
-            {m.label === mode.current && <Check size={14} color="var(--accent)" />}
-          </button>
-        ))}
-        {(mode?.available?.length ?? 0) === 0 && <div className="p-2.5 text-[length:var(--text-chrome)] text-[var(--text-weak)]">无可用 mode</div>}
-      </FloatLayer>
+      {visibility.showMode && (
+        <FloatLayer
+          open={open === 'mode'}
+          onOpenChange={o => setOpen(o ? 'mode' : null)}
+          label="Mode"
+          trigger={(
+            <button type="button" className="pill">
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap">{mode?.current || 'Agent'}</span>
+              <CaretDown size={12} className="shrink-0" />
+            </button>
+          )}
+        >
+          {(mode?.available ?? []).map(m => (
+            <button key={m.id} type="button" onClick={() => pickMode(m.id, m.label)} className="menu-item">
+              <span className="flex-1">{m.label}</span>
+              {m.label === mode.current && <Check size={14} color="var(--accent)" />}
+            </button>
+          ))}
+          {(mode?.available?.length ?? 0) === 0 && <div className="p-2.5 text-[length:var(--text-chrome)] text-[var(--text-weak)]">无可用 mode</div>}
+        </FloatLayer>
+      )}
 
-      {permission && (
+      {visibility.showPermission && permission && (
         <PermissionPicker
           permission={permission}
           permissionPending={permissionPending}
@@ -215,40 +221,42 @@ function ModeModelPickerInner({
         />
       )}
 
-      <FloatLayer
-        open={open === 'model'}
-        onOpenChange={o => (o ? openModelPicker() : setOpen(null))}
-        label="Model"
-        trigger={(
-          <button type="button" className="pill">
-            <span className="overflow-hidden text-ellipsis whitespace-nowrap">{model?.current || 'Auto'}</span>
-            <CaretDown size={12} className="shrink-0" />
-          </button>
-        )}
-      >
-        {loading && (
-          <>
-            {[0, 1, 2].map(i => (
-              <div key={i} className="m-1 h-[34px] rounded-[var(--radius-md)] bg-[var(--bg-3)] opacity-50" />
-            ))}
-          </>
-        )}
-        {!loading && modelOptions?.map(opt => (
-          <button key={opt.id} type="button" onClick={() => pickModel(opt)} className="menu-item">
-            <span className="flex-1">{opt.label}</span>
-            {(opt.id === model.currentId || opt.selected) && <Check size={14} color="var(--accent)" />}
-          </button>
-        ))}
-        {!loading && modelError && (
-          <div className="flex flex-col gap-2 p-2.5">
-            <span className="text-[length:var(--text-chrome)] text-[var(--text-weak)]">模型列表加载失败</span>
-            <span className="mono break-all text-[11px] text-[var(--text-weak)]">{modelError}</span>
-            <button type="button" onClick={() => loadModelOptions(true)} className="menu-item justify-center border border-[var(--hairline-strong)]">
-              重试
+      {visibility.showModel && (
+        <FloatLayer
+          open={open === 'model'}
+          onOpenChange={o => (o ? openModelPicker() : setOpen(null))}
+          label="Model"
+          trigger={(
+            <button type="button" className="pill">
+              <span className="overflow-hidden text-ellipsis whitespace-nowrap">{model?.current || 'Auto'}</span>
+              <CaretDown size={12} className="shrink-0" />
             </button>
-          </div>
-        )}
-      </FloatLayer>
+          )}
+        >
+          {loading && (
+            <>
+              {[0, 1, 2].map(i => (
+                <div key={i} className="m-1 h-[34px] rounded-[var(--radius-md)] bg-[var(--bg-3)] opacity-50" />
+              ))}
+            </>
+          )}
+          {!loading && modelOptions?.map(opt => (
+            <button key={opt.id} type="button" onClick={() => pickModel(opt)} className="menu-item">
+              <span className="flex-1">{opt.label}</span>
+              {(opt.id === model.currentId || opt.selected) && <Check size={14} color="var(--accent)" />}
+            </button>
+          ))}
+          {!loading && modelError && (
+            <div className="flex flex-col gap-2 p-2.5">
+              <span className="text-[length:var(--text-chrome)] text-[var(--text-weak)]">模型列表加载失败</span>
+              <span className="mono break-all text-[11px] text-[var(--text-weak)]">{modelError}</span>
+              <button type="button" onClick={() => loadModelOptions(true)} className="menu-item justify-center border border-[var(--hairline-strong)]">
+                重试
+              </button>
+            </div>
+          )}
+        </FloatLayer>
+      )}
     </>
   );
 }
@@ -272,8 +280,8 @@ export function ModeModelPicker() {
   const state = ides[selectedIde];
   if (!state)
     return null;
-  // Antigravity Hub does not yet expose mode/model/permission switching; hide non-functional pickers.
-  if (selectedIde === 'antigravity' && !state.permission && (state.mode?.available?.length ?? 0) === 0 && !state.model?.current)
+  const visibility = pickerVisibility(selectedIde, state);
+  if (!visibility.showMode && !visibility.showPermission && !visibility.showModel)
     return null;
 
   const submitPermission = (id: PermissionModeId, label: string) => {
@@ -307,6 +315,7 @@ export function ModeModelPicker() {
       key={targetKey}
       state={state}
       selectedIde={selectedIde}
+      visibility={visibility}
       permissionPending={pendingPermissions.has(targetKey)}
       onSubmitPermission={submitPermission}
       applyStatePatch={applyStatePatch}

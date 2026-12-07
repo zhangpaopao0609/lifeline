@@ -12,7 +12,6 @@ import { HubPoller } from './poller.js';
 const CONNECTION_CHECK_MS = 5_000;
 const MIN_HUB_POLL_INTERVAL_MS = 1_000;
 const CONSECUTIVE_FAILURES_BEFORE_OFFLINE = 3;
-const HUB_WINDOW_ID = 'hub';
 
 export interface CreateHubSlotOptions {
   kind: IdeKind;
@@ -148,7 +147,7 @@ export function createHubSlot(opts: CreateHubSlotOptions): IdeSlot {
       // before the slot knows whether the Hub is online.
       checkConnection();
       poller.start((state) => {
-        stateManager.updateWindows(poller.windows(), HUB_WINDOW_ID, { replaceEmptyTabs: true });
+        stateManager.updateWindows(poller.windows(), poller.activeWindowId(), { replaceEmptyTabs: true });
         stateManager.onExtraction(state);
       });
       if (connectionTimer !== undefined)
@@ -179,8 +178,11 @@ export function createHubSlot(opts: CreateHubSlotOptions): IdeSlot {
       await poller.pollOnce(undefined, { force: true });
       stateManager.flush();
     },
-    async ensureSessionSteps(sessionId: string) {
-      const loaded = await context.refreshSteps(sessionId, { tail: true });
+    async ensureSessionSteps(sessionId: string, stepOpts?: { full?: boolean }) {
+      const loaded = await context.refreshSteps(
+        sessionId,
+        stepOpts?.full === true ? { full: true } : { tail: true },
+      );
       if (loaded !== null)
         return 'ok';
       const err = context.lastStepError?.(sessionId);

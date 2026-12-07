@@ -1,6 +1,8 @@
 import type { HubInteractionPayload, HubTransport } from '../packages/agent/src/drivers/antigravity/client.js';
 import type { HubDaemon } from '../packages/agent/src/drivers/antigravity/discovery.js';
 import assert from 'node:assert/strict';
+import { createSign, generateKeyPairSync } from 'node:crypto';
+import { createServer as createHttpsServer } from 'node:https';
 import { describe, it } from 'node:test';
 import {
   createHttpsTransport,
@@ -92,6 +94,16 @@ describe('HubClient', () => {
     await client.listConversations('next');
 
     assert.deepEqual(JSON.parse(calls[0].body), { pageToken: 'next' });
+  });
+
+  it('sends pageSize and uses an extended timeout for paginated deep list calls', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, { conversations: [] }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.listConversations('p2', { pageSize: 50 });
+
+    assert.deepEqual(JSON.parse(calls[0].body), { pageToken: 'p2', pageSize: 50 });
+    assert.equal(calls[0].timeoutMs, 15_000);
   });
 
   it('maps a 404 to null for getConversation', async () => {
@@ -561,6 +573,19 @@ describe('HubClient', () => {
     assert.equal(factoryCalls, 2);
     assert.equal(closed, 1);
   });
+
+  it('sends projectId on createConversation only when a real project id is provided', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, { conversation: { id: 'new-p' } }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.createConversation({ projectId: 'proj-1' });
+    await client.createConversation({ projectId: 'outside-of-project' });
+    await client.createConversation();
+
+    assert.deepEqual(JSON.parse(calls[0].body), { projectId: 'proj-1' });
+    assert.deepEqual(JSON.parse(calls[1].body), {});
+    assert.deepEqual(JSON.parse(calls[2].body), {});
+  });
 });
 
 describe('evaluatePin', () => {
@@ -582,6 +607,62 @@ describe('evaluatePin', () => {
   });
 });
 
+function derLen(n: number): Buffer {
+  if (n < 0x80)
+    return Buffer.from([n]);
+  const bytes: number[] = [];
+  for (let v = n; v > 0; v >>= 8)
+    bytes.unshift(v & 0xFF);
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function derTag(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), derLen(content.length), content]);
+}
+
+function derSeq(...parts: Buffer[]): Buffer {
+  return derTag(0x30, Buffer.concat(parts));
+}
+
+function derUtcTime(date: Date): Buffer {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const s = `${pad(date.getUTCFullYear() % 100)}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
+  return derTag(0x17, Buffer.from(s, 'ascii'));
+}
+
+/** Generate an ephemeral self-signed P-256 certificate in pure Node (no openssl binary or checked-in key). */
+function makeEphemeralCert(): { key: string; cert: string } {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const spki = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+  // OID 1.2.840.10045.4.3.2 (ecdsa-with-SHA256)
+  const algId = derSeq(derTag(0x06, Buffer.from([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02])));
+  // CN=127.0.0.1
+  const name = derSeq(
+    derTag(0x31, derSeq(
+      derTag(0x06, Buffer.from([0x55, 0x04, 0x03])),
+      derTag(0x0C, Buffer.from('127.0.0.1', 'utf8')),
+    )),
+  );
+  const now = Date.now();
+  const validity = derSeq(derUtcTime(new Date(now - 60_000)), derUtcTime(new Date(now + 3_600_000)));
+  const tbs = derSeq(
+    derTag(0xA0, derTag(0x02, Buffer.from([0x02]))), // v3
+    derTag(0x02, Buffer.from([0x01])), // serial 1
+    algId,
+    name,
+    validity,
+    name,
+    spki,
+  );
+  const sig = createSign('SHA256').update(tbs).sign(privateKey);
+  const certDer = derSeq(tbs, algId, derTag(0x03, Buffer.concat([Buffer.from([0x00]), sig])));
+  const b64 = certDer.toString('base64').match(/.{1,64}/g)?.join('\n') ?? '';
+  return {
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
+    cert: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`,
+  };
+}
+
 describe('createHttpsTransport', () => {
   it('refuses a non-loopback host without connecting', async () => {
     await assert.rejects(
@@ -596,5 +677,42 @@ describe('createHttpsTransport', () => {
       }),
       /only connects to 127\.0\.0\.1/,
     );
+  });
+
+  it('verifies the pinned peer certificate across concurrent sockets without failing on TLS session resumption', async () => {
+    const { key, cert } = makeEphemeralCert();
+    const server = createHttpsServer({ key, cert }, (_req, res) => {
+      // Delay slightly so concurrent requests must open a second TLS socket in the pool.
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      }, 25);
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const transport = createHttpsTransport();
+    const send = () => transport.request({
+      host: '127.0.0.1',
+      port: addr.port,
+      path: '/',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+      timeoutMs: 2_000,
+      maxBytes: 1024,
+    });
+    try {
+      // First request learns the pin and would populate Node's default TLS session cache.
+      const first = await send();
+      assert.equal(first.status, 200);
+      // Concurrent follow-ups force a second socket; without maxCachedSessions: 0, TLS 1.3
+      // session resumption omits the peer cert and triggers a false HubCertError.
+      const results = await Promise.all([send(), send(), send()]);
+      assert.deepEqual(results.map(r => r.status), [200, 200, 200]);
+    }
+    finally {
+      transport.close?.();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

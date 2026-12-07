@@ -35,6 +35,7 @@ export function applySchema(db: Database.Database): void {
   migrateMachinesDisplayName(db);
   migrateMachinesPlatform(db);
   migrateMachinesSortOrder(db);
+  migrateSessionSeqBackfill(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       user_id TEXT PRIMARY KEY,
@@ -111,6 +112,8 @@ export function applySchema(db: Database.Database): void {
       ide TEXT NOT NULL,
       session_id TEXT NOT NULL,
       last_seq INTEGER NOT NULL,
+      remote_earlier INTEGER NOT NULL DEFAULT 0,
+      earlier_unavailable TEXT,
       PRIMARY KEY (agent_id, ide, session_id)
     );
   `);
@@ -159,6 +162,20 @@ function migrateMachinesSortOrder(db: Database.Database): void {
   if (columnNames(db, 'machines').has('sort_order'))
     return;
   db.exec(`ALTER TABLE machines ADD COLUMN sort_order INTEGER`);
+}
+
+/**
+ * `session_seq.remote_earlier` and `session_seq.earlier_unavailable` track tail-first Hub backfill state.
+ * ALTER once on pre-existing DBs so existing `last_seq` rows stay intact.
+ */
+function migrateSessionSeqBackfill(db: Database.Database): void {
+  if (!tableNames(db).has('session_seq'))
+    return;
+  const cols = columnNames(db, 'session_seq');
+  if (!cols.has('remote_earlier'))
+    db.exec(`ALTER TABLE session_seq ADD COLUMN remote_earlier INTEGER NOT NULL DEFAULT 0`);
+  if (!cols.has('earlier_unavailable'))
+    db.exec(`ALTER TABLE session_seq ADD COLUMN earlier_unavailable TEXT`);
 }
 
 /** Pre-ide sessions.sqlite: rebuild with ide='cursor'. */
