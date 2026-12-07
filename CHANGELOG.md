@@ -2,6 +2,28 @@
 
 **English** | [简体中文](./CHANGELOG.zh-CN.md)
 
+## [0.6.1] - 2026-12-07
+
+### Features
+
+- Antigravity Hub sessions now let you pick the model and thinking effort from a grouped selector in the composer, and switch Local Permissions between Request Review, Default, Auto, and Turbo (with `From settings` badge, one-click reset to global settings, and confirmation before enabling Turbo).
+- Antigravity Hub sessions are grouped by project in the sidebar, and clicking `+` on a project group starts a new session directly inside that project.
+- Follow-up prompts sent while an Antigravity Hub session is running now appear in the composer queue instead of duplicating on the timeline.
+- Antigravity Hub questionnaires now support freeform text replies and per-question skipping.
+- Long Antigravity Hub sessions open with the most recent 200 steps first and backfill earlier history on demand when you scroll up, keeping the tail readable even when full history exceeds the 64 MiB response cap.
+
+### Bug Fixes
+
+- Antigravity Hub automatically recovers from a one-time self-signed TLS certificate rotation across concurrent requests instead of getting stuck offline.
+- Antigravity Hub sidebar projects filter out internal subagent conversations and paginate older root conversations cleanly, while hiding internal tool noise from the timeline.
+- Composer pickers on Antigravity Hub now show only controls backed by real capability data instead of placeholder `agent` / `Auto` buttons.
+
+## [0.6.0] - 2026-12-05
+
+### Features
+
+- Antigravity Hub is its own slot: watch sessions, send prompts, stop a run, answer multi-question and multi-select questionnaires in one submit, and allow or deny approvals over the Hub's local HTTPS API. No CDP port, no `argv.json` edit, and no quit-and-reopen.
+
 ## [0.5.2] - 2026-11-18
 
 ### Features

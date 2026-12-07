@@ -2,6 +2,28 @@
 
 [English](./CHANGELOG.md) | **简体中文**
 
+## [0.6.1] - 2026-12-07
+
+### 功能
+
+- Antigravity Hub 输入栏支持按基础模型和思考程度两级选择模型，并支持切换 Local Permissions（Request Review / Default / Auto / Turbo，带 `From settings` 标识、一键恢复全局设置，以及开启 Turbo 前的二次确认）。
+- Antigravity Hub 会话在侧边栏按项目分组展示，在任意项目组点击「＋」即可直接在该项目下新建会话。
+- Antigravity Hub 运行中发送的追问消息会进入底部队列展示，不再与时间线重复。
+- Antigravity Hub 问卷支持每题自由输入回答和单题跳过。
+- 长会话首开只拉取最近 200 步，向上滚动触顶时按需回填更早历史；即使完整历史超过 64 MiB 上限，尾部内容仍可正常阅读。
+
+### 修复
+
+- Antigravity Hub 自签 TLS 证书轮换时支持在并发请求下自动重新信任一次，不再卡在离线状态。
+- Antigravity Hub 侧边栏过滤内部子代理会话并补齐较早的顶层会话分页，时间线同步过滤内部工具噪声。
+- Antigravity Hub 输入栏按真实能力显隐选择器，不再展示无效的 `agent` / `Auto` 占位按钮。
+
+## [0.6.0] - 2026-12-05
+
+### 功能
+
+- Antigravity Hub 成为独立槽位：通过 Hub 本地 HTTPS API 查看会话、发送提示、停止运行、一次提交多题/多选问卷，并允许或拒绝审批。无需 CDP 端口、不改 `argv.json`、不退出重开。
+
 ## [0.5.2] - 2026-11-18
 
 ### 功能
