@@ -32,43 +32,73 @@ function DiffBlock({ diff }: { diff: NonNullable<ToolCallElement['diffBlock']> }
 }
 
 function ToolRow({ t }: { t: ToolCallElement }) {
-  const [diffOpen, setDiffOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const showFilename = Boolean(t.filename && !t.action.includes(t.filename));
+  const firstDetailsLine = t.details ? t.details.split(/\r?\n/, 1)[0]?.trim() : '';
+  const inlineSummary = t.summaryText && !t.action.includes(t.summaryText) && t.summaryText !== t.filename
+    ? t.summaryText
+    : (!t.filename && firstDetailsLine && !t.action.includes(firstDetailsLine) ? firstDetailsLine : '');
+  const hasExpandableDetails = !t.diffBlock
+    && Boolean(t.details)
+    && (t.details.includes('\n') || t.details.length > 80 || (Boolean(t.filename) && t.details !== t.filename));
+  const expandable = Boolean(t.diffBlock) || hasExpandableDetails;
+
   return (
     <div>
       <div className="mono flex items-center gap-2 py-0.5 text-[length:var(--text-chrome)] text-[var(--text-secondary)]">
-        <span className="dot-sm" style={{ background: STATUS_DOT[t.status] }} />
-        <span>{t.action}</span>
-        {t.filename && <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[var(--text-primary)]">{t.filename}</span>}
+        <span className="dot-sm shrink-0" style={{ background: STATUS_DOT[t.status] }} />
+        <span className="shrink-0">{t.action}</span>
+        {showFilename && (
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[var(--text-primary)]">
+            {t.filename}
+          </span>
+        )}
+        {inlineSummary && (
+          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[var(--text-weak)]">
+            {inlineSummary}
+          </span>
+        )}
         {t.additions != null && (
-          <span className="text-[var(--ok)]">
+          <span className="shrink-0 text-[var(--ok)]">
             +
             {t.additions}
           </span>
         )}
         {t.deletions != null && (
-          <span className="text-[var(--error)]">
+          <span className="shrink-0 text-[var(--error)]">
             -
             {t.deletions}
           </span>
         )}
-        {t.diffBlock && (
-          <button type="button" onClick={() => setDiffOpen(v => !v)} className="icon-btn !p-0 text-[var(--text-weak)]">
-            {diffOpen ? <CaretDown size={12} /> : <CaretRight size={12} />}
+        {expandable && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? '收起详情' : '展开详情'}
+            onClick={() => setExpanded(v => !v)}
+            className="icon-btn shrink-0 !p-0 text-[var(--text-weak)]"
+          >
+            {expanded ? <CaretDown size={12} /> : <CaretRight size={12} />}
           </button>
         )}
       </div>
-      {diffOpen && t.diffBlock && <DiffBlock diff={t.diffBlock} />}
+      {expanded && t.diffBlock && <DiffBlock diff={t.diffBlock} />}
+      {expanded && !t.diffBlock && hasExpandableDetails && (
+        <pre className="md-pre mono mt-1 max-h-[240px] overflow-auto whitespace-pre-wrap text-[11px] text-[var(--text-secondary)]">
+          {t.details}
+        </pre>
+      )}
     </div>
   );
 }
 
 /**
- * Consecutive tools. Cursor folds them into one activity sentence ("Explored 14 files, 15 searches")
- * that expands to the rows; CodeBuddy's transcript lists every call on its own, so there it stays flat.
- * Groups with pending action buttons stay open.
+ * Consecutive tools. Cursor and Antigravity Hub fold them into one activity sentence
+ * ("Explored 14 files, 15 searches") that expands to the rows; CodeBuddy's transcript
+ * lists every call on its own, so there it stays flat. Groups with pending action buttons stay open.
  */
 export function ToolGroup({ items, ide }: { items: ToolCallElement[]; ide: IdeKind }) {
-  const folded = ide === 'cursor';
+  const folded = ide === 'cursor' || ide === 'antigravity';
   const hasActions = items.some(t => (t.actions?.length ?? 0) > 0);
   const [open, setOpen] = useState(hasActions);
   const selectedIde = useIdesStore(s => s.selectedIde);

@@ -27,6 +27,10 @@ describe('ideTitle', () => {
     assert.equal(ideTitle('vscode', 'vscode'), 'VS Code');
     assert.equal(ideTitle('vscode', undefined), 'VS Code');
   });
+
+  it('labels the hub slot without inventing a host', () => {
+    assert.equal(ideTitle('antigravity', undefined), 'Antigravity Hub');
+  });
 });
 
 describe('ideSubject', () => {

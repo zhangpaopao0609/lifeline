@@ -2,7 +2,7 @@ import type { WorkMark } from '../lib/cursor-activity';
 import type { ChatElement, IdeKind, NotificationElement, RunCommand, TodoListBlock, ToolCallElement } from '../net/protocol';
 import type { PendingSendInfo } from '../store/sessions';
 import { CaretDown, CaretRight, CheckCircle, XCircle } from '@phosphor-icons/react';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { formatWorkDuration } from '../lib/cursor-activity';
 import { sendCommand } from '../net/socket';
 import { useIdesStore } from '../store/ides';
@@ -89,13 +89,37 @@ export function TodoListCard({ msg }: { msg: TodoListBlock }) {
 
 export function RunCommandCard({ msg }: { msg: RunCommand }) {
   const selectedIde = useIdesStore(s => s.selectedIde);
+  const output = msg.candidates?.trim() ?? '';
+  const outputLines = output ? output.split('\n').length : 0;
+  const longOutput = outputLines > 6 || output.length > 400;
+  const [outputOpen, setOutputOpen] = useState(!longOutput);
   return (
     <div className="surface-card p-3">
-      {msg.description && <div className="mb-2">{msg.description}</div>}
+      {msg.description && <div className="mb-2 text-[length:var(--text-chrome)] text-[var(--text-secondary)]">{msg.description}</div>}
       <pre className="md-pre mono">
-        $
+        {'$ '}
         {msg.command}
       </pre>
+      {output && (
+        <div className="mt-2">
+          {longOutput && (
+            <button
+              type="button"
+              aria-expanded={outputOpen}
+              onClick={() => setOutputOpen(v => !v)}
+              className="mb-1 inline-flex items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-[var(--text-weak)] hover:text-[var(--text-secondary)]"
+            >
+              {outputOpen ? <CaretDown size={11} /> : <CaretRight size={11} />}
+              {outputOpen ? '收起输出' : `展开输出（${outputLines} 行）`}
+            </button>
+          )}
+          {outputOpen && (
+            <pre className="md-pre mono max-h-[240px] overflow-auto whitespace-pre-wrap text-[11px] text-[var(--text-secondary)]">
+              {output}
+            </pre>
+          )}
+        </div>
+      )}
       {msg.actions?.length > 0 && (
         <div className="mt-2.5 flex gap-2">
           {msg.actions.map(a => (

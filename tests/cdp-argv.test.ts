@@ -83,6 +83,22 @@ describe('argv paths per platform', () => {
       assert.equal(list[0]?.includes('AppData'), false, `${platform} 的首选不该是 Windows 路径`);
     }
   });
+
+  // The Hub is driven over its local HTTPS API and has no argv.json. There is no
+  // antigravity ensure/remove path in the CLI — this invariant keeps it that way:
+  // every candidate the Cursor / CodeBuddy writers can touch must stay outside
+  // the Hub's ~/.gemini/antigravity tree (and outside any Antigravity directory).
+  it('never targets the Antigravity Hub directory on any platform', () => {
+    for (const platform of ['darwin', 'linux', 'win32'] as const) {
+      const paths = [
+        cursorArgvPath('/Users/x', platform, ENV),
+        ...codeBuddyArgvCandidates('/Users/x', platform, ENV, { includeVscode: true }),
+      ];
+      for (const path of paths) {
+        assert.equal(/\.gemini|antigravity/i.test(path), false, `${platform}: ${path}`);
+      }
+    }
+  });
 });
 
 const SAMPLE = `// header

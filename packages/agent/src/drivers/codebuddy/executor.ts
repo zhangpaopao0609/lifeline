@@ -1,3 +1,4 @@
+import type { HubInteraction, QuestionAnswer } from '@lifeline/protocol';
 import type { PasteFile } from '../../attach-files.js';
 import type { CdpClient } from '../../cdp/client.js';
 import type { CommandResult, SendMessageOptions, SwitchTabTarget } from '../../types.js';
@@ -399,11 +400,19 @@ export class CodeBuddyExecutor {
     }
   }
 
-  async clickApproval(commandId: string, selectorPath: string): Promise<CommandResult> {
+  async clickApproval(
+    commandId: string,
+    selectorPath: string,
+    _opts?: { approvalId?: string; interaction?: HubInteraction },
+  ): Promise<CommandResult> {
     return this.clickPath(commandId, selectorPath);
   }
 
-  async approveAll(commandId: string): Promise<CommandResult> {
+  async approveAll(
+    commandId: string,
+    _selectorPath?: string,
+    _opts?: { approvalId?: string; interaction?: HubInteraction },
+  ): Promise<CommandResult> {
     const client = this.requireClient();
     if (!('evaluate' in client)) {
       return { commandId, ...client };
@@ -488,7 +497,11 @@ export class CodeBuddyExecutor {
     }
   }
 
-  async reject(commandId: string, selectorPath: string): Promise<CommandResult> {
+  async reject(
+    commandId: string,
+    selectorPath: string,
+    _opts?: { approvalId?: string; interaction?: HubInteraction },
+  ): Promise<CommandResult> {
     return this.clickPath(commandId, selectorPath);
   }
 
@@ -908,6 +921,7 @@ export class CodeBuddyExecutor {
     commandId: string,
     selectorPath: string,
     _actionLabel?: string,
+    _opts?: { interaction?: HubInteraction; answers?: QuestionAnswer[] },
   ): Promise<CommandResult> {
     if (selectorPath.includes('question-floating-module_singleQuestion_') && selectorPath.includes(CODEBUDDY_SINGLE_OPTION_MARK))
       return this.clickSingleOption(commandId, selectorPath);

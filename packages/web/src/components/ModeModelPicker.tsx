@@ -272,6 +272,9 @@ export function ModeModelPicker() {
   const state = ides[selectedIde];
   if (!state)
     return null;
+  // Antigravity Hub does not yet expose mode/model/permission switching; hide non-functional pickers.
+  if (selectedIde === 'antigravity' && !state.permission && (state.mode?.available?.length ?? 0) === 0 && !state.model?.current)
+    return null;
 
   const submitPermission = (id: PermissionModeId, label: string) => {
     if (pendingPermissionsRef.current.has(targetKey))

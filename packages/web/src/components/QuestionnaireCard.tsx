@@ -1,13 +1,23 @@
 import type { Questionnaire, QuestionnaireOption, QuestionnaireQuestion } from '../net/protocol';
 import { CaretDown, Check, ListChecks } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { questionSkipCommand, questionSubmitCommand } from '../lib/hub-interaction';
 import { questionnaireInflightKey, questionnaireProgressText } from '../lib/questionnaire-display';
 import { sendCommand, sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
 import { useUiStore } from '../store/ui';
 
-/** Max wait for an option click: landing is a CDP click, even slow is only a few seconds. */
+/** Max wait for a CDP option click: landing is a DOM click, even slow is only a few seconds. */
 const CLICK_TIMEOUT_MS = 8000;
+
+/**
+ * Hub submit/skip go through the Hub API and a state refresh, not a DOM click, so the CDP
+ * click budget above is too short for them (and its failure copy would be misleading).
+ */
+const HUB_ANSWER_TIMEOUT_MS = 20_000;
+
+/** One Hub answer command: either the full questionnaire submission or a skip. */
+type HubAnswer = ReturnType<typeof questionSubmitCommand> | ReturnType<typeof questionSkipCommand>;
 
 /**
  * Questionnaire card. **Draw every question on one screen**, not only the "current" one:
@@ -24,8 +34,17 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   const selectedIde = useIdesStore(s => s.selectedIde);
   const pushToast = useUiStore(s => s.pushToast);
 
-  /** Question-surface fingerprint: a different questionnaire (surface changed) drops all optimistic state. */
-  const quizKey = q.questions.map(x => `${x.number}|${x.text}`).join('//');
+  /**
+   * Question-surface fingerprint: a different questionnaire (surface changed) drops all optimistic state.
+   * Hub interactions add conversation/step: two questions with identical copy in the same conversation are
+   * still different pending steps and must not inherit the previous card's local picks.
+   */
+  const quizKey = [
+    q.interaction?.conversationId ?? '',
+    q.interaction?.trajectoryId ?? '',
+    q.interaction?.stepIndex ?? '',
+    q.questions.map(x => `${x.number}|${x.text}`).join('//'),
+  ].join('\0');
   const liveKey = useRef(quizKey);
 
   const allOptions = useMemo(
@@ -37,8 +56,11 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   //   undefined = never clicked, use truth; true/false = clicked, wait for the next extract's selected state to converge.
   // Clicks in the IDE, page refresh/reconnect, and failure rollback all land on the same truth.
   const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const submitting = submittingKey === quizKey;
   const inflight = useRef<Set<string>>(new Set());
   const lastServer = useRef<Record<string, boolean>>({});
+  const submittingRef = useRef<string | null>(null);
 
   useEffect(() => {
     liveKey.current = quizKey;
@@ -103,20 +125,68 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
   };
 
   const click = (selectorPath: string, actionLabel?: string) => {
-    sendCommand('command:click_action', { ide: selectedIde, selectorPath, ...(actionLabel ? { actionLabel } : {}) });
+    sendCommand('command:click_action', {
+      ide: selectedIde,
+      selectorPath,
+      ...(actionLabel ? { actionLabel } : {}),
+    });
+  };
+
+  /** Hub: one command for the whole interaction; option clicks stay local until submit/skip. */
+  const sendHub = (payload: HubAnswer, failed: string, timeout: string) => {
+    const submitKey = quizKey;
+    if (submittingRef.current === submitKey)
+      return;
+    submittingRef.current = submitKey;
+    setSubmittingKey(submitKey);
+    void sendCommandAwaitResult('command:click_action', payload, HUB_ANSWER_TIMEOUT_MS)
+      .then((r) => {
+        if (liveKey.current !== submitKey)
+          return;
+        if (!r.ok) {
+          pushToast(r.error || failed, 'error');
+          submittingRef.current = null;
+          setSubmittingKey(null);
+          return;
+        }
+        // Keep buttons disabled briefly while state:patch removes the card; unlock after 3s if still mounted.
+        window.setTimeout(() => {
+          if (liveKey.current === submitKey) {
+            submittingRef.current = null;
+            setSubmittingKey(null);
+          }
+        }, 3000);
+      })
+      .catch(() => {
+        if (liveKey.current !== submitKey)
+          return;
+        pushToast(timeout, 'error');
+        submittingRef.current = null;
+        setSubmittingKey(null);
+      });
   };
 
   /** Option: flip optimistic first, then send; single-select only turns off **this question's** other items; failure rolls the whole group back to truth. */
   const pick = (question: QuestionnaireQuestion, opt: QuestionnaireOption) => {
     const path = opt.selectorPath;
-    const lockKey = questionnaireInflightKey(quizKey, path);
-    // picked only updates on the next render, so a double-click would leak through; the ref blocks repeats inside the same click.
-    if (inflight.current.has(lockKey))
-      return;
     const on = !isOn(opt);
     const others = question.multiSelect
       ? []
       : question.options.filter(o => o.selectorPath !== path).map(o => o.selectorPath);
+    if (q.interaction) {
+      // Hub has no per-option click: only one full submission is sent from Continue.
+      setPicked((p) => {
+        const next = { ...p };
+        for (const other of others) next[other] = false;
+        next[path] = on;
+        return next;
+      });
+      return;
+    }
+    const lockKey = questionnaireInflightKey(quizKey, path);
+    // picked only updates on the next render, so a double-click would leak through; the ref blocks repeats inside the same click.
+    if (inflight.current.has(lockKey))
+      return;
     inflight.current.add(lockKey);
     setPicked((p) => {
       const next = { ...p };
@@ -147,6 +217,15 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
 
   // Same meaning as the IDE: number of questions answered (any option selected on this question) / total.
   const answered = q.questions.filter(question => question.options.some(o => isOn(o))).length;
+  // Hub submits every question at once, so Continue cannot light until each one has a selection.
+  // A freeform-only question has no options to pick -> stays disabled; Hub phase 1 cannot send
+  // write-in answers, so the hint below tells the user to answer that question inside Hub.
+  const allAnswered = q.questions.every(question => question.options.some(o => isOn(o)));
+  const continueDisabled = submitting || q.continueDisabled || (q.interaction ? !allAnswered : false);
+  const showFreeformHint = q.interaction !== undefined
+    && !allAnswered
+    && q.questions.some(question => question.options.length === 0);
+  const freeformHint = '这道题需要在 Hub 内输入回答（请在 Hub 内回答）';
 
   return (
     <div className="rounded-b-[var(--radius-md)] border-t-2 border-[var(--accent)] bg-[var(--bg-2)] px-3.5 pb-3 pt-2.5">
@@ -186,6 +265,7 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
                       <button
                         key={opt.selectorPath}
                         type="button"
+                        disabled={submitting}
                         aria-pressed={on}
                         onClick={() => pick(question, opt)}
                         className={`btn ${on ? 'btn-soft' : 'btn-ghost text-[var(--text-primary)]'} inline-flex min-h-11 lg:min-h-8 items-center gap-1.5`}
@@ -207,6 +287,11 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
           </div>
         )}
       </div>
+      {showFreeformHint && (
+        <div role="note" className="mt-2 rounded border border-[var(--hairline)] px-2 py-1.5 text-[11px] text-[var(--text-weak)]">
+          {freeformHint}
+        </div>
+      )}
       {/* CodeBuddy single-mode questionnaires have no footer (clicking an option submits); empty paths mean no buttons.
           Copy matches IDE truth: CodeBuddy's primary is Complete, both Cursor kits are Continue —
           only older agents without a label fall back to Continue (2026-09-18 feedback: the page drew Continue
@@ -214,15 +299,31 @@ export function QuestionnaireCard({ questionnaire: q }: { questionnaire: Questio
       {(q.skipSelectorPath || q.continueSelectorPath) && (
         <div className="mt-2.5 flex gap-2">
           {q.skipSelectorPath && (
-            <button type="button" onClick={() => click(q.skipSelectorPath)} className="btn btn-ghost min-h-11 lg:min-h-8">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                if (q.interaction)
+                  sendHub(questionSkipCommand(selectedIde, q), '取消失败', '取消超时');
+                else
+                  click(q.skipSelectorPath);
+              }}
+              className="btn btn-ghost min-h-11 lg:min-h-8"
+            >
               {q.skipLabel || 'Skip'}
             </button>
           )}
           {q.continueSelectorPath && (
             <button
               type="button"
-              disabled={q.continueDisabled}
-              onClick={() => click(q.continueSelectorPath)}
+              disabled={continueDisabled}
+              title={showFreeformHint ? freeformHint : undefined}
+              onClick={() => {
+                if (q.interaction)
+                  sendHub(questionSubmitCommand(selectedIde, q, picked), '提交失败', '提交超时');
+                else
+                  click(q.continueSelectorPath);
+              }}
               className="btn btn-primary min-h-11 lg:min-h-8"
             >
               {q.continueLabel || 'Continue'}

@@ -24,6 +24,8 @@ export function ActionCenter() {
 
   const cards: ActionCard[] = [];
   for (const a of state?.pendingApprovals ?? []) {
+    if (a.interaction?.conversationId && viewedSessionId && a.interaction.conversationId !== viewedSessionId)
+      continue;
     cards.push({ kind: 'approval', key: `approval:${a.id}`, approval: a });
   }
   const questionnaire = state?.questionnaire;

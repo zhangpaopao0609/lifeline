@@ -1,0 +1,600 @@
+import type { HubInteractionPayload, HubTransport } from '../packages/agent/src/drivers/antigravity/client.js';
+import type { HubDaemon } from '../packages/agent/src/drivers/antigravity/discovery.js';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  createHttpsTransport,
+  evaluatePin,
+  HubAuthError,
+  HubCertError,
+  HubClient,
+  HubHttpError,
+  HubMalformedError,
+  HubNotFoundError,
+  HubTooLargeError,
+} from '../packages/agent/src/drivers/antigravity/client.js';
+
+type RequestOptions = Parameters<HubTransport['request']>[0];
+
+const PATHS = {
+  list: '/product.v1.ConversationService/ListConversations',
+  get: '/product.v1.ConversationService/GetConversation',
+  create: '/product.v1.ConversationService/CreateConversation',
+  delete: '/product.v1.ConversationService/DeleteConversation',
+  trajectories: '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories',
+  steps: '/exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps',
+  send: '/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+  cancel: '/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
+  interaction: '/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction',
+};
+
+function makeDaemon(overrides: Partial<HubDaemon> = {}): HubDaemon {
+  return {
+    pid: 123,
+    httpsPort: 50_347,
+    httpPort: 50_348,
+    csrfToken: 'tok',
+    version: '2.37.0',
+    path: '/home/u/.gemini/antigravity/daemon/hub_50348.json',
+    ...overrides,
+  };
+}
+
+function json(status: number, value: unknown): { status: number; body: string } {
+  return { status, body: JSON.stringify(value) };
+}
+
+interface RecordedTransport {
+  calls: RequestOptions[];
+  transport: HubTransport;
+}
+
+function recordingTransport(
+  handler: (opts: RequestOptions, call: number) => { status: number; body: string } | Promise<{ status: number; body: string }>,
+): RecordedTransport {
+  const calls: RequestOptions[] = [];
+  return {
+    calls,
+    transport: {
+      request: async (opts) => {
+        calls.push(opts);
+        return handler(opts, calls.length);
+      },
+    },
+  };
+}
+
+describe('HubClient', () => {
+  it('sends the csrf header, path, and empty body, and parses a conversation page', async () => {
+    const page = { conversations: [{ id: 'c1', annotations: { title: 'Hello' } }], nextPageToken: 'p2' };
+    const { calls, transport } = recordingTransport(() => json(200, page));
+    const daemon = makeDaemon();
+    const client = new HubClient({ daemon, transport });
+
+    const result = await client.listConversations();
+
+    assert.deepEqual(result, page);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].host, '127.0.0.1');
+    assert.equal(calls[0].port, 50_347);
+    assert.equal(calls[0].path, PATHS.list);
+    assert.equal(calls[0].body, '{}');
+    assert.equal(calls[0].headers['content-type'], 'application/json');
+    assert.equal(calls[0].headers['x-codeium-csrf-token'], 'tok');
+    assert.equal(calls[0].timeoutMs, 5_000);
+    assert.equal(calls[0].maxBytes, 8 * 1024 * 1024);
+  });
+
+  it('sends pageToken only when one is given', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, { conversations: [] }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.listConversations('next');
+
+    assert.deepEqual(JSON.parse(calls[0].body), { pageToken: 'next' });
+  });
+
+  it('maps a 404 to null for getConversation', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 404, body: '' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const result = await client.getConversation('gone');
+
+    assert.equal(result, null);
+    assert.equal(calls[0].path, PATHS.get);
+    assert.deepEqual(JSON.parse(calls[0].body), { conversationId: 'gone' });
+  });
+
+  it('treats a 200 null conversation body as malformed, not deleted', async () => {
+    const { transport } = recordingTransport(() => ({ status: 200, body: 'null' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.getConversation('c1'), (err: unknown) => {
+      assert.ok(err instanceof HubMalformedError);
+      assert.equal(err.status, 0);
+      return true;
+    });
+  });
+
+  it('re-discovers once on 401 and retries with the new daemon token and port', async () => {
+    const next = makeDaemon({ pid: 456, httpsPort: 60_001, csrfToken: 'new-token' });
+    let rediscoveries = 0;
+    const { calls, transport } = recordingTransport((_opts, call) => {
+      return call === 1 ? { status: 401, body: '' } : json(200, { conversations: [] });
+    });
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport,
+      onRediscover: () => {
+        rediscoveries++;
+        return next;
+      },
+    });
+
+    const result = await client.listConversations();
+
+    assert.deepEqual(result, { conversations: [] });
+    assert.equal(rediscoveries, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].port, 60_001);
+    assert.equal(calls[1].headers['x-codeium-csrf-token'], 'new-token');
+  });
+
+  it('throws HubAuthError after a second 401 without rediscovering again', async () => {
+    const next = makeDaemon({ httpsPort: 60_001, csrfToken: 'new-token' });
+    let rediscoveries = 0;
+    const { calls, transport } = recordingTransport(() => ({ status: 401, body: '' }));
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport,
+      onRediscover: () => {
+        rediscoveries++;
+        return next;
+      },
+    });
+
+    await assert.rejects(client.listConversations(), (err: unknown) => {
+      assert.ok(err instanceof HubAuthError);
+      assert.equal(err.status, 401);
+      assert.equal(err.message.includes('tok'), false);
+      return true;
+    });
+    assert.equal(rediscoveries, 1);
+    assert.equal(calls.length, 2);
+  });
+
+  it('throws HubAuthError when re-discovery finds no daemon', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 403, body: '' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport, onRediscover: () => null });
+
+    await assert.rejects(client.listConversations(), HubAuthError);
+    assert.equal(calls.length, 1);
+  });
+
+  it('rebuilds the transport when re-discovery returns a different pid', async () => {
+    let factoryCalls = 0;
+    const calls: RequestOptions[] = [];
+    const factory = (): HubTransport => {
+      factoryCalls++;
+      const index = factoryCalls;
+      return {
+        request: async (opts) => {
+          calls.push(opts);
+          return index === 1 ? { status: 401, body: '' } : json(200, { conversations: [] });
+        },
+      };
+    };
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: factory,
+      onRediscover: () => makeDaemon({ pid: 456 }),
+    });
+
+    const result = await client.listConversations();
+
+    assert.deepEqual(result, { conversations: [] });
+    assert.equal(factoryCalls, 2);
+    assert.equal(calls.length, 2);
+  });
+
+  it('rebuilds the transport when re-discovery returns a different httpsPort', async () => {
+    let factoryCalls = 0;
+    const calls: RequestOptions[] = [];
+    const factory = (): HubTransport => {
+      factoryCalls++;
+      const index = factoryCalls;
+      return {
+        request: async (opts) => {
+          calls.push(opts);
+          return index === 1 ? { status: 401, body: '' } : json(200, { conversations: [] });
+        },
+      };
+    };
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: factory,
+      onRediscover: () => makeDaemon({ httpsPort: 60_001, csrfToken: 'new-token' }),
+    });
+
+    const result = await client.listConversations();
+
+    assert.deepEqual(result, { conversations: [] });
+    assert.equal(factoryCalls, 2);
+    assert.equal(calls[1].port, 60_001);
+    assert.equal(calls[1].headers['x-codeium-csrf-token'], 'new-token');
+  });
+
+  it('keeps the transport when re-discovery returns the same daemon', async () => {
+    const daemon = makeDaemon();
+    let factoryCalls = 0;
+    let requests = 0;
+    const factory = (): HubTransport => {
+      factoryCalls++;
+      return {
+        request: async () => {
+          requests++;
+          return requests === 1 ? { status: 401, body: '' } : json(200, { conversations: [] });
+        },
+      };
+    };
+    const client = new HubClient({ daemon, transport: factory, onRediscover: () => daemon });
+
+    await client.listConversations();
+
+    assert.equal(factoryCalls, 1);
+    assert.equal(requests, 2);
+  });
+
+  it('does not retry a 400', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 400, body: 'bad' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.listConversations(), (err: unknown) => {
+      assert.ok(err instanceof HubHttpError);
+      assert.equal(err.status, 400);
+      return true;
+    });
+    assert.equal(calls.length, 1);
+  });
+
+  it('retries a 500 once', async () => {
+    const { calls, transport } = recordingTransport((_opts, call) => {
+      return call === 1 ? { status: 500, body: '' } : json(200, { conversations: [] });
+    });
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const result = await client.listConversations();
+
+    assert.deepEqual(result, { conversations: [] });
+    assert.equal(calls.length, 2);
+  });
+
+  it('throws HubHttpError after a second 500', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 503, body: '' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.listConversations(), (err: unknown) => {
+      assert.ok(err instanceof HubHttpError);
+      assert.equal(err.status, 503);
+      return true;
+    });
+    assert.equal(calls.length, 2);
+  });
+
+  it('retries a network error once', async () => {
+    let calls = 0;
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: {
+        request: async () => {
+          calls++;
+          if (calls === 1)
+            throw new Error('ECONNRESET');
+          return json(200, { conversations: [] });
+        },
+      },
+    });
+
+    const result = await client.listConversations();
+
+    assert.deepEqual(result, { conversations: [] });
+    assert.equal(calls, 2);
+  });
+
+  it('wraps a repeated transport failure with its cause', async () => {
+    const boom = new Error('boom');
+    let calls = 0;
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: {
+        request: async () => {
+          calls++;
+          throw boom;
+        },
+      },
+    });
+
+    await assert.rejects(client.listConversations(), (err: unknown) => {
+      assert.ok(err instanceof HubHttpError);
+      assert.equal(err.status, 0);
+      assert.equal(err.cause, boom);
+      return true;
+    });
+    assert.equal(calls, 2);
+  });
+
+  it('sends the message body', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 200, body: '{}' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.sendMessage('c1', 'hello');
+
+    assert.equal(calls[0].path, PATHS.send);
+    assert.deepEqual(JSON.parse(calls[0].body), { cascadeId: 'c1', items: [{ text: 'hello' }] });
+    assert.equal(calls[0].timeoutMs, 15_000);
+    assert.equal(calls[0].maxBytes, 1024 * 1024);
+  });
+
+  it('sends the interaction body', async () => {
+    const interaction: HubInteractionPayload = {
+      trajectoryId: 't1',
+      stepIndex: 3,
+      askQuestion: { responses: [{ question: 'Pick one', selectedOptionIds: ['1'] }] },
+    };
+    const { calls, transport } = recordingTransport(() => ({ status: 200, body: '{}' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.handleInteraction('c1', interaction);
+
+    assert.equal(calls[0].path, PATHS.interaction);
+    assert.deepEqual(JSON.parse(calls[0].body), { cascadeId: 'c1', interaction });
+  });
+
+  it('returns the id from createConversation', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, { conversation: { id: 'new-id' } }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const id = await client.createConversation();
+
+    assert.equal(id, 'new-id');
+    assert.equal(calls[0].path, PATHS.create);
+    assert.equal(calls[0].body, '{}');
+  });
+
+  it('sends the cancel body', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 200, body: '{}' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.cancel('c1');
+
+    assert.equal(calls[0].path, PATHS.cancel);
+    assert.deepEqual(JSON.parse(calls[0].body), { cascadeId: 'c1' });
+  });
+
+  it('sends the deleteConversation body', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 200, body: '{}' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.deleteConversation('c1');
+
+    assert.equal(calls[0].path, PATHS.delete);
+    assert.deepEqual(JSON.parse(calls[0].body), { conversationId: 'c1' });
+  });
+
+  it('requests all trajectories and returns the summaries', async () => {
+    const trajectorySummaries = {
+      c1: { stepCount: 2, status: 'CASCADE_RUN_STATUS_IDLE', workspaces: [{ workspaceFolderAbsoluteUri: 'file:///tmp/p' }] },
+    };
+    const { calls, transport } = recordingTransport(() => json(200, { trajectorySummaries }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const result = await client.getAllTrajectories();
+
+    assert.deepEqual(result, { trajectorySummaries });
+    assert.equal(calls[0].path, PATHS.trajectories);
+    assert.equal(calls[0].body, '{}');
+  });
+
+  it('rejects a response over maxBytes with HubTooLargeError', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 200, body: 'x'.repeat(1024 * 1024 + 1) }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.sendMessage('c1', 'hi'), (err: unknown) => {
+      assert.ok(err instanceof HubTooLargeError);
+      assert.equal(err.path, PATHS.send);
+      assert.equal(err.maxBytes, 1024 * 1024);
+      return true;
+    });
+    assert.equal(calls.length, 1);
+  });
+
+  it('propagates HubTooLargeError from the transport without retrying', async () => {
+    let calls = 0;
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: {
+        request: async () => {
+          calls++;
+          throw new HubTooLargeError(PATHS.steps, 64 * 1024 * 1024);
+        },
+      },
+    });
+
+    await assert.rejects(client.getSteps('c1'), HubTooLargeError);
+    assert.equal(calls, 1);
+  });
+
+  it('propagates HubCertError from the transport without retrying', async () => {
+    let calls = 0;
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: {
+        request: async () => {
+          calls++;
+          throw new HubCertError('127.0.0.1', 50_347);
+        },
+      },
+    });
+
+    await assert.rejects(client.getSteps('c1'), (err: unknown) => {
+      assert.ok(err instanceof HubCertError);
+      assert.equal(err.message.includes('tok'), false);
+      return true;
+    });
+    assert.equal(calls, 1);
+  });
+
+  it('passes stepOffset in getSteps', async () => {
+    const steps = [{ type: 'USER_INPUT', status: 'DONE', stepIndex: 420 }];
+    const { calls, transport } = recordingTransport(() => json(200, { steps }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    const result = await client.getSteps('c1', 420);
+
+    assert.deepEqual(result, steps);
+    assert.equal(calls[0].path, PATHS.steps);
+    assert.deepEqual(JSON.parse(calls[0].body), { cascadeId: 'c1', stepOffset: 420 });
+    assert.equal(calls[0].timeoutMs, 15_000);
+    assert.equal(calls[0].maxBytes, 64 * 1024 * 1024);
+  });
+
+  it('omits stepOffset when none is given', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, { steps: [] }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await client.getSteps('c1');
+
+    assert.deepEqual(JSON.parse(calls[0].body), { cascadeId: 'c1' });
+  });
+
+  it('throws HubNotFoundError for a 404 outside getConversation', async () => {
+    const { calls, transport } = recordingTransport(() => ({ status: 404, body: '' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.sendMessage('c1', 'hi'), HubNotFoundError);
+    assert.equal(calls.length, 1);
+  });
+
+  it('does not follow redirects and does not retry them', async () => {
+    for (const status of [301, 302]) {
+      const { calls, transport } = recordingTransport(() => ({ status, body: '' }));
+      const client = new HubClient({ daemon: makeDaemon(), transport });
+
+      await assert.rejects(client.listConversations(), (err: unknown) => {
+        assert.ok(err instanceof HubHttpError);
+        assert.equal(err.status, status);
+        return true;
+      });
+      assert.equal(calls.length, 1);
+    }
+  });
+
+  it('throws HubMalformedError with status 0 on invalid JSON', async () => {
+    const { transport } = recordingTransport(() => ({ status: 200, body: '<html>' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.listConversations(), (err: unknown) => {
+      assert.ok(err instanceof HubMalformedError);
+      assert.equal(err.status, 0);
+      return true;
+    });
+  });
+
+  it('throws HubMalformedError with status 0 on a 2xx body of the wrong shape', async () => {
+    const { transport } = recordingTransport(() => ({ status: 200, body: 'null' }));
+    const client = new HubClient({ daemon: makeDaemon(), transport });
+
+    await assert.rejects(client.listConversations(), (err: unknown) => {
+      assert.ok(err instanceof HubMalformedError);
+      assert.equal(err.status, 0);
+      return true;
+    });
+  });
+
+  it('does not retry non-idempotent writes on 5xx or mid-request network errors', async () => {
+    const s500 = recordingTransport(() => ({ status: 500, body: '' }));
+    const client500 = new HubClient({ daemon: makeDaemon(), transport: s500.transport });
+    await assert.rejects(client500.sendMessage('c1', 'once'), HubHttpError);
+    assert.equal(s500.calls.length, 1);
+
+    let resetCalls = 0;
+    const clientReset = new HubClient({
+      daemon: makeDaemon(),
+      transport: {
+        request: async () => {
+          resetCalls++;
+          throw new Error('ECONNRESET');
+        },
+      },
+    });
+    await assert.rejects(clientReset.createConversation(), HubHttpError);
+    assert.equal(resetCalls, 1);
+  });
+
+  it('rediscovers once on ECONNREFUSED and retries on the new port even for writes', async () => {
+    const next = makeDaemon({ pid: 999, httpsPort: 61_234, csrfToken: 'fresh' });
+    let closed = 0;
+    let factoryCalls = 0;
+    const ports: number[] = [];
+    const client = new HubClient({
+      daemon: makeDaemon(),
+      transport: () => {
+        factoryCalls++;
+        const idx = factoryCalls;
+        return {
+          close: () => { closed++; },
+          request: async (opts) => {
+            ports.push(opts.port);
+            if (idx === 1) {
+              const err = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:50347'), { code: 'ECONNREFUSED' });
+              throw err;
+            }
+            return { status: 200, body: '{}' };
+          },
+        };
+      },
+      onRediscover: () => next,
+    });
+
+    await client.sendMessage('c1', 'after restart');
+    assert.deepEqual(ports, [50_347, 61_234]);
+    assert.equal(factoryCalls, 2);
+    assert.equal(closed, 1);
+  });
+});
+
+describe('evaluatePin', () => {
+  it('learns the fingerprint on first use', () => {
+    assert.deepEqual(evaluatePin(null, 'abc'), { pin: 'abc', status: 'learned' });
+  });
+
+  it('matches the pinned fingerprint', () => {
+    assert.deepEqual(evaluatePin('abc', 'abc'), { pin: 'abc', status: 'match' });
+  });
+
+  it('fails closed on a changed fingerprint without replacing the pin', () => {
+    assert.deepEqual(evaluatePin('abc', 'def'), { pin: 'abc', status: 'mismatch' });
+  });
+
+  it('reports a missing certificate without changing the pin', () => {
+    assert.deepEqual(evaluatePin('abc', null), { pin: 'abc', status: 'no-cert' });
+    assert.deepEqual(evaluatePin(null, ''), { pin: null, status: 'no-cert' });
+  });
+});
+
+describe('createHttpsTransport', () => {
+  it('refuses a non-loopback host without connecting', async () => {
+    await assert.rejects(
+      createHttpsTransport().request({
+        host: 'example.com',
+        port: 443,
+        path: '/',
+        headers: {},
+        body: '{}',
+        timeoutMs: 1_000,
+        maxBytes: 1024,
+      }),
+      /only connects to 127\.0\.0\.1/,
+    );
+  });
+});

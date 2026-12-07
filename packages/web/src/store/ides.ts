@@ -65,8 +65,12 @@ export function isDraftTab(tab: ChatTab | undefined | null): boolean {
 /** sendTarget: windowId + tabTitle are required; include composerId only when it is not synthetic (app.js 667-676) */
 export function sendTargetOf(state: CursorState): SendMessageTarget | null {
   const tab = activeTabOf(state);
-  if (!tab || !tab.title)
+  if (!tab || !tab.title) {
+    // Antigravity Hub creates a new conversation automatically on send when 0 sessions exist.
+    if (state.activeWindowId === 'hub' && state.connected)
+      return { windowId: 'hub', tabTitle: 'Antigravity Hub' };
     return null;
+  }
   const windowId = tab.windowId || state.activeWindowId;
   if (!windowId)
     return null;

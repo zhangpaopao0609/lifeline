@@ -1,6 +1,7 @@
 import type { IdeKind } from '../types.js';
-import type { IdeDriver } from './types.js';
+import type { CdpIdeDriver, IdeDriver } from './types.js';
 import { IDE_KINDS } from '../../../protocol/src/index.js';
+import { antigravityDriver } from './antigravity/driver.js';
 import { codebuddyDriver, codebuddyInsidersDriver } from './codebuddy/driver.js';
 import { cursorDriver } from './cursor/driver.js';
 import { vscodeDriver } from './vscode/driver.js';
@@ -22,6 +23,7 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
   'codebuddy': codebuddyDriver,
   'codebuddy-insiders': codebuddyInsidersDriver,
   'vscode': vscodeDriver,
+  'antigravity': antigravityDriver,
 };
 
 /**
@@ -39,6 +41,7 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
 export const SURFACES = {
   'cursor-composer': { kind: 'builtin', label: 'Cursor', hosts: ['cursor'] },
   'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'codebuddy-insiders', 'vscode'] },
+  'antigravity-hub': { kind: 'builtin', label: 'Antigravity Hub', hosts: ['antigravity'] },
 } as const;
 
 export type SurfaceId = keyof typeof SURFACES;
@@ -49,6 +52,7 @@ export const SURFACE_OF: Record<IdeKind, SurfaceId> = {
   'codebuddy': 'coding-copilot',
   'codebuddy-insiders': 'coding-copilot',
   'vscode': 'coding-copilot',
+  'antigravity': 'antigravity-hub',
 };
 
 /**
@@ -79,6 +83,19 @@ export function allDrivers(): Array<{ kind: IdeKind; driver: IdeDriver }> {
  */
 export function registeredDrivers(): Array<{ kind: IdeKind; driver: IdeDriver }> {
   return enabledDrivers(allDrivers());
+}
+
+/**
+ * Narrow the enabled set to CDP drivers: the startup banner and the command
+ * handlers assume a `CdpIdeDriver`. Slot lifecycle — create-slot selection,
+ * start/stop, full state — runs over every driver: hub drivers join
+ * `registeredDrivers()` once their gate opens and own a different runtime
+ * (`createHubSlot`).
+ */
+export function cdpDrivers(
+  entries: Array<{ kind: IdeKind; driver: IdeDriver }>,
+): Array<{ kind: IdeKind; driver: CdpIdeDriver }> {
+  return entries.filter((entry): entry is { kind: IdeKind; driver: CdpIdeDriver } => entry.driver.transport !== 'hub-api');
 }
 
 /**

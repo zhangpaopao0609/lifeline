@@ -25,10 +25,16 @@ export function sameCdpIssue(
     && a.browser === b.browser;
 }
 
-/** CDP window lists have no chatTabs; keep previously extracted sidebars. */
-export function mergeWindowChatTabs(prev: CursorWindow[], next: CursorWindow[]): CursorWindow[] {
+/** CDP window lists have no chatTabs; keep previously extracted sidebars unless the caller supplies authoritative tabs. */
+export function mergeWindowChatTabs(
+  prev: CursorWindow[],
+  next: CursorWindow[],
+  opts?: { replaceEmptyTabs?: boolean },
+): CursorWindow[] {
   const prevById = new Map(prev.map(w => [w.id, w]));
   return next.map((w) => {
+    if (opts?.replaceEmptyTabs && Array.isArray(w.chatTabs))
+      return w;
     if (w.chatTabs && w.chatTabs.length > 0)
       return w;
     const old = prevById.get(w.id);
@@ -297,8 +303,12 @@ export class StateManager extends EventEmitter {
     this.emit('state:patch', { liveIssue: issue });
   }
 
-  updateWindows(windows: CursorWindow[], activeWindowId: string): void {
-    const merged = mergeWindowChatTabs(this.currentState.windows, windows);
+  updateWindows(
+    windows: CursorWindow[],
+    activeWindowId: string,
+    opts?: { replaceEmptyTabs?: boolean },
+  ): void {
+    const merged = mergeWindowChatTabs(this.currentState.windows, windows, opts);
     const changed
       = this.currentState.activeWindowId !== activeWindowId
         || JSON.stringify(this.currentState.windows) !== JSON.stringify(merged);

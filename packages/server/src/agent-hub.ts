@@ -1104,9 +1104,11 @@ export class AgentDirectory extends EventEmitter {
     const ide = readInboundIde(this.agents.get(agentId), payload?.ide, 'session:missing');
     if (ide === null)
       return;
-    this.missingSessionsAt.set(`${agentId}\0${ide}\0${sessionId}`, this.now());
-    timingLog('hub:session-missing', { agentId, ide, sessionId });
-    this.relayMissingToWatchers(ide, sessionId, agentId);
+    // Transient Hub failures should not poison the missing-session cache for a full TTL.
+    if (payload?.reason !== 'unavailable')
+      this.missingSessionsAt.set(`${agentId}\0${ide}\0${sessionId}`, this.now());
+    timingLog('hub:session-missing', { agentId, ide, sessionId, reason: payload?.reason });
+    this.relayMissingToWatchers(ide, sessionId, agentId, payload?.reason, payload?.message);
   }
 
   /** This machine recently (within TTL) explicitly said "this session does not exist". Querying also evicts expired entries. */
@@ -1123,11 +1125,23 @@ export class AgentDirectory extends EventEmitter {
   }
 
   /** When the agent says "missing", sync that conclusion to requesters waiting on this session so they don't keep hanging. */
-  private relayMissingToWatchers(ide: IdeKind, sessionId: string, ownerAgentId: string): void {
+  private relayMissingToWatchers(
+    ide: IdeKind,
+    sessionId: string,
+    ownerAgentId: string,
+    reason?: SessionMissingPayload['reason'],
+    message?: string,
+  ): void {
     const watchers = this.sessionWatchers.get(`${ide}\0${sessionId}`);
     if (!watchers || watchers.size === 0)
       return;
     const now = this.now();
+    const out: SessionMissingPayload = {
+      sessionId,
+      ide,
+      ...(reason ? { reason } : {}),
+      ...(message ? { message } : {}),
+    };
     for (const [requester, expiresAt] of watchers) {
       if (expiresAt <= now) {
         watchers.delete(requester);
@@ -1135,7 +1149,7 @@ export class AgentDirectory extends EventEmitter {
       }
       if (requester === ownerAgentId)
         continue;
-      this.emit('session:unavailable', requester, { sessionId, ide });
+      this.emit('session:unavailable', requester, out);
     }
   }
 

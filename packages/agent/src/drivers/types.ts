@@ -83,13 +83,18 @@ export type HasLiveApp = (
   env: NodeJS.ProcessEnv,
 ) => boolean;
 
+/** How the agent reaches the IDE: a CDP/DevTools socket, or the hub's own local JSON API. */
+export type IdeTransport = 'cdp' | 'hub-api';
+
 /**
- * Full wiring for one IDE: port discovery, CDP-bridge diffs, extract/execute
- * factories, live-connect strategy, probe and argv paths. Adding an IDE = one
- * new implementation + a registration in drivers/index.ts.
+ * Full wiring for one CDP-driven IDE: port discovery, CDP-bridge diffs,
+ * extract/execute factories, live-connect strategy, probe and argv paths.
+ * Adding an IDE = one new implementation + a registration in drivers/index.ts.
  */
-export interface IdeDriver {
+export interface CdpIdeDriver {
   kind: IdeKind;
+  /** Discriminator; absent = CDP (every pre-hub driver). */
+  transport?: 'cdp';
   /** This IDE's CDP URL field on AgentConfig (cursor: cdpUrl / codebuddy: codebuddyCdpUrl / vscode: vscodeCdpUrl). */
   cdpUrlOf: (config: AgentConfig) => string;
   /**
@@ -143,3 +148,28 @@ export interface IdeDriver {
   /** Wait for the command path to be ready after slot.start. */
   waitUntilReady: (slot: LiveSlotHandle) => Promise<boolean>;
 }
+
+/**
+ * A driver for an IDE the agent reaches over the hub's local HTTPS JSON API
+ * (Antigravity Hub), not CDP/DOM. It owns no browser surface, so it declares
+ * only what disk projection and the routing gates need: no port discovery,
+ * bridge options, extractor/executor, or live attach.
+ */
+export interface HubApiIdeDriver {
+  kind: IdeKind;
+  transport: 'hub-api';
+  /** Existence gate (same contract as `CdpIdeDriver.isEnabled`). */
+  isEnabled?: () => boolean;
+  /** Disk-content gate (same contract as `CdpIdeDriver.hasContent`). */
+  hasContent?: () => boolean;
+  /** Whether the GUI build is installed (quiet strategy, never a gate). */
+  hasLiveApp: HasLiveApp;
+  /** Disk session source; return null if it cannot be opened. */
+  openDiskAdapter: (opts: { includeProcess?: boolean }) => ContentSource | null;
+  /** Command capability matrix (same contract as `CdpIdeDriver.capabilities`). */
+  capabilities: {
+    getPlanFull: boolean;
+  };
+}
+
+export type IdeDriver = CdpIdeDriver | HubApiIdeDriver;

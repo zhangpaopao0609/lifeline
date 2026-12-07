@@ -1,11 +1,13 @@
 import type { IdeKind } from '../../../agent/src/sources/types.js';
 import { codeBuddyActivePortCandidates, cursorActivePortCandidates, vscodeActivePortCandidates } from '../../../agent/src/cdp/endpoint.js';
 import { describePortOccupant, probeCdpEndpoint } from '../../../agent/src/cdp/probe.js';
+import { discoverAntigravityHub } from '../../../agent/src/drivers/antigravity/discovery.js';
+import { hubInstalled } from '../../../agent/src/drivers/antigravity/driver.js';
 import { isCursorCdpDisabled } from '../../../agent/src/drivers/cursor/relaunch.js';
 import { canControlIde } from '../../../agent/src/live-ides.js';
 import { agentLockPath, readAgentLock } from '../../../agent/src/single-instance.js';
 import { BUILD_VERSION as VERSION } from '../build-version.js';
-import { formatCdpDisabledLine, formatCdpStatusLine, formatContentSourceLine, probeStatusCdp } from '../cdp-status.js';
+import { formatAntigravityHubStatus, formatCdpDisabledLine, formatCdpStatusLine, formatContentSourceLine, probeStatusCdp } from '../cdp-status.js';
 import { cliConfigPath } from '../config.js';
 import { pidAlive, processCommandLine, scanAgentPids } from '../daemon/agent-processes.js';
 import { agentStatusLines } from '../daemon/agent-status-lines.js';
@@ -62,6 +64,13 @@ export async function cmdStatus(): Promise<void> {
   await logCdpStatus('cursor', config.cdpUrl);
   await logCdpStatus('codebuddy', codebuddyCdpUrl);
   await logCdpStatus('vscode', vscodeCdpUrl);
+
+  // The Hub is a local HTTPS API, not a CDP host: read the app bundle + daemon
+  // file only. Never probe a debug port here (a healthy Hub would show "down").
+  // A live daemon file is install evidence too — the bundle gate only knows the
+  // macOS default paths, while Homebrew / Windows / Linux installs still run.
+  const hub = discoverAntigravityHub();
+  log(`antigravity ${formatAntigravityHubStatus(hubInstalled() || hub !== null, hub)}`);
 
   const daemon = daemonProbe();
   logDaemonStatus(daemon);

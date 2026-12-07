@@ -1,6 +1,6 @@
 import type { IdeKind } from '../../../../protocol/src/index.js';
 import type { CdpClient } from '../../cdp/client.js';
-import type { ExecutorFactoryContext, ExtractorFactoryContext, IdeDriver, LiveSlotHandle } from '../types.js';
+import type { CdpIdeDriver, ExecutorFactoryContext, ExtractorFactoryContext, LiveSlotHandle } from '../types.js';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -195,7 +195,7 @@ export function isCodeBuddyInsidersPresent(opts: {
  * makes that true — `defaultCodeBuddyCdpRelaunchDeps` and the open/quit helpers
  * all read it.
  */
-function createCodeBuddyDriver(kind: 'codebuddy' | 'codebuddy-insiders'): IdeDriver {
+function createCodeBuddyDriver(kind: 'codebuddy' | 'codebuddy-insiders'): CdpIdeDriver {
   const insiders = kind === 'codebuddy-insiders';
   const appCandidates = (): readonly string[] =>
     insiders ? CODEBUDDY_INSIDERS_APP_CANDIDATES : CODEBUDDY_APP_CANDIDATES;
@@ -314,7 +314,7 @@ export const codebuddyInsidersDriver = createCodeBuddyDriver('codebuddy-insiders
  * the slot handle), so the two never share a client.
  */
 /** The driver that owns a given slot kind (the live handlers are shared code). */
-function driverFor(kind: IdeKind): IdeDriver {
+function driverFor(kind: IdeKind): CdpIdeDriver {
   // Only the two standalone channels reach this helper (the `vscode` slot has its
   // own driver); anything else falls back to the stable channel.
   return kind === 'codebuddy-insiders' ? codebuddyInsidersDriver : codebuddyDriver;

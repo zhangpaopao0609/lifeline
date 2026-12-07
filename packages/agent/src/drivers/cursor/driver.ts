@@ -1,4 +1,4 @@
-import type { ExecutorFactoryContext, ExtractorFactoryContext, IdeDriver } from '../types.js';
+import type { CdpIdeDriver, ExecutorFactoryContext, ExtractorFactoryContext } from '../types.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { cursorArgvPath } from '../../../../cli/src/cdp-argv-file.js';
@@ -15,7 +15,7 @@ import { defaultCursorCdpRelaunchDeps } from './relaunch.js';
  * Agents overview window differences come from the extractor factory's
  * activeWindowKind.
  */
-export const cursorDriver: IdeDriver = {
+export const cursorDriver: CdpIdeDriver = {
   kind: 'cursor',
 
   cdpUrlOf: config => config.cdpUrl,

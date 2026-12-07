@@ -16,6 +16,16 @@ index.ts (walks registeredDrivers() and wires them)
 
 **One driver = all wiring for one IDE**: `cdpUrlOf` (config field map), `portCandidates` (DevToolsActivePort discovery), `argvPaths` (CLI writes argv.json), `hasLiveApp` (probe — **quiet policy only, never a gate**), `openDiskAdapter` (on-disk session source: cursor SQLite / codebuddy JSON), `capabilities` (command matrix, e.g. `getPlanFull`).
 
+## Hub API transport (`antigravity`)
+
+`antigravity` is a slot without CDP. Its registry entry (`drivers/antigravity/driver.ts`) is metadata only — `transport: 'hub-api'` — and `createHubSlot` (`drivers/antigravity/slot.ts`) wires `HubPoller` + `HubExecutor` over one shared `HubContext` per kind (`drivers/antigravity/context.ts`). The poller is the only periodic writer of the context (`refreshHeads` / `refreshSteps`); `AntigravitySource` reads its snapshots synchronously, because `ContentSource` is synchronous. There is no bridge, extractor or window monitor, and `createIdeSlot` rejects a `hub-api` kind.
+
+The transport is the Hub's local HTTPS JSON API, discovered from `~/.gemini/antigravity/daemon/hub_<httpPort>.json` (`pid`, `httpsPort`, `csrfToken`; directory `0700`, file `0600`, loopback only). The agent never writes `argv.json`, never opens a CDP port, and never quits, relaunches or self-heals the Hub. Presence means the app is installed (`isEnabled`); no daemon file means offline with backoff, and the slot recovers when the daemon reappears. The CSRF token stays in memory — never logged, never forwarded to the server.
+
+Reads use `GetCascadeTrajectorySteps` only, capped at **64MB per response**; `GetCascadeTrajectory` is never called (a 424-step session is ~43MB whole). Long sessions open tail-first (most recent 200 steps) and backfill earlier pages on demand; each poll re-reads the last 20 steps and merges by index, because steps update in place (`WAITING → DONE`). Over the cap the read fails with `HubTooLargeError`; it never truncates a partial transcript.
+
+Interactions: approvals (`permission` / `runCommand` / `approvalInteraction`) and `askQuestion` travel as `HandleCascadeUserInteraction`. A questionnaire collects every question's selections in the web layer and submits **one** call with the complete `answers` (or `{ cancelled: true }`); options are never submitted one by one. Approval cards were **live-verified on 2026-12-04** (Hub 2.37.0, permission temporarily set to “ask every time”): `permission.allow: true` executed `echo antigravity-approval-test` (step `DONE`, exit 0), `permission.allow: false` left the step `ERROR` and the agent reported the denial. The setting was restored to `AGENT_PERMISSION_PRESET_AUTO` afterwards.
+
 ## Design decisions (do not overturn these)
 
 1. **Live-attach policy lives entirely on the driver, not as hook callbacks.** CodeBuddy is dual-connection: besides workbench CDP, live state uses a direct `CdpClient` to the coding-copilot webview, with generation (`liveGen`) and `nextReconnectDelay` backoff (engine in `cdp/relaunch-engine.ts`). Leave that state machine in the slot and `kind ===` forks grow back, so the whole block moved into `drivers/codebuddy/driver.ts`. Cursor `attachLive` is three lines (hang the workbench client).
@@ -32,6 +42,7 @@ index.ts (walks registeredDrivers() and wires them)
 4. `window-monitor.ts`: window poll for that IDE (see decision 4)
 5. CLI argv ensure/remove if that IDE needs it (table-driven at the function layer)
 6. Zero server changes (`Partial<Record<IdeKind, …>>` already fans out)
+7. If the new IDE is a local API rather than CDP, use `transport: 'hub-api'` + `createHubSlot` — do not force it into `createIdeSlot` (which throws for hub-api kinds). Follow `antigravity/`: a shared `HubContext` written by an async poller, a synchronous `ContentSource` over its snapshots, and an executor speaking the API.
 
 ## Pitfalls (criteria)
 

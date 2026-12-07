@@ -24,7 +24,8 @@ import { cliCatalogPath } from './drivers/acp/catalog-disk.js';
 import { attachCliUplinkSync, attachLiveCliListeners, createLiveCliEntry, warmCursorModels } from './drivers/acp/live-entry.js';
 import { acpSpawnAllowed } from './drivers/acp/readiness.js';
 import { cliSessionLedgerPath } from './drivers/acp/session-ledger.js';
-import { contentDrivers, registeredDrivers } from './drivers/index.js';
+import { createHubSlot, resolveHubInteraction } from './drivers/antigravity/slot.js';
+import { cdpDrivers, contentDrivers, registeredDrivers } from './drivers/index.js';
 import { createIdeSlot } from './ide-slot.js';
 import { createLifecycle } from './lifecycle.js';
 import { canControlIde, detectLiveIdes } from './live-ides.js';
@@ -40,6 +41,13 @@ import {
 import { readSuperseded } from './superseded-outcome.js';
 import { isIdeKind, parseIde } from './types.js';
 import { Uplink } from './uplink.js';
+
+interface SessionGetPayload {
+  sessionId?: string;
+  tabTitle?: string;
+  ide?: IdeKind;
+  sinceSeq?: number;
+}
 
 /**
  * `process.exit` can drop buffered writes when stderr is a pipe, and a lost line from a failed
@@ -108,9 +116,16 @@ async function main(): Promise<void> {
   const selectors = loadSelectors(config);
 
   const drivers = registeredDrivers();
-  for (const { kind, driver } of drivers) {
+  // The startup banner is the only remaining CDP-only consumer: slot lifecycle,
+  // full state and command handlers all iterate every driver as an `IdeSlot`.
+  const cdpSlots = cdpDrivers(drivers);
+  for (const { kind, driver } of cdpSlots) {
     // IDE_LABELS keeps the uppercase display name used in the old startup log (kind printed raw would be lowercase)
     console.log(`[agent] ${IDE_LABELS[kind]} CDP: ${driver.cdpUrlOf(config)}`);
+  }
+  for (const { kind, driver } of drivers) {
+    if (driver.transport === 'hub-api')
+      console.log(`[agent] ${IDE_LABELS[kind]}: local API`);
   }
   console.log(`[agent] Remote: ${config.remoteUrl}`);
   console.log(`[agent] Poll interval: ${config.pollIntervalMs}ms`);
@@ -293,26 +308,40 @@ async function main(): Promise<void> {
   });
   console.log(`[session-index] reporting ${indexSources.length} source(s)`);
 
-  // Live slots (CDP + extract + execute + window monitor); connection:status is
-  // reported per IDE (P4 per-ide: server writes the matching slot; packets from
-  // old agents without ide fall back to cursor on the server).
+  // Live slots: CDP (extract/execute/window monitor) or hub-API (poller/executor).
+  // connection:status is reported per IDE (P4 per-ide: server writes the matching
+  // slot; packets from old agents without ide fall back to cursor on the server).
   const slots: Partial<Record<IdeKind, IdeSlot>> = {};
+  const hubKinds = new Set(
+    drivers.filter(({ driver }) => driver.transport === 'hub-api').map(({ kind }) => kind),
+  );
   // Every state:patch is numbered so the server can notice a lost one and ask for a full state.
   const patchSeq = new PatchSequencer();
   for (const { kind, driver } of drivers) {
-    slots[kind] = createIdeSlot({
-      kind,
-      cdpUrl: driver.cdpUrlOf(config),
-      selectors,
-      config,
-      runtime: runtimes[kind] ?? null,
-      onPatch: (patch) => {
-        uplink.send('state:patch', patchSeq.stamp(kind, patch));
-      },
-      onConnection: (connected: boolean) => {
-        uplink.send('connection:status', { ide: kind, connected });
-      },
-    });
+    if (driver.transport === 'hub-api') {
+      slots[kind] = createHubSlot({
+        kind,
+        config,
+        runtime: runtimes[kind] ?? null,
+        onPatch: patch => uplink.send('state:patch', patchSeq.stamp(kind, patch)),
+        onConnection: connected => uplink.send('connection:status', { ide: kind, connected }),
+      });
+    }
+    else {
+      slots[kind] = createIdeSlot({
+        kind,
+        cdpUrl: driver.cdpUrlOf(config),
+        selectors,
+        config,
+        runtime: runtimes[kind] ?? null,
+        onPatch: (patch) => {
+          uplink.send('state:patch', patchSeq.stamp(kind, patch));
+        },
+        onConnection: (connected: boolean) => {
+          uplink.send('connection:status', { ide: kind, connected });
+        },
+      });
+    }
   }
 
   for (const { kind } of contentSources) {
@@ -332,16 +361,23 @@ async function main(): Promise<void> {
     await Promise.all(drivers.map(({ kind }) => slots[kind]!.stop()));
   };
 
+  // Every slot gets command handlers — a hub-API slot has its own executor and
+  // resolves approvals by interaction id instead of a DOM selector path.
   attachIdeCommandHandlers(
     (event, handler) => uplink.on(event, handler),
     Object.fromEntries(
-      drivers.map(({ kind }) => {
+      drivers.map(({ kind, driver }) => {
         const slot = slots[kind]!;
         return [
           kind,
           {
             commandExecutor: slot.executor,
             cdpBridge: slot.cdp,
+            // Only a hub-API slot needs the state resolver; HubExecutor already holds
+            // its own resolver and a CDP approve must not read Hub state.
+            interactions: driver.transport === 'hub-api'
+              ? (id: string) => resolveHubInteraction(slot.stateManager.getCurrentState(), id)
+              : undefined,
             uploadDir: config.uploadDir,
             pauseLive: () => slot.pauseLive(),
             resumeLive: () => slot.resumeLive(),
@@ -362,8 +398,19 @@ async function main(): Promise<void> {
     uplink.send('state:full', { ides, patchSeq: patchSeq.baseline() });
     for (const { kind } of drivers) {
       const active = runtimes[kind]?.getActiveSession();
-      if (active)
+      if (!active)
+        continue;
+      try {
         runtimes[kind]?.requestSession(active);
+      }
+      catch (err) {
+        // Only a hub slot is expected to throw here today (HubNotReadyError:
+        // steps snapshot not written yet). Keep the catch per slot for every
+        // kind so one bad runtime cannot abort the remaining sessions' sync.
+        console.warn(
+          `[agent] state:full requestSession failed for ${kind}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   };
   uplink.on('connected', sendFullState);
@@ -389,9 +436,123 @@ async function main(): Promise<void> {
     );
   });
 
+  /**
+   * One `session:get` for one IDE (ide already parsed).
+   *
+   * A slot has a single runtime active session. If two requests interleave —
+   * A sets X, B sets Y, A's hub refresh then polls Y — A projects X before its
+   * steps snapshot has landed (HubNotReadyError) and answers a false
+   * `session:missing`, which the server caches. The caller serializes per ide.
+   */
+  const handleSessionGet = async (payload: SessionGetPayload, ide: IdeKind): Promise<void> => {
+    const source = diskAdapters[ide];
+    const target = runtimes[ide];
+    const sessionId
+      = payload?.sessionId || resolveSessionId(source?.listSessions() ?? [], payload ?? {});
+    if (!sessionId) {
+      // A tabTitle-only request that matches nothing has no id to answer with; the page
+      // waits on a skeleton, so make the drop visible in the log.
+      if (typeof payload?.tabTitle === 'string' && payload.tabTitle.length > 0)
+        console.warn(`[agent] session:get tabTitle="${payload.tabTitle}" ide=${ide}: no session on disk`);
+      return;
+    }
+    // No runtime for this slot (its disk adapter never opened): answer explicitly.
+    // Silence here is the worst outcome — the web has no timeout and sits on a
+    // skeleton forever, which is exactly what "slots over-reported" would cause.
+    if (!target) {
+      uplink.send('session:missing', { sessionId, ide });
+      return;
+    }
+    if (hubKinds.has(ide)) {
+      // A hub slot answers from its context snapshots. Load steps for the
+      // requested session directly WITHOUT mutating `target.setActiveSession()`
+      // or calling `slots[ide].refreshState()` — otherwise a background
+      // `session:get` would hijack `activeComposerId` for all viewers and race
+      // with `command:send_message` / `command:stop`.
+      const stepStatus = slots[ide]?.ensureSessionSteps
+        ? await slots[ide]!.ensureSessionSteps!(sessionId)
+        : 'ok';
+      if (stepStatus === 'too-large') {
+        uplink.send('session:missing', {
+          sessionId,
+          ide,
+          reason: 'too_large',
+          message: '该 Antigravity Hub 会话体积超过 64 MiB 上限，暂时无法加载完整历史。',
+        });
+        return;
+      }
+      if (stepStatus === 'transient') {
+        uplink.send('session:missing', {
+          sessionId,
+          ide,
+          reason: 'unavailable',
+          message: 'Antigravity Hub 暂时无法读取该会话，请稍后重试。',
+        });
+        return;
+      }
+      if (stepStatus === 'not-found') {
+        uplink.send('session:missing', { sessionId, ide, reason: 'missing' });
+        return;
+      }
+      try {
+        if (target.requestSession(sessionId, payload?.sinceSeq) === false)
+          uplink.send('session:missing', { sessionId, ide, reason: 'missing' });
+      }
+      catch (err) {
+        console.warn(
+          `[agent] session:get failed for ${ide}/${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        uplink.send('session:missing', {
+          sessionId,
+          ide,
+          reason: 'unavailable',
+          message: 'Antigravity Hub 会话快照暂未就绪，请稍后重试。',
+        });
+      }
+      return;
+    }
+
+    // Follow this session so later disk-change deltas are pushed.
+    // In the cross-machine case (server names the content machine) this step
+    // makes the web "live", not a snapshot. On the same machine, DOM later
+    // overwrites it with the active session it sees.
+    const previousActive = target.getActiveSession();
+    // On failure never leave the requested id active: the content tick would
+    // retry it and log the same failure on every interval. Restore the
+    // pre-request selection unless that was the same id (a retry), in which
+    // case null is the only way to unpin it.
+    const rollbackActive = (): void => {
+      target.setActiveSession(previousActive === sessionId ? null : previousActive);
+    };
+    target.setActiveSession(sessionId);
+    // sinceSeq is passed through: match → sync, mismatch → patch; do not
+    // re-project the whole session. Local machine has no such session →
+    // answer "missing" explicitly so the web does not retry forever
+    // (2026-09-20 empty-session storm).
+    try {
+      if (target.requestSession(sessionId, payload?.sinceSeq) === false) {
+        rollbackActive();
+        uplink.send('session:missing', { sessionId, ide });
+      }
+    }
+    catch (err) {
+      // The hub's steps snapshot may still be absent: a missing reply beats
+      // an unhandled rejection (the web has no timeout and sits on a skeleton).
+      console.warn(
+        `[agent] session:get failed for ${ide}/${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      rollbackActive();
+      uplink.send('session:missing', { sessionId, ide });
+    }
+  };
+
+  // One tail per ide, same pattern as command-router: a request waits for the
+  // previous one of its own slot (never across slots). The catch is what lets
+  // the queue continue after a failed request.
+  const sessionGetTails = new Map<IdeKind, Promise<void>>();
   uplink.on(
     'session:get',
-    (payload: { sessionId?: string; tabTitle?: string; ide?: IdeKind; sinceSeq?: number }) => {
+    (payload: SessionGetPayload) => {
       // Present-but-unknown (a server newer than this build): never fold into cursor —
       // answering would project Cursor's body for another slot's session, and the
       // `session:missing` reply would be recorded under cursor. The server gates
@@ -401,36 +562,16 @@ async function main(): Promise<void> {
         return;
       }
       const ide = parseIde(payload?.ide);
-      const source = diskAdapters[ide];
-      const target = runtimes[ide];
-      const sessionId
-        = payload?.sessionId || resolveSessionId(source?.listSessions() ?? [], payload ?? {});
-      if (!sessionId) {
-        // A tabTitle-only request that matches nothing has no id to answer with; the page
-        // waits on a skeleton, so make the drop visible in the log.
-        if (typeof payload?.tabTitle === 'string' && payload.tabTitle.length > 0)
-          console.warn(`[agent] session:get tabTitle="${payload.tabTitle}" ide=${ide}: no session on disk`);
-        return;
-      }
-      // No runtime for this slot (its disk adapter never opened): answer explicitly.
-      // Silence here is the worst outcome — the web has no timeout and sits on a
-      // skeleton forever, which is exactly what "slots over-reported" would cause.
-      if (!target) {
-        uplink.send('session:missing', { sessionId, ide });
-        return;
-      }
-      // Follow this session so later disk-change deltas are pushed.
-      // In the cross-machine case (server names the content machine) this step
-      // makes the web "live", not a snapshot. On the same machine, DOM later
-      // overwrites it with the active session it sees.
-      target?.setActiveSession(sessionId);
-      // sinceSeq is passed through: match → sync, mismatch → patch; do not
-      // re-project the whole session. Local machine has no such session →
-      // answer "missing" explicitly so the web does not retry forever
-      // (2026-09-20 empty-session storm).
-      if (target?.requestSession(sessionId, payload?.sinceSeq) === false) {
-        uplink.send('session:missing', { sessionId, ide });
-      }
+      const previous = sessionGetTails.get(ide) ?? Promise.resolve();
+      const run = previous.then(() => handleSessionGet(payload, ide));
+      sessionGetTails.set(
+        ide,
+        run.catch((err: unknown) => {
+          console.warn(
+            `[agent] session:get queue failed for ${ide}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }),
+      );
     },
   );
 

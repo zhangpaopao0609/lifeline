@@ -2,11 +2,15 @@ import type { CdpClient } from '../packages/agent/src/cdp/client.js';
 import type { SelectorConfig, ServerConfig } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { hubInstalled } from '../packages/agent/src/drivers/antigravity/driver.js';
 import { CodeBuddyExecutor } from '../packages/agent/src/drivers/codebuddy/executor.js';
 import { CodeBuddyExtractor, pickCodingCopilotTarget } from '../packages/agent/src/drivers/codebuddy/extractor.js';
 import { CommandExecutor } from '../packages/agent/src/drivers/cursor/executor.js';
 import { DOMExtractor } from '../packages/agent/src/drivers/cursor/extractor.js';
+import { DRIVERS } from '../packages/agent/src/drivers/index.js';
 import { createIdeSlot } from '../packages/agent/src/ide-slot.js';
 import { shouldParallelExtractLive } from '../packages/agent/src/window-monitor.js';
 
@@ -72,6 +76,20 @@ describe('createIdeSlot', () => {
     assert.ok(slot.executor instanceof CodeBuddyExecutor);
     assert.ok(slot.extractor instanceof CodeBuddyExtractor);
     assert.equal(slot.executor instanceof CommandExecutor, false);
+  });
+
+  it('refuses a hub-api driver (it belongs to createHubSlot)', () => {
+    assert.throws(
+      () => createIdeSlot({
+        kind: 'antigravity',
+        cdpUrl: '',
+        selectors: dummySelectors(),
+        config: dummyConfig(),
+        runtime: null,
+        onPatch: () => {},
+      }),
+      /hub-api driver; cannot use createIdeSlot/,
+    );
   });
 
   it('keeps contentSource patches on the slot that produced them', () => {
@@ -149,6 +167,78 @@ describe('createIdeSlot', () => {
     assert.equal(shouldParallelExtractLive('cursor'), true);
     assert.equal(slot.cdp.raiseAppNames.includes('Cursor'), false);
     assert.ok(slot.cdp.raiseAppNames.some(name => name.startsWith('CodeBuddy')));
+  });
+});
+
+describe('hub-api slot dispatch', () => {
+  it('opens the antigravity driver gates exactly when the hub app is installed', () => {
+    const driver = DRIVERS.antigravity;
+    assert.equal(driver?.isEnabled?.(), hubInstalled());
+    assert.equal(driver?.hasContent?.(), hubInstalled());
+  });
+});
+
+/**
+ * `index.ts` boots `main()` at import, so the slot-dispatch wiring is asserted
+ * at the source level (same pattern as agent-startup-order.test.ts). Task 11 is
+ * the line between "hub is a registry row" and "hub owns a runtime".
+ */
+describe('index slot dispatch', () => {
+  const source = readFileSync(
+    fileURLToPath(new URL('../packages/agent/src/index.ts', import.meta.url)),
+    'utf-8',
+  );
+
+  it('dispatches hub-api drivers to createHubSlot and CDP drivers to createIdeSlot', () => {
+    assert.match(source, /driver\.transport === 'hub-api'/);
+    assert.match(source, /slots\[kind\] = createHubSlot\(\{/);
+    assert.match(source, /slots\[kind\] = createIdeSlot\(\{/);
+  });
+
+  it('runs stop/start/full-state over every driver, not only the CDP set', () => {
+    assert.match(source, /await Promise\.all\(drivers\.map\(\(\{ kind \}\) => slots\[kind\]!\.stop\(\)\)\)/);
+    assert.match(source, /await Promise\.all\(drivers\.map\(\(\{ kind \}\) => slots\[kind\]!\.start\(\)\)\)/);
+    const sendFull = source.slice(
+      source.indexOf('const sendFullState ='),
+      source.indexOf(`uplink.on('connected', sendFullState)`),
+    );
+    assert.match(sendFull, /of drivers/);
+    assert.doesNotMatch(sendFull, /of cdpSlots/);
+  });
+
+  // Hub slots have no CDP bridge: command handlers must attach to every driver
+  // and pass `cdpBridge: slot.cdp` (possibly undefined), not assert a bridge.
+  // Only the hub-API driver gets an interaction resolver; CDP must not read Hub state.
+  it('attaches command handlers to every driver, not only the CDP set', () => {
+    const attach = source.slice(
+      source.indexOf('attachIdeCommandHandlers('),
+      source.indexOf('const sendFullState'),
+    );
+    assert.match(attach, /drivers\.map\(\(\{ kind, driver \}\) => \{/);
+    assert.doesNotMatch(attach, /cdpSlots\.map/);
+    assert.match(attach, /cdpBridge: slot\.cdp,/);
+    assert.match(attach, /interactions: driver\.transport === 'hub-api'/);
+    assert.match(attach, /: undefined,/);
+    assert.doesNotMatch(source, /cdpBridge: slot\.cdp!/);
+  });
+
+  // Two overlapping session:get calls share one slot active session: A's hub
+  // refresh would poll B's session and then answer a false session:missing for
+  // A (cached 5 min by the server). One tail per ide fixes the interleaving.
+  it('serializes session:get per ide', () => {
+    assert.match(source, /const sessionGetTails = new Map<IdeKind, Promise<void>>\(\)/);
+    assert.match(source, /const run = previous\.then\(\(\) => handleSessionGet\(payload, ide\)\)/);
+    // The queue must survive a rejected request.
+    assert.match(source, /run\.catch\(\(err: unknown\) => \{/);
+  });
+
+  // A failed request must not stay on the runtime as its active session: the
+  // content tick would retry it and log HubNotReadyError on every interval.
+  it('rolls the runtime active session back before answering missing', () => {
+    assert.match(source, /const previousActive = target\.getActiveSession\(\)/);
+    assert.match(source, /previousActive === sessionId \? null : previousActive/);
+    const rollbacks = source.match(/rollbackActive\(\);\s+uplink\.send\('session:missing'/g) ?? [];
+    assert.equal(rollbacks.length, 2, 'both the false and the throw path must restore before missing');
   });
 });
 

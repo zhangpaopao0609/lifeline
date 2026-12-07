@@ -135,18 +135,31 @@ function IdeComposer() {
    * (usually a few hundred ms; the row/pane are already painted optimistically, see store/ui PendingNewChat).
    */
   const pendingNewHere = usePendingNewChat();
+  const isHub = selectedIde === 'antigravity';
+  const visibleFiles = isHub ? [] : files;
+
   // Session in progress (thinking/generating/running tools): lock input so we don't send into a half-done session.
   // Same criterion as title/session-row loading (row-level spinner wins); a long task doesn't unlock mid-run.
   const working = isActiveSessionWorking(state, pendingHere);
+  // Hub sets inputAvailable=false while waiting on a questionnaire; unlike CDP IDEs, Hub queues prompts while running.
+  const hubInputBlocked = isHub && state?.inputAvailable === false;
+  const inputLocked = isHub ? hubInputBlocked : working;
   // Multitask delegation: the session itself is done, only background sub-agents still
   // run (row spinner). Input stays usable — same as the IDE composer — with a hint.
   const backgroundRunning = !working && tab?.isActive === true && tab?.backgroundRunning === true;
   const ideConnected = state?.connected === true;
   /** Same gate as the textarea: a file can only be attached when the machine can take a send. */
-  const attachDisabled = !ideConnected || machineOffline || machineContentOnly || working;
+  const attachDisabled = !ideConnected || machineOffline || machineContentOnly || inputLocked;
   // Files alone are enough to send (a bare screenshot is a normal message).
   const canSend
-    = (draft.trim().length > 0 || files.length > 0) && !!target && !machineOffline && !machineContentOnly && !pendingHere && !pendingNewHere && !working && ideConnected;
+    = (draft.trim().length > 0 || (!isHub && files.length > 0))
+      && !!target
+      && !machineOffline
+      && !machineContentOnly
+      && !pendingHere
+      && !pendingNewHere
+      && !inputLocked
+      && ideConnected;
   // While generating, the send key becomes a stop key (same place, same action as the one in the IDE).
   // Both IDEs are enrolled: CodeBuddy uses fiber onCancel; Cursor uses the composer's
   // `[data-stop-button="true"]` / `aria-label="Stop generation"` (when not generating the agent returns
@@ -200,7 +213,7 @@ function IdeComposer() {
    * payload is reusable by "重试".
    */
   const addFiles = (picked: FileList | null) => {
-    if (!picked || picked.length === 0)
+    if (isHub || !picked || picked.length === 0)
       return;
     const incoming = Array.from(picked);
     /** Same three checks, against whatever the list holds *now* (a pick may still be reading). */
@@ -235,8 +248,8 @@ function IdeComposer() {
   };
 
   const send = () => {
-    const current = filesRef.current;
-    if ((!draft.trim() && current.length === 0) || !target || !state || machineContentOnly || pendingHere || pendingNewHere || working || !state.connected)
+    const current = isHub ? [] : filesRef.current;
+    if ((!draft.trim() && current.length === 0) || !target || !state || machineContentOnly || pendingHere || pendingNewHere || inputLocked || !state.connected)
       return;
     if (!sendUserMessage(draft, current))
       return;
@@ -261,24 +274,30 @@ function IdeComposer() {
     ? '正在新建会话…'
     : pendingHere
       ? `正在切换到「${pendingHere.title || '未命名'}」…`
-      : working
-        ? '会话进行中…'
-        : backgroundRunning
-          ? '后台任务运行中，可继续发送'
-          : !state
-              ? '该 IDE 无状态'
-              : cdpIssue
-                ? cdpIssueCopy(cdpIssue, ideLabel).text
-                : machineContentOnly
-                  ? '会话源·只读：这台机器不接管输入'
-                  : machineOffline
-                    ? '机器已离线，无法发送'
-                    : isDraftTab(tab)
-                    // Draft: the title is the draft text (or still New Agent); don't splice it into "send to …".
-                      ? (draftText ? '草稿里的文字已填好，可直接发送' : '新会话（草稿）—— 发第一条消息')
-                      : target
-                        ? `发给 ${tab?.title ?? target.tabTitle}`
-                        : '无可用发送目标';
+      : hubInputBlocked
+        ? '请先完成上方问卷…'
+        : working && !isHub
+          ? '会话进行中…'
+          : working && isHub
+            ? '会话进行中，可输入追加消息…'
+            : backgroundRunning
+              ? '后台任务运行中，可继续发送'
+              : !state
+                  ? '该 IDE 无状态'
+                  : cdpIssue
+                    ? cdpIssueCopy(cdpIssue, ideLabel).text
+                    : machineContentOnly
+                      ? '会话源·只读：这台机器不接管输入'
+                      : machineOffline
+                        ? '机器已离线，无法发送'
+                        : isDraftTab(tab)
+                        // Draft: the title is the draft text (or still New Agent); don't splice it into "send to …".
+                          ? (draftText ? '草稿里的文字已填好，可直接发送' : '新会话（草稿）—— 发第一条消息')
+                          : isHub && !tab && target
+                            ? '输入消息开始新会话…'
+                            : target
+                              ? `发给 ${tab?.title ?? target.tabTitle}`
+                              : '无可用发送目标';
 
   const bannerCopy = bannerVisible && issue ? cdpIssueCopy(issue, ideLabel) : null;
   const bannerText = bannerCopy
@@ -317,9 +336,9 @@ function IdeComposer() {
         <ModeModelPicker />
         <QueuePopover />
       </div>
-      {files.length > 0 && (
+      {visibleFiles.length > 0 && (
         <div className="content-col mb-1.5 flex flex-wrap items-center gap-1.5">
-          {files.map((f, i) => (
+          {visibleFiles.map((f, i) => (
             <span
               key={`${f.name}-${i}`}
               className="inline-flex max-w-[220px] items-center gap-1 rounded-[var(--radius-sm)] bg-[var(--bg-3)] py-0.5 pr-1 pl-2 text-[length:var(--text-chrome)] text-[var(--text-secondary)]"
@@ -339,27 +358,31 @@ function IdeComposer() {
         </div>
       )}
       <div className="content-col composer-box">
-        <input
-          ref={fileRef}
-          type="file"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            addFiles(e.target.files);
-            // Reset so picking the same file again still fires onChange.
-            e.target.value = '';
-          }}
-        />
-        <button
-          type="button"
-          aria-label="添加文件"
-          title={`添加文件（最多 ${MAX_ATTACHMENTS} 个，单个 ${Math.round(MAX_ATTACHMENT_BYTES / MB)}MB）`}
-          onClick={() => fileRef.current?.click()}
-          disabled={attachDisabled}
-          className="send-btn bg-transparent text-[var(--text-weak)] hover:text-[var(--text-primary)] disabled:opacity-40"
-        >
-          <Paperclip size={16} />
-        </button>
+        {!isHub && (
+          <>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                addFiles(e.target.files);
+                // Reset so picking the same file again still fires onChange.
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              aria-label="添加文件"
+              title={`添加文件（最多 ${MAX_ATTACHMENTS} 个，单个 ${Math.round(MAX_ATTACHMENT_BYTES / MB)}MB）`}
+              onClick={() => fileRef.current?.click()}
+              disabled={attachDisabled}
+              className="send-btn bg-transparent text-[var(--text-weak)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <Paperclip size={16} />
+            </button>
+          </>
+        )}
         <textarea
           ref={taRef}
           value={draft}
@@ -370,29 +393,28 @@ function IdeComposer() {
           disabled={attachDisabled}
           className="min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1.5 font-[inherit] text-[var(--text-primary)] outline-none disabled:opacity-60"
         />
-        {canStop
-          ? (
-              <button
-                type="button"
-                aria-label="停止生成"
-                title="停止生成"
-                onClick={() => { stopSession(); }}
-                className="send-btn bg-transparent text-[var(--text-primary)]"
-              >
-                <Square size={16} weight="fill" />
-              </button>
-            )
-          : (
-              <button
-                type="button"
-                aria-label="发送"
-                onClick={send}
-                disabled={!canSend}
-                className={`send-btn ${canSend ? 'bg-[var(--accent)] text-[var(--text-inverse)]' : 'bg-transparent text-[var(--text-weak)]'}`}
-              >
-                <PaperPlaneRight size={18} weight="fill" />
-              </button>
-            )}
+        {canStop && (
+          <button
+            type="button"
+            aria-label="停止生成"
+            title="停止生成"
+            onClick={() => { stopSession(); }}
+            className="send-btn bg-transparent text-[var(--text-primary)]"
+          >
+            <Square size={16} weight="fill" />
+          </button>
+        )}
+        {(!canStop || isHub) && (
+          <button
+            type="button"
+            aria-label="发送"
+            onClick={send}
+            disabled={!canSend}
+            className={`send-btn ${canSend ? 'bg-[var(--accent)] text-[var(--text-inverse)]' : 'bg-transparent text-[var(--text-weak)]'}`}
+          >
+            <PaperPlaneRight size={18} weight="fill" />
+          </button>
+        )}
       </div>
     </div>
   );

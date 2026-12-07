@@ -1,0 +1,803 @@
+import type { ContentLiveRuntime } from '../packages/agent/src/content-runtime.js';
+import type { HubClient, HubConversation, HubStep, HubTrajectorySummary } from '../packages/agent/src/drivers/antigravity/client.js';
+import type { HubContext, HubHeads } from '../packages/agent/src/drivers/antigravity/context.js';
+import type { HubDaemon } from '../packages/agent/src/drivers/antigravity/discovery.js';
+import type { CursorState } from '../packages/protocol/src/index.js';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { HubPoller } from '../packages/agent/src/drivers/antigravity/poller.js';
+
+interface FakeHubState {
+  heads: HubHeads | null;
+  steps: Map<string, HubStep[]>;
+  /** Conversations whose steps read behaves like the Hub marked them missing. */
+  missing: Set<string>;
+  /** Conversations whose steps read fails without marking them missing. */
+  stepsUnavailable: Set<string>;
+  /** Each STEPS request consumes one gate and waits for it before responding. */
+  stepGates: Array<Promise<void>>;
+  daemon: HubDaemon | null;
+  client: HubClient | null;
+  refreshHeadsCalls: number;
+  refreshStepsCalls: Array<{ cid: string; tail: boolean }>;
+}
+
+function createFakeContext(init: {
+  heads?: HubHeads | null;
+  daemon?: HubDaemon | null;
+  client?: HubClient | null;
+} = {}): { context: HubContext; state: FakeHubState } {
+  const state: FakeHubState = {
+    heads: init.heads ?? null,
+    steps: new Map(),
+    missing: new Set(),
+    stepsUnavailable: new Set(),
+    stepGates: [],
+    daemon: init.daemon ?? null,
+    client: init.client ?? null,
+    refreshHeadsCalls: 0,
+    refreshStepsCalls: [],
+  };
+
+  const context: HubContext = {
+    refreshHeads: async () => {
+      state.refreshHeadsCalls++;
+      return state.heads;
+    },
+    refreshSteps: async (cid, opts) => {
+      state.refreshStepsCalls.push({ cid, tail: opts?.tail === true });
+      const gate = state.stepGates.shift();
+      if (gate !== undefined)
+        await gate;
+      if (state.missing.has(cid)) {
+        state.steps.delete(cid);
+        return null;
+      }
+      if (state.stepsUnavailable.has(cid))
+        return null;
+      const steps = state.steps.get(cid) ?? [];
+      state.steps.set(cid, steps);
+      return steps;
+    },
+    invalidate: () => {},
+    markMissing: (cid) => {
+      state.missing.add(cid);
+      state.steps.delete(cid);
+    },
+    headsSnapshot: () => state.heads,
+    stepsSnapshot: cid => state.steps.get(cid) ?? null,
+    signal: () => 0,
+    knownMissing: () => state.missing,
+    health: () => ({ ok: true, rootPath: '/hub/daemon' }),
+    discover: () => state.daemon,
+    client: () => state.client,
+  };
+
+  return { context, state };
+}
+
+function createRuntime(initial: string | null = null): {
+  runtime: Pick<ContentLiveRuntime, 'getActiveSession'>;
+  set: (id: string | null) => void;
+} {
+  let active = initial;
+  return {
+    runtime: { getActiveSession: () => active },
+    set: (id) => {
+      active = id;
+    },
+  };
+}
+
+function daemon(httpsPort = 50_347): HubDaemon {
+  return {
+    pid: 123,
+    httpsPort,
+    httpPort: httpsPort + 1,
+    csrfToken: 'tok',
+    version: '2.37.0',
+    path: '/tmp/hub.json',
+  };
+}
+
+function fakeClient(get: (id: string) => Promise<HubConversation | null>): HubClient {
+  return { getConversation: get } as unknown as HubClient;
+}
+
+function conversation(id: string, overrides: Partial<HubConversation> = {}): HubConversation {
+  return { id, ...overrides };
+}
+
+function heads(
+  conversations: HubConversation[],
+  summaries: Record<string, HubTrajectorySummary> = {},
+): HubHeads {
+  return { conversations, summaries };
+}
+
+function userStep(text: string): HubStep {
+  return {
+    type: 'CORTEX_STEP_TYPE_USER_INPUT',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    userInput: { items: [{ text }] },
+  };
+}
+
+function plannerStep(text: string, status = 'CORTEX_STEP_STATUS_DONE'): HubStep {
+  return {
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    status,
+    plannerResponse: { modifiedResponse: text },
+  };
+}
+
+function askStep(question: string, options: string[] = ['A', 'B']): HubStep {
+  return {
+    type: 'CORTEX_STEP_TYPE_ASK_QUESTION',
+    status: 'CORTEX_STEP_STATUS_WAITING',
+    requestedInteraction: {
+      askQuestion: {
+        questions: [{
+          question,
+          options: options.map((text, index) => ({ id: String(index + 1), text })),
+        }],
+      },
+    },
+  };
+}
+
+function permissionStep(description = '需要授权'): HubStep {
+  return {
+    type: 'CORTEX_STEP_TYPE_CODE_ACTION',
+    status: 'CORTEX_STEP_STATUS_WAITING',
+    requestedInteraction: { permission: { actionDescription: description } },
+  };
+}
+
+function runningToolStep(): HubStep {
+  return {
+    type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+    status: 'CORTEX_STEP_STATUS_RUNNING',
+    runCommand: { commandLine: 'pnpm test' },
+  };
+}
+
+function systemStep(): HubStep {
+  return {
+    type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+    status: 'CORTEX_STEP_STATUS_DONE',
+  };
+}
+
+interface Deferred {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+function defer(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 500): Promise<void> {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs)
+      throw new Error('timed out waiting for condition');
+    await delay(5);
+  }
+}
+
+describe('HubPoller interactions', () => {
+  it('maps RUNNING + waiting ask_question to waiting_approval', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('conv-1', [userStep('帮我选一个'), askStep('今天选 A 还是 B？')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    poller.setConnected(true);
+
+    await poller.pollOnce('conv-1');
+
+    const current = poller.state();
+    assert.equal(current.agentStatus, 'waiting_approval');
+    assert.equal(current.questionnaire?.questions[0].text, '今天选 A 还是 B？');
+    assert.deepEqual(current.pendingApprovals, []);
+    assert.equal(current.inputAvailable, false);
+    assert.ok(state.refreshStepsCalls.some(call => call.cid === 'conv-1' && call.tail));
+  });
+
+  it('maps RUNNING + waiting permission to waiting_approval with approvals', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('conv-1', [userStep('跑一下'), permissionStep('执行 pnpm test')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    poller.setConnected(true);
+
+    await poller.pollOnce('conv-1');
+
+    const current = poller.state();
+    assert.equal(current.agentStatus, 'waiting_approval');
+    assert.equal(current.pendingApprovals.length, 1);
+    assert.equal(current.pendingApprovals[0].interaction?.kind, 'permission');
+    assert.equal(current.questionnaire, null);
+    // Only a questionnaire blocks the composer; a permission card does not.
+    assert.equal(current.inputAvailable, true);
+  });
+
+  it('maps IDLE to idle and clears stale approvals and questionnaire', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('conv-1', [userStep('跑一下'), permissionStep()]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+    poller.setConnected(true);
+
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.state().agentStatus, 'waiting_approval');
+
+    state.heads = heads([conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } })]);
+    state.steps.set('conv-1', [userStep('跑一下'), plannerStep('完成了')]);
+    await poller.pollOnce('conv-1');
+
+    const current = poller.state();
+    assert.equal(current.agentStatus, 'idle');
+    assert.deepEqual(current.pendingApprovals, []);
+    assert.equal(current.questionnaire, null);
+    assert.equal(current.inputAvailable, true);
+  });
+});
+
+describe('HubPoller chat tabs', () => {
+  it('maps conversations and summaries-only rows to chatTabs', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', {
+          annotations: { title: 'Fix the bug' },
+          state: { summary: 'ignored summary', runState: 'RUN_STATE_RUNNING' },
+        }),
+        conversation('conv-2', {
+          state: { summary: 'Second line\nmore text', runState: 'RUN_STATE_IDLE' },
+        }),
+        conversation('conv-3', { state: { runState: 'RUN_STATE_DONE' } }),
+        conversation('long', { annotations: { title: 'x'.repeat(200) } }),
+      ], {
+        'conv-old': { status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 7 },
+      }),
+    });
+    state.steps.set('conv-1', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('conv-1');
+
+    const tabs = poller.state().chatTabs;
+    assert.deepEqual(tabs.map(tab => tab.composerId), ['conv-1', 'conv-2', 'conv-3', 'long', 'conv-old']);
+    assert.equal(tabs[0].title, 'Fix the bug');
+    assert.equal(tabs[0].status, 'generating');
+    assert.equal(tabs[0].isActive, true);
+    assert.equal(tabs[0].windowId, 'hub');
+    assert.equal(tabs[0].selectorPath, '');
+    assert.equal(tabs[1].title, 'Second line');
+    assert.equal(tabs[1].status, 'idle');
+    assert.equal(tabs[1].isActive, false);
+    assert.equal(tabs[2].status, 'unknown');
+    assert.equal(tabs[3].title.length, 120);
+    assert.equal(tabs[4].title, 'conv-old');
+    assert.equal(tabs[4].status, 'idle');
+  });
+});
+
+describe('HubPoller active selection', () => {
+  it('defaults to the first RUNNING conversation', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-2', { state: { runState: 'RUN_STATE_RUNNING' } }),
+        conversation('conv-3', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('conv-2', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    assert.equal(poller.active(), 'conv-2');
+    assert.equal(poller.state().activeComposerId, 'conv-2');
+  });
+
+  it('falls back to the first conversation when none are RUNNING', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-2', { state: { runState: 'RUN_STATE_DONE' } }),
+      ]),
+    });
+    state.steps.set('conv-1', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    assert.equal(poller.active(), 'conv-1');
+  });
+
+  it('prefers the runtime active over a local selection', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-runtime', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('conv-1', [userStep('local')]);
+    state.steps.set('conv-runtime', [userStep('runtime')]);
+    const { runtime } = createRuntime('conv-runtime');
+    const poller = new HubPoller({ context, runtime, now: () => 1 });
+    poller.setActive('conv-1');
+
+    assert.equal(poller.active(), 'conv-runtime');
+
+    await poller.pollOnce('conv-1');
+
+    assert.equal(poller.active(), 'conv-runtime');
+    assert.equal(poller.state().activeComposerId, 'conv-runtime');
+  });
+});
+
+describe('HubPoller conversations outside heads', () => {
+  it('adds a synthetic tab for an active conversation outside heads', async () => {
+    const { context } = createFakeContext({
+      heads: heads([conversation('recent', { state: { runState: 'RUN_STATE_IDLE' } })]),
+      client: fakeClient(async id => id === 'old-1'
+        ? conversation('old-1', { annotations: { title: 'Old session' }, state: { runState: 'RUN_STATE_IDLE' } })
+        : null),
+    });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('old-1');
+
+    const tabs = poller.state().chatTabs;
+    const synthetic = tabs.find(tab => tab.composerId === 'old-1');
+    assert.ok(synthetic);
+    assert.equal(synthetic.title, 'Old session');
+    assert.equal(synthetic.isActive, true);
+    assert.equal(poller.active(), 'old-1');
+  });
+
+  it('clears the local active when GetConversation returns 404 and composes the fallback', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('recent', { state: { runState: 'RUN_STATE_IDLE' } })]),
+      client: fakeClient(async () => null),
+    });
+    state.stepsUnavailable.add('gone');
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('gone');
+
+    assert.notEqual(poller.active(), 'gone');
+    assert.equal(poller.active(), 'recent');
+    assert.equal(poller.state().activeComposerId, 'recent');
+    assert.ok(!poller.state().chatTabs.some(tab => tab.composerId === 'gone'));
+    // A GetConversation 404 is authoritative even without a steps read.
+    assert.ok(state.missing.has('gone'));
+  });
+
+  it('clears the local active when the context already knows it is missing', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('recent', { state: { runState: 'RUN_STATE_IDLE' } })]),
+    });
+    state.missing.add('gone');
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('gone');
+
+    assert.notEqual(poller.active(), 'gone');
+    assert.equal(poller.active(), 'recent');
+    assert.equal(poller.state().activeComposerId, 'recent');
+  });
+});
+
+describe('HubPoller dropped active guard', () => {
+  it('does not return a runtime active that returned 404 and recovers on the next poll', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-2', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+      client: fakeClient(async () => null),
+    });
+    state.steps.set('conv-1', [userStep('one')]);
+    state.steps.set('conv-2', [userStep('two')]);
+    state.stepsUnavailable.add('gone');
+    const { runtime, set } = createRuntime('gone');
+    const poller = new HubPoller({ context, runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    assert.equal(poller.active(), 'conv-1');
+    assert.equal(poller.state().activeComposerId, 'conv-1');
+
+    // The next poll leaves the dead runtime id alone and uses the fallback.
+    await poller.pollOnce();
+    assert.equal(poller.state().activeComposerId, 'conv-1');
+    assert.equal(state.refreshStepsCalls.filter(call => call.cid === 'gone').length, 1);
+
+    set('conv-2');
+    assert.equal(poller.active(), 'conv-2');
+    await poller.pollOnce();
+    assert.equal(poller.state().activeComposerId, 'conv-2');
+  });
+
+  it('skips a dropped id when defaultActive picks the active conversation', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('gone', { state: { runState: 'RUN_STATE_RUNNING' } }),
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('conv-1', [userStep('one')]);
+    state.missing.add('gone');
+    const poller = new HubPoller({ context, runtime: createRuntime('gone').runtime, now: () => 1 });
+
+    await poller.pollOnce();
+    assert.equal(poller.active(), 'conv-1');
+    assert.equal(poller.state().activeComposerId, 'conv-1');
+  });
+
+  it('filters a dropped id from chatTabs even while heads still lists it', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('gone', { state: { runState: 'RUN_STATE_RUNNING' } }),
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('conv-1', [userStep('one')]);
+    state.missing.add('gone');
+    const poller = new HubPoller({ context, runtime: createRuntime('gone').runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    assert.deepEqual(poller.state().chatTabs.map(tab => tab.composerId), ['conv-1']);
+  });
+
+  it('setActive re-enables a dropped id so the next poll validates it again', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('gone', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('conv-1', [userStep('one')]);
+    state.missing.add('gone');
+    const poller = new HubPoller({ context, runtime: createRuntime('gone').runtime, now: () => 1 });
+
+    await poller.pollOnce();
+    assert.equal(state.refreshStepsCalls.filter(call => call.cid === 'gone').length, 1);
+
+    // The user explicitly switches back: allow the next round to re-check it.
+    state.missing.delete('gone');
+    state.steps.set('gone', [userStep('back')]);
+    poller.setActive('gone');
+    await poller.pollOnce();
+
+    assert.equal(poller.active(), 'gone');
+    assert.equal(poller.state().activeComposerId, 'gone');
+    assert.equal(state.refreshStepsCalls.filter(call => call.cid === 'gone').length, 2);
+    assert.ok(poller.state().chatTabs.some(tab => tab.composerId === 'gone'));
+  });
+});
+
+describe('HubPoller windows', () => {
+  it('keeps windows out of CursorState and returns them from windows()', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } })]),
+      daemon: daemon(51_234),
+    });
+    state.steps.set('conv-1', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('conv-1');
+
+    const current = poller.state();
+    assert.deepEqual(current.windows, []);
+    assert.equal(current.activeWindowId, 'hub');
+
+    const windows = poller.windows();
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].id, 'hub');
+    assert.equal(windows[0].title, 'Antigravity Hub');
+    assert.equal(windows[0].url, 'https://127.0.0.1:51234/');
+    assert.equal(windows[0].kind, 'project');
+    assert.equal(windows[0].chatTabs?.[0].composerId, 'conv-1');
+
+    state.daemon = null;
+    assert.equal(poller.windows()[0].url, '');
+  });
+});
+
+describe('HubPoller drafts', () => {
+  it('marks only an active conversation with a confirmed empty snapshot as a draft', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('draft', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('old-empty', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('old-filled', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('old-filled', [userStep('hello')]);
+    state.stepsUnavailable.add('old-empty');
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('draft');
+    assert.equal(poller.state().chatTabs.find(tab => tab.composerId === 'draft')?.isDraft, true);
+
+    // No snapshot is not evidence of an empty old session.
+    await poller.pollOnce('old-empty');
+    assert.equal(poller.state().chatTabs.find(tab => tab.composerId === 'old-empty')?.isDraft, false);
+
+    await poller.pollOnce('old-filled');
+    assert.equal(poller.state().chatTabs.find(tab => tab.composerId === 'old-filled')?.isDraft, false);
+  });
+
+  it('falls back to summary stepCount when a steps read has no snapshot', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('new-empty', { state: { runState: 'RUN_STATE_RUNNING' } }),
+        conversation('old-filled', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ], {
+        'new-empty': { stepCount: 0 },
+        'old-filled': { stepCount: 4 },
+      }),
+    });
+    state.stepsUnavailable.add('new-empty');
+    state.stepsUnavailable.add('old-filled');
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('new-empty');
+    assert.equal(poller.state().chatTabs.find(tab => tab.composerId === 'new-empty')?.isDraft, true);
+
+    await poller.pollOnce('old-filled');
+    assert.equal(poller.state().chatTabs.find(tab => tab.composerId === 'old-filled')?.isDraft, false);
+  });
+
+  it('treats a SYSTEM-only snapshot as an empty draft', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('system-only', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('system-only', [systemStep()]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('system-only');
+
+    assert.equal(poller.state().chatTabs.find(tab => tab.composerId === 'system-only')?.isDraft, true);
+  });
+});
+
+describe('HubPoller pollOnce', () => {
+  it('waits for the in-flight round, then runs a new one with the new active', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-2', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ]),
+    });
+    state.steps.set('conv-1', [userStep('one')]);
+    state.steps.set('conv-2', [userStep('two')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    const gate = defer();
+    state.stepGates.push(gate.promise);
+
+    const first = poller.pollOnce('conv-1');
+    await waitFor(() => state.refreshStepsCalls.length === 1);
+    const second = poller.pollOnce('conv-2');
+
+    // The second call must wait behind the blocked round, not join its old state.
+    await delay(10);
+    assert.equal(state.refreshHeadsCalls, 1);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+
+    assert.equal(state.refreshHeadsCalls, 2);
+    assert.equal(poller.state().activeComposerId, 'conv-2');
+  });
+});
+
+describe('HubPoller failure tracking', () => {
+  it('only backs off when the heads refresh fails, not when steps fail', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } })]),
+    });
+    state.stepsUnavailable.add('conv-1');
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 7 });
+
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.lastFailureAt, null);
+
+    state.heads = null;
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.lastFailureAt, 7);
+  });
+});
+
+describe('HubPoller interval', () => {
+  it('pause stops automatic polling, manual pollOnce still works, resume restarts it', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } })]),
+    });
+    state.steps.set('conv-1', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1, pollIntervalMs: 10 });
+    poller.setConnected(true);
+
+    try {
+      poller.start(() => {});
+      await waitFor(() => state.refreshHeadsCalls >= 2);
+
+      poller.pause();
+      await delay(30);
+      const pausedAt = state.refreshHeadsCalls;
+      await delay(60);
+      assert.equal(state.refreshHeadsCalls, pausedAt);
+
+      await poller.pollOnce('conv-1');
+      assert.equal(state.refreshHeadsCalls, pausedAt + 1);
+
+      poller.resume();
+      await waitFor(() => state.refreshHeadsCalls > pausedAt + 1);
+    }
+    finally {
+      poller.stop();
+    }
+  });
+
+  it('calls onState only when the state JSON changes', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } })]),
+    });
+    state.steps.set('conv-1', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1, pollIntervalMs: 1000 });
+    const seen: CursorState[] = [];
+
+    try {
+      poller.start(current => seen.push(current));
+      await poller.pollOnce('conv-1');
+      await delay(10);
+      assert.equal(seen.length, 1);
+
+      await poller.pollOnce('conv-1');
+      assert.equal(seen.length, 1);
+
+      state.heads = heads([conversation('conv-1', { state: { runState: 'RUN_STATE_RUNNING' } })]);
+      await poller.pollOnce('conv-1');
+      assert.equal(seen.length, 2);
+      assert.equal(seen[1].agentStatus, 'thinking');
+    }
+    finally {
+      poller.stop();
+    }
+  });
+
+  it('handles empty heads without throwing', async () => {
+    const { context } = createFakeContext({ heads: heads([], {}) });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    assert.deepEqual(poller.state().chatTabs, []);
+    assert.equal(poller.state().activeComposerId, '');
+    assert.equal(poller.state().agentStatus, 'idle');
+    assert.equal(poller.active(), null);
+  });
+});
+
+describe('HubPoller agentStatus while RUNNING', () => {
+  it('derives generating, thinking and running_tool from the last visible step', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('conv-1', [userStep('hello'), plannerStep('streaming text')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.state().agentStatus, 'generating');
+
+    state.steps.set('conv-1', [userStep('hello'), plannerStep('')]);
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.state().agentStatus, 'thinking');
+
+    state.steps.set('conv-1', [userStep('hello'), runningToolStep(), plannerStep('')]);
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.state().agentStatus, 'running_tool');
+
+    state.heads = heads([conversation('conv-1', { state: { runState: 'RUN_STATE_DONE' } })]);
+    state.steps.set('conv-1', [
+      userStep('hello'),
+      { type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_ERROR', errorMessage: 'boom' },
+      plannerStep(''),
+    ]);
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.state().agentStatus, 'error');
+  });
+
+  it('reports thinking when an empty PLANNER_RESPONSE trails an earlier completed PLANNER_RESPONSE while RUNNING', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('conv-1', { state: { runState: 'RUN_STATE_RUNNING' } })]),
+    });
+    state.steps.set('conv-1', [
+      userStep('turn 1'),
+      plannerStep('completed previous reply'),
+      plannerStep('', 'CORTEX_STEP_STATUS_RUNNING'),
+    ]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('conv-1');
+    assert.equal(poller.state().agentStatus, 'thinking');
+  });
+
+  it('refreshes synthetic tab metadata after TTL and emits switch immediately via emitSwitchNow', async () => {
+    let now = 1_000;
+    let runState = 'RUN_STATE_IDLE';
+    let title = 'Old title';
+    let getCalls = 0;
+    const { context } = createFakeContext({
+      heads: heads([conversation('recent', { state: { runState: 'RUN_STATE_IDLE' } })]),
+      client: fakeClient(async (id) => {
+        if (id !== 'old-1')
+          return null;
+        getCalls++;
+        return conversation('old-1', { annotations: { title }, state: { runState } });
+      }),
+    });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => now });
+    const seen: CursorState[] = [];
+    poller.start(s => seen.push(s));
+    try {
+      await poller.pollOnce('old-1');
+      assert.equal(getCalls, 1);
+      assert.equal(poller.state().chatTabs.find(t => t.composerId === 'old-1')?.status, 'idle');
+
+      // Advance past synthetic TTL -> refreshes runState and title.
+      runState = 'RUN_STATE_RUNNING';
+      title = 'Updated title';
+      now += 3_000;
+      await poller.pollOnce('old-1');
+      assert.equal(getCalls, 2);
+      const updated = poller.state().chatTabs.find(t => t.composerId === 'old-1');
+      assert.equal(updated?.title, 'Updated title');
+      assert.equal(updated?.status, 'generating');
+
+      // emitSwitchNow pushes the new activeComposerId immediately without waiting for network I/O.
+      poller.emitSwitchNow('recent');
+      assert.equal(poller.state().activeComposerId, 'recent');
+      assert.equal(seen.at(-1)?.activeComposerId, 'recent');
+    }
+    finally {
+      poller.stop();
+    }
+  });
+
+  it('wakes immediately on setConnected(true) instead of waiting out backoff', async () => {
+    const { context, state } = createFakeContext({ heads: null });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1, pollIntervalMs: 500 });
+    try {
+      poller.start(() => {});
+      await waitFor(() => state.refreshHeadsCalls >= 1);
+      const before = state.refreshHeadsCalls;
+      // Bring Hub online: setConnected(true) should cancel the 1s+ backoff timer and poll right away.
+      state.heads = heads([conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } })]);
+      poller.setConnected(true);
+      await waitFor(() => state.refreshHeadsCalls > before, 200);
+      assert.equal(poller.state().activeComposerId, 'conv-1');
+    }
+    finally {
+      poller.stop();
+    }
+  });
+});

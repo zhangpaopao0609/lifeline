@@ -1,3 +1,4 @@
+import type { HubInteraction } from '../../protocol/src/index.js';
 import type { MaterializedAttachment } from './attachments.js';
 import type { CDPBridge } from './cdp/bridge.js';
 import type { CommandExecutor } from './drivers/cursor/executor.js';
@@ -36,7 +37,10 @@ export type CommandExecutorApi = Pick<
 
 export interface CommandTarget {
   commandExecutor: CommandExecutorApi;
-  cdpBridge: CDPBridge;
+  /** Absent on hub-API slots: they have no CDP window, DOM or raise surface. */
+  cdpBridge?: CDPBridge;
+  /** Hub slots resolve an approval / question by the interaction coordinates on the pending state. */
+  interactions?: (id: string) => HubInteraction | undefined;
   /** Deliver the result back to whoever issued the command. */
   emitResult: (result: CommandResult) => void;
   /** Where send_message attachments land on this machine (default: `~/.lifeline/uploads`). */
@@ -67,6 +71,20 @@ const REFRESH_AFTER_EVENTS = new Set([
 ]);
 
 /**
+ * Hub-API slots derive approvals, questionnaire, runState, and draft status from
+ * polled Hub snapshots (not a live DOM observer). Force a refresh right after
+ * any mutating Hub command so approval/questionnaire cards disappear immediately.
+ */
+const HUB_REFRESH_AFTER_EVENTS = new Set([
+  'command:send_message',
+  'command:stop',
+  'command:approve',
+  'command:approve_all',
+  'command:reject',
+  'command:click_action',
+]);
+
+/**
  * Run one command against a single IDE target. Shared by attachCommandHandlers
  * (one slot) and attachIdeCommandHandlers (dispatch by payload.ide).
  */
@@ -83,7 +101,7 @@ export async function handleCommand(
     target.resumeLive?.();
     // Fire-and-forget: the command queue must not wait ~0.5s for the refresh.
     // A newer switch still wins — it pauses the extractor again.
-    if (REFRESH_AFTER_EVENTS.has(event))
+    if (REFRESH_AFTER_EVENTS.has(event) || (!target.cdpBridge && HUB_REFRESH_AFTER_EVENTS.has(event)))
       void target.refreshState?.();
   }
 }
@@ -128,11 +146,16 @@ async function dispatchCommand(
       // Text alone is the classic send; attachments may stand alone (a bare screenshot).
       if (!payload.commandId || (!payload.text && attachments.length === 0))
         return fail(payload.commandId, 'Missing commandId or text');
+      // The attachment route pastes into a live DOM composer; a hub-API IDE has no such surface.
+      if (attachments.length > 0 && !cdpBridge)
+        return fail(payload.commandId, 'Attachments are not supported for this IDE');
       const execStarted = Date.now();
       // Land on the chat the console is looking at **before** touching the composer. The attachment
       // route pastes into whatever composer is in front, so switching tabs afterwards would leave the
-      // file in the previous session and ship the words without it.
-      if (payload.windowId || payload.tabTitle || payload.selectorPath) {
+      // file in the previous session and ship the words without it. On Hub-API slots (!cdpBridge),
+      // sessions are addressed solely by composerId; when composerId is absent (empty Hub), skip
+      // switchTab so HubExecutor.sendMessage can create a new conversation.
+      if (cdpBridge ? (payload.windowId || payload.tabTitle || payload.selectorPath || payload.composerId) : Boolean(payload.composerId)) {
         const land = await landOnOpenChat(commandExecutor, cdpBridge, commandId, ide, payload, waitUntilReady);
         if (land && !land.ok) {
           timingLog('router:executed', { commandId, ide, ok: false, ms: Date.now() - execStarted });
@@ -158,7 +181,7 @@ async function dispatchCommand(
           // text/json file becomes a file chip), and a refusal simply falls through to the path text.
           if (bytes <= NATIVE_ATTACH_MAX_BYTES) {
             try {
-              await cdpBridge.raiseActiveWindow();
+              await cdpBridge?.raiseActiveWindow();
             }
             catch { /* raising is best-effort; the paste itself reports whether it landed */ }
             native = (await attachNatively(commandExecutor, commandId, materialized)).ok;
@@ -182,17 +205,28 @@ async function dispatchCommand(
         }
       }
       // A native attachment now lives in the composer: the send must add the words without the
-      // select-all + retype that would delete it.
+      // select-all + retype that would delete it. Pass composerId explicitly so Hub-API slots
+      // address the targeted conversation directly instead of racing with mutable active state.
+      const sendOpts = native || payload.composerId
+        ? {
+            ...(native ? { preserveComposer: true } : {}),
+            ...(payload.composerId ? { composerId: payload.composerId } : {}),
+          }
+        : undefined;
       const result = await withRaiseFallback(cdpBridge, commandId, ide, () =>
-        commandExecutor.sendMessage(payload.commandId!, text, native ? { preserveComposer: true } : undefined));
+        commandExecutor.sendMessage(payload.commandId!, text, sendOpts));
       timingLog('router:executed', { commandId, ide, ok: result.ok, ms: Date.now() - execStarted });
       done(result);
       return;
     }
     case 'command:approve': {
-      if (!payload.commandId || !payload.selectorPath)
-        return fail(payload.commandId, 'Missing commandId or selectorPath');
-      const result = await commandExecutor.clickApproval(payload.commandId, payload.selectorPath);
+      const interaction = payload.interaction ?? target.interactions?.(payload.approvalId ?? '');
+      if (!payload.commandId || (!payload.selectorPath && !interaction))
+        return fail(payload.commandId, 'Missing commandId or approval target');
+      const result = await commandExecutor.clickApproval(payload.commandId, payload.selectorPath ?? '', {
+        approvalId: payload.approvalId,
+        interaction,
+      });
       done(result);
       return;
     }
@@ -201,14 +235,22 @@ async function dispatchCommand(
         return fail(payload.commandId, 'Missing commandId');
       // selectorPath is optional: with a path, click that one button (allowlist /
       // multi-accept-card cases); without a path the executor finds "Accept All" by label.
-      const result = await commandExecutor.approveAll(payload.commandId, payload.selectorPath);
+      const interaction = payload.interaction ?? target.interactions?.(payload.approvalId ?? '');
+      const result = await commandExecutor.approveAll(payload.commandId, payload.selectorPath, {
+        approvalId: payload.approvalId,
+        interaction,
+      });
       done(result);
       return;
     }
     case 'command:reject': {
-      if (!payload.commandId || !payload.selectorPath)
-        return fail(payload.commandId, 'Missing commandId or selectorPath');
-      const result = await commandExecutor.reject(payload.commandId, payload.selectorPath);
+      const interaction = payload.interaction ?? target.interactions?.(payload.approvalId ?? '');
+      if (!payload.commandId || (!payload.selectorPath && !interaction))
+        return fail(payload.commandId, 'Missing commandId or approval target');
+      const result = await commandExecutor.reject(payload.commandId, payload.selectorPath ?? '', {
+        approvalId: payload.approvalId,
+        interaction,
+      });
       done(result);
       return;
     }
@@ -218,19 +260,22 @@ async function dispatchCommand(
       // Stop is an action "against one running session": land on that session
       // first, same as send, so we do not stop whatever the IDE currently shows
       // (a background session must be switched to before its stop can be clicked).
-      if (payload.windowId || payload.tabTitle || payload.selectorPath) {
+      if (cdpBridge ? (payload.windowId || payload.tabTitle || payload.selectorPath || payload.composerId) : Boolean(payload.composerId)) {
         const land = await landOnOpenChat(commandExecutor, cdpBridge, commandId, ide, payload, waitUntilReady);
         if (land && !land.ok) {
           done(land);
           return;
         }
       }
-      const result = await commandExecutor.stop(payload.commandId);
+      const result = await commandExecutor.stop(
+        payload.commandId,
+        payload.composerId ? { composerId: payload.composerId } : undefined,
+      );
       done(result);
       return;
     }
     case 'command:switch_tab': {
-      if (!payload.commandId || (!payload.tabTitle && !payload.selectorPath)) {
+      if (!payload.commandId || (!payload.tabTitle && !payload.selectorPath && !payload.composerId)) {
         return fail(payload.commandId, 'Missing commandId and tab target');
       }
       const result = await landOnOpenChat(commandExecutor, cdpBridge, commandId, ide, payload, waitUntilReady);
@@ -331,12 +376,14 @@ async function dispatchCommand(
       return;
     }
     case 'command:click_action': {
-      if (!payload.commandId || !payload.selectorPath)
-        return fail(payload.commandId, 'Missing commandId or selectorPath');
+      if (!payload.commandId || (!payload.selectorPath && !payload.interaction && !payload.answers?.length))
+        return fail(payload.commandId, 'Missing commandId or action target');
+      const interaction = payload.interaction ?? target.interactions?.(payload.selectorPath ?? '');
       const result = await commandExecutor.clickAction(
         payload.commandId,
-        payload.selectorPath,
+        payload.selectorPath ?? '',
         payload.actionLabel,
+        { interaction, answers: payload.answers },
       );
       done(result);
       return;
@@ -344,6 +391,9 @@ async function dispatchCommand(
     case 'command:switch_window': {
       if (!payload.commandId || !payload.windowId)
         return fail(payload.commandId, 'Missing commandId or windowId');
+      // A hub-API IDE has no CDP window to switch; session selection is switch_tab.
+      if (!cdpBridge)
+        return done({ commandId, ok: false, error: 'unsupported' });
       try {
         const winStarted = Date.now();
         await cdpBridge.switchWindow(payload.windowId);
@@ -522,11 +572,14 @@ function missingControlError(error: string | undefined): boolean {
 }
 
 async function withRaiseFallback(
-  cdpBridge: CDPBridge,
+  cdpBridge: CDPBridge | undefined,
   commandId: string,
   ide: IdeKind,
   action: () => Promise<CommandResult>,
 ): Promise<CommandResult> {
+  // No CDP window to raise: run once, there is nothing to retry against.
+  if (!cdpBridge)
+    return action();
   const first = await action();
   if (first.ok || !missingControlError(first.error))
     return first;
@@ -544,12 +597,23 @@ async function withRaiseFallback(
 /** Switch to the window then the sidebar tab the web is looking at. */
 async function landOnOpenChat(
   commandExecutor: CommandExecutorApi,
-  cdpBridge: CDPBridge,
+  cdpBridge: CDPBridge | undefined,
   commandId: string,
   ide: IdeKind,
   payload: Pick<CommandPayload, 'windowId' | 'tabTitle' | 'selectorPath' | 'composerId' | 'sameTitleIndex' | 'section'>,
   waitUntilReady?: () => Promise<boolean>,
 ): Promise<CommandResult | undefined> {
+  // Hub-API IDE: no CDP window at all. A session is addressed by composerId, so
+  // skip the window switch / raise and let the executor select it directly.
+  if (!cdpBridge) {
+    if (!payload.tabTitle && !payload.selectorPath && !payload.composerId)
+      return undefined;
+    return commandExecutor.switchTab(commandId, payload.tabTitle ?? '', payload.selectorPath, {
+      composerId: payload.composerId,
+      sameTitleIndex: payload.sameTitleIndex,
+      section: payload.section,
+    });
+  }
   if (payload.windowId && payload.windowId !== cdpBridge.activeTargetId) {
     const winStarted = Date.now();
     await cdpBridge.switchWindow(payload.windowId);
@@ -563,7 +627,7 @@ async function landOnOpenChat(
     if (ready && !ready.ok)
       return ready;
   }
-  if (!payload.tabTitle && !payload.selectorPath)
+  if (!payload.tabTitle && !payload.selectorPath && !payload.composerId)
     return undefined;
   return withRaiseFallback(cdpBridge, commandId, ide, () =>
     commandExecutor.switchTab(commandId, payload.tabTitle ?? '', payload.selectorPath, {

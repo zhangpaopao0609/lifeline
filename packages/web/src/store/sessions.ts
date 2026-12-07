@@ -188,6 +188,8 @@ interface SessionsStore {
   pendingRestore: string | null;
   /** Content source has said "this session doesn't exist": don't auto-retry (key = sessionBodyKey). */
   unavailable: Record<string, true>;
+  /** Optional reason/message explaining why a session is unavailable (e.g. Hub too-large or transient error). */
+  unavailableReason: Record<string, { reason?: SessionMissingPayload['reason']; message?: string }>;
   applySessionUnavailable: (payload: SessionMissingPayload) => void;
   applySessionFull: (payload: SessionBodyPayload, liveKey: string) => void;
   /**
@@ -223,13 +225,31 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   pendingSends: {},
   pendingRestore: null,
   unavailable: {},
+  unavailableReason: {},
 
   applySessionUnavailable: (payload) => {
     const sessionId = payload?.sessionId;
     if (!sessionId)
       return;
     const key = sessionBodyKey(sessionId, payloadIde(payload));
-    set(s => (s.unavailable[key] ? s : { unavailable: { ...s.unavailable, [key]: true } }));
+    const detail = payload.reason || payload.message
+      ? { ...(payload.reason ? { reason: payload.reason } : {}), ...(payload.message ? { message: payload.message } : {}) }
+      : undefined;
+    set((s) => {
+      const prevDetail = s.unavailableReason[key];
+      const sameDetail = prevDetail?.reason === detail?.reason && prevDetail?.message === detail?.message;
+      if (s.unavailable[key] && sameDetail)
+        return s;
+      const unavailableReason = { ...s.unavailableReason };
+      if (detail)
+        unavailableReason[key] = detail;
+      else
+        delete unavailableReason[key];
+      return {
+        unavailable: s.unavailable[key] ? s.unavailable : { ...s.unavailable, [key]: true },
+        unavailableReason,
+      };
+    });
   },
 
   applySessionFull: (payload, liveKey) => {
@@ -296,6 +316,8 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       // Body is present: clear the "this session does not exist" mark
       const unavailable = { ...s.unavailable };
       delete unavailable[key];
+      const unavailableReason = { ...s.unavailableReason };
+      delete unavailableReason[key];
       return {
         bodies,
         bodySeq: nextBodySeq(s.bodySeq, key, seq),
@@ -303,6 +325,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
         prependedItems,
         pendingSends: gcPendingSends(bodies, s.pendingSends),
         unavailable,
+        unavailableReason,
       };
     });
   },
@@ -462,5 +485,6 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       pendingSends: {},
       pendingRestore: null,
       unavailable: {},
+      unavailableReason: {},
     }),
 }));

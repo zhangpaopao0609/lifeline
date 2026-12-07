@@ -451,7 +451,9 @@ export function SessionList({
                   const tabs = q ? g.tabs.filter(t => t.title.toLowerCase().includes(q)) : g.tabs;
                   /** Optimistic create landing in this window (never filtered by search: the user just asked for it). */
                   const pendingRow = newHere && newHere.windowId === g.windowId ? newHere : null;
-                  if (tabs.length === 0 && !pendingRow)
+                  // Keep the virtual Hub group header visible even at 0 sessions so its ＋ button stays reachable.
+                  const keepEmptyHub = !q && g.windowId === 'hub';
+                  if (tabs.length === 0 && !pendingRow && !keepEmptyHub)
                     return null;
                   const dropping = overId === g.windowId && dragId !== null && dragId !== g.windowId;
                   const viewingInGroup = revealCurrent && !!state && tabs.some(t => isViewingTab(t, g.windowId, selectedIde, state, pendingSwitch));

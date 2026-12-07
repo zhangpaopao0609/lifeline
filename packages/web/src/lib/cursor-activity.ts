@@ -23,17 +23,17 @@ function bucketOf(tool: ToolCallElement): Bucket {
     return 'lint';
   if (name.includes('delete'))
     return 'delete';
-  if (/edit|strreplace|search_replace|notebook|^write/.test(name))
+  if (/edit|strreplace|search_replace|notebook|^write|code_action|replace_file/.test(name))
     return 'edit';
   if (/terminal|shell|^bash$|run_command|command_v2/.test(name))
     return 'shell';
   if (name.includes('fetch'))
     return 'fetch';
-  if (/grep|ripgrep|glob|sem_search|codebase_search|web_search|search/.test(name))
+  if (/grep|ripgrep|glob|sem_search|codebase_search|web_search|search|find_by_name|^find$/.test(name))
     return 'search';
-  if (/list_dir|^ls$|directory/.test(name))
+  if (/list_dir|^ls$|^list$|directory/.test(name))
     return 'dir';
-  if (name.includes('read'))
+  if (/read|view_file|inspect/.test(name))
     return 'read';
   if (name.includes('mcp'))
     return 'mcp';

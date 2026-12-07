@@ -1,6 +1,7 @@
 import type { CdpEndpointSource } from '../../protocol/src/index.js';
+import type { CommandExecutorApi } from './command-router.js';
 import type { ContentLiveRuntime } from './content-runtime.js';
-import type { CdpTargetFields, LiveSlotHandle } from './drivers/types.js';
+import type { AnyExtractor, CdpTargetFields, LiveSlotHandle } from './drivers/types.js';
 import type { AgentConfig, CursorState, IdeKind, SelectorConfig } from './types.js';
 import { CDPBridge } from './cdp/bridge.js';
 import { CdpClient } from './cdp/client.js';
@@ -32,15 +33,16 @@ export interface CreateIdeSlotOptions {
   now?: () => number;
 }
 
+/**
+ * One IDE's lifecycle surface, shared by CDP-driven slots (createIdeSlot) and
+ * hub-API slots (createHubSlot). The CDP fields are optional because a hub slot
+ * has no bridge, extractor or window monitor.
+ */
 export interface IdeSlot {
   kind: IdeKind;
-  cdpUrl: string;
-  cdp: CDPBridge;
-  extractor: LiveSlotHandle['extractor'];
-  executor: LiveSlotHandle['executor'];
   stateManager: StateManager;
+  executor: CommandExecutorApi;
   runtime: ContentLiveRuntime | null;
-  windowMonitor: WindowMonitor;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   pauseLive: () => void;
@@ -48,7 +50,25 @@ export interface IdeSlot {
   waitUntilReady: () => Promise<boolean>;
   /** After a command changed the current session: force one extract + flush immediately so the browser need not wait for the next poll. */
   refreshState: () => Promise<void>;
+  /**
+   * Hub-API slots only: ensure steps for a specific conversation are loaded into
+   * the shared context without mutating the poller's active conversation or
+   * broadcasting state:patch to all viewers.
+   */
+  ensureSessionSteps?: (sessionId: string) => Promise<'ok' | 'not-found' | 'too-large' | 'transient'>;
+  cdp?: CDPBridge;
+  cdpUrl?: string;
+  extractor?: AnyExtractor;
+  windowMonitor?: WindowMonitor;
 }
+
+/** A slot with the CDP surface present (the object `createIdeSlot` builds). */
+export type CdpIdeSlot = IdeSlot & {
+  cdp: CDPBridge;
+  cdpUrl: string;
+  extractor: AnyExtractor;
+  windowMonitor: WindowMonitor;
+};
 
 function feedContentLive(runtime: ContentLiveRuntime | null, state: CursorState): void {
   if (!runtime)
@@ -93,11 +113,16 @@ export async function fetchCdpTargets(cdpUrl: string): Promise<CdpTargetFields[]
  * this file keeps only the lifecycle skeleton (connect/disconnect/start/stop/
  * ready/force-refresh). Adding an IDE does not change this file.
  */
-export function createIdeSlot(options: CreateIdeSlotOptions): IdeSlot {
+export function createIdeSlot(options: CreateIdeSlotOptions): CdpIdeSlot {
   const { kind, selectors, config, onPatch, onConnection } = options;
   const driver = DRIVERS[kind];
   if (!driver) {
     throw new Error(`no IDE driver registered for "${kind}" (see drivers/index.ts)`);
+  }
+  // Hub slots have their own runtime (disk projection + Hub API, no CDP bridge);
+  // reaching here means index.ts wired a hub driver into the CDP slot factory.
+  if (driver.transport === 'hub-api') {
+    throw new Error(`${kind} is a hub-api driver; cannot use createIdeSlot (see createHubSlot)`);
   }
   const configuredUrl = options.cdpUrl;
   let currentCdpUrl = configuredUrl;

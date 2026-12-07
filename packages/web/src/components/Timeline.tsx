@@ -14,6 +14,30 @@ import { segmentize } from './timeline-segments';
 import { TIMELINE_PROBE_ON, TimelineProbe } from './TimelineProbe';
 import { TimelineVirtuoso } from './TimelineVirtuoso';
 
+function HubDisconnected({ ideLabel, error }: { ideLabel: string; error: string | null }) {
+  const fixText = `${ideLabel} 未连接：在本地打开 Antigravity（或启动 Antigravity Hub）后，lifeline 会自动发现本地 Hub 服务并连接，无需配置调试端口。`;
+  return (
+    <div className="tl-hint">
+      <Plug size={28} color="var(--text-weak)" />
+      <div className="text-[length:var(--text-body)] text-[var(--text-secondary)]">
+        {ideLabel}
+        {' '}
+        未连接
+      </div>
+      <div className="max-w-[420px] leading-[1.6]">
+        在本地打开 Antigravity（或启动 Antigravity Hub）后，lifeline 会自动发现本地 Hub 服务并连接，无需配置调试端口。
+        {error && (
+          <div className="mono mt-1.5 text-[11px]">
+            最近错误：
+            {error}
+          </div>
+        )}
+      </div>
+      <CopyButton text={fixText} label="复制说明" />
+    </div>
+  );
+}
+
 function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; argvHonoured: boolean; error: string | null }) {
   // Both hosts read argv.json as of the 2026-11-13 measurement: VSCode applies
   // `remote-debugging-port` through `app.commandLine.appendSwitch`, and so do
@@ -77,16 +101,41 @@ function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; 
  * One copy covers both ("通常" / "如果"): remote detection from window title/url is heuristic and can silently miss.
  * Rendered as a centered card (tl-hint fills the timeline) so the composer stays docked at the bottom.
  */
-function SessionMissingNotice({ onRetry }: { onRetry: () => void }) {
+function SessionMissingNotice({
+  isHub,
+  reason,
+  message,
+  onRetry,
+}: {
+  isHub: boolean;
+  reason?: 'missing' | 'too_large' | 'unavailable';
+  message?: string;
+  onRetry: () => void;
+}) {
+  const title = reason === 'too_large'
+    ? '会话体积超过上限'
+    : reason === 'unavailable'
+      ? '会话内容暂时不可用'
+      : isHub
+        ? '找不到这个 Antigravity Hub 会话'
+        : '这台电脑上还没有这个会话的内容';
+  const detail = message
+    ?? (reason === 'too_large'
+      ? '该会话体积超过上限，暂无法在网页端完整加载。'
+      : reason === 'unavailable'
+        ? '暂时无法读取该会话，请稍后重试。'
+        : isHub
+          ? '该会话可能已在本地删除，或 Antigravity Hub 尚未就绪。'
+          : '如果这是远程（SSH）窗口的会话：需要远程机器和本机都安装并运行 lifeline 才能看到。');
   return (
     <div className="tl-hint">
       <div className="surface-card w-full max-w-[440px] px-4 py-3.5 text-center">
         <div className="flex items-center justify-center gap-2 text-[var(--text-primary)]">
           <FileDashed size={18} color="var(--text-secondary)" />
-          <span className="font-medium">这台电脑上还没有这个会话的内容</span>
+          <span className="font-medium">{title}</span>
         </div>
         <div className="mt-2 text-[length:var(--text-chrome)] leading-[1.7] text-[var(--text-secondary)]">
-          如果这是远程（SSH）窗口的会话：需要远程机器和本机都安装并运行 lifeline 才能看到。
+          {detail}
         </div>
         <div className="mt-2.5 flex justify-center">
           <button type="button" onClick={onRetry} className="btn btn-ghost">
@@ -182,6 +231,7 @@ export function Timeline() {
   const liveKey = useLiveSessionKey();
   const body = useSessionsStore(s => (liveKey ? s.bodies[liveKey] : undefined));
   const sessionMissing = useSessionsStore(s => (liveKey ? s.unavailable[liveKey] === true : false));
+  const sessionMissingReason = useSessionsStore(s => (liveKey ? s.unavailableReason[liveKey] : undefined));
   const pendingSends = useSessionsStore(s => s.pendingSends);
   const scrollerRef = useRef<HTMLElement | null>(null);
 
@@ -231,6 +281,14 @@ export function Timeline() {
   );
 
   if (state && state.connected === false && !machineContentOnly) {
+    if (selectedIde === 'antigravity') {
+      return (
+        <HubDisconnected
+          ideLabel={ideSubject(selectedIde, state.host)}
+          error={state.lastExtractionError ?? null}
+        />
+      );
+    }
     // Subject, not title: the copy tells the user which app to open / which app we will restart.
     return (
       <IdeDisconnected
@@ -285,8 +343,16 @@ export function Timeline() {
   };
 
   if (!body) {
-    if (sessionMissing)
-      return <SessionMissingNotice onRetry={retrySource} />;
+    if (sessionMissing) {
+      return (
+        <SessionMissingNotice
+          isHub={selectedIde === 'antigravity'}
+          reason={sessionMissingReason?.reason}
+          message={sessionMissingReason?.message}
+          onRetry={retrySource}
+        />
+      );
+    }
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         {sourceUnavailable && <SourceUnavailable reason={state?.lastExtractionError ?? '会话源读取失败'} onRetry={retrySource} />}

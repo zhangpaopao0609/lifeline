@@ -44,8 +44,10 @@ export function TargetBar() {
   // Copy follows the spinner (see targetBarStatusText: global idle must not cover row-level "running" and "finished unread").
   const statusText = backgroundRunning
     ? '后台任务运行中'
-    // Status sentences name the process we would quit/reopen, not the slot label.
-    : targetBarStatusText(state, running, unread, ideSubject(selectedIde, state?.host));
+    : selectedIde === 'antigravity' && state?.connected === false
+      ? '未连接'
+      // Status sentences name the process we would quit/reopen, not the slot label.
+      : targetBarStatusText(state, running, unread, ideSubject(selectedIde, state?.host));
   // A create / switch in flight owns the header: the old session's title and status would contradict the rail and pane.
   const title = pendingNew ? '新会话' : pendingHere ? (pendingHere.title || '（未命名）') : (tab?.title || '（无会话）');
   const inFlight = pendingNew ? '新建中…' : pendingHere ? '切换中…' : '';
@@ -67,7 +69,7 @@ export function TargetBar() {
         </div>
         <div className="mono overflow-hidden text-ellipsis whitespace-nowrap text-[11px] text-[var(--text-weak)]">
           {ideLabel}
-          {windowTitle ? ` · ${windowTitle}` : ''}
+          {windowTitle && windowTitle !== ideLabel ? ` · ${windowTitle}` : ''}
         </div>
       </div>
       {inFlight

@@ -1,6 +1,7 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
 import type { CommandTarget } from '../packages/agent/src/command-router.js';
 import type { SelectorConfig } from '../packages/agent/src/types.js';
+import type { HubInteraction, QuestionAnswer } from '../packages/protocol/src/index.js';
 import type { CommandPayload, CommandResult } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -69,10 +70,11 @@ function createBus(): {
 function targetOf(
   executor: CommandExecutor,
   results: CommandResult[],
+  opts: { bridge?: false } = {},
 ): CommandTarget {
   return {
     commandExecutor: executor,
-    cdpBridge: mockBridge(),
+    ...(opts.bridge === false ? {} : { cdpBridge: mockBridge() }),
     emitResult: (result) => {
       results.push(result);
     },
@@ -837,5 +839,461 @@ describe('attachCommandHandlers', () => {
 
     assert.deepEqual(calls, [{ commandId: 'aa2', selectorPath: undefined }]);
     assert.equal(results[0]?.ok, true);
+  });
+
+  it('clicks the selector for a CDP approval', async () => {
+    const selectors: string[] = [];
+    const results: CommandResult[] = [];
+    const executor = {
+      clickApproval: async (commandId: string, selectorPath: string): Promise<CommandResult> => {
+        selectors.push(selectorPath);
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results));
+
+    await bus.emit('command:approve', {
+      commandId: 'cdp-approve',
+      type: 'approve',
+      selectorPath: '#accept',
+      approvalId: 'ap-cdp',
+    });
+
+    assert.deepEqual(selectors, ['#accept']);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('refuses an unresolvable approvalId instead of clicking an empty selector', async () => {
+    let clicked = 0;
+    const results: CommandResult[] = [];
+    const executor = {
+      clickApproval: async (commandId: string): Promise<CommandResult> => {
+        clicked += 1;
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const bus = createBus();
+    // CDP targets have no Hub interaction resolver: approvalId alone cannot be clicked.
+    attachCommandHandlers(bus.on, targetOf(executor, results));
+
+    await bus.emit('command:approve', {
+      commandId: 'cdp-approval-id-only',
+      type: 'approve',
+      approvalId: 'ap-unresolved',
+    });
+
+    assert.equal(clicked, 0);
+    assert.equal(results[0]?.ok, false);
+    assert.equal(results[0]?.error, 'Missing commandId or approval target');
+  });
+});
+
+/**
+ * Hub slots (antigravity) have no CDP bridge: no window switching, no raise,
+ * no DOM selectors. Commands address a session by composerId and an approval /
+ * question by the Hub interaction coordinates the poller produced.
+ */
+describe('attachCommandHandlers without a cdpBridge', () => {
+  const interaction: HubInteraction = {
+    transport: 'hub',
+    conversationId: 'conv-1',
+    trajectoryId: 'traj-1',
+    stepIndex: 4,
+    kind: 'run_command',
+  };
+  const questionInteraction: HubInteraction = {
+    transport: 'hub',
+    conversationId: 'conv-1',
+    trajectoryId: 'traj-1',
+    stepIndex: 5,
+    kind: 'ask_question',
+    question: 'Which one?',
+  };
+  const answers: QuestionAnswer[] = [{ question: 'Which one?', selectedOptionIds: ['opt-1'] }];
+
+  it('switches tab by composerId without touching a bridge', async () => {
+    const calls: Array<{
+      commandId: string;
+      title: string;
+      selectorPath?: string;
+      composerId?: string;
+      sameTitleIndex?: number;
+      section?: string;
+    }> = [];
+    const executor = {
+      switchTab: async (
+        commandId: string,
+        title: string,
+        selectorPath?: string,
+        opts?: { composerId?: string; sameTitleIndex?: number; section?: string },
+      ): Promise<CommandResult> => {
+        calls.push({
+          commandId,
+          title,
+          selectorPath,
+          composerId: opts?.composerId,
+          sameTitleIndex: opts?.sameTitleIndex,
+          section: opts?.section,
+        });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:switch_tab', {
+      commandId: 'h-switch',
+      type: 'switch_tab',
+      tabTitle: 'Hub chat',
+      composerId: 'conv-1',
+      windowId: 'hub',
+    });
+
+    assert.equal(results[0]?.ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.commandId, 'h-switch');
+    assert.equal(calls[0]?.title, 'Hub chat');
+    assert.equal(calls[0]?.selectorPath, undefined);
+    assert.equal(calls[0]?.composerId, 'conv-1');
+    assert.equal(calls[0]?.sameTitleIndex, undefined);
+    assert.equal(calls[0]?.section, undefined);
+  });
+
+  it('sends plain text without a cdpBridge', async () => {
+    const calls: Array<{ commandId: string; text: string }> = [];
+    const executor = {
+      sendMessage: async (commandId: string, text: string): Promise<CommandResult> => {
+        calls.push({ commandId, text });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:send_message', {
+      commandId: 'h-send',
+      type: 'send_message',
+      text: 'hello hub',
+    });
+
+    assert.deepEqual(calls, [{ commandId: 'h-send', text: 'hello hub' }]);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('fails attachments without a cdpBridge instead of typing a path', async () => {
+    let sent = 0;
+    const executor = {
+      sendMessage: async (commandId: string): Promise<CommandResult> => {
+        sent += 1;
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:send_message', {
+      commandId: 'h-attach',
+      type: 'send_message',
+      text: 'look',
+      attachments: [{ name: 'shot.png', size: 4, data: 'AAAA' }],
+    });
+
+    assert.equal(sent, 0);
+    assert.equal(results[0]?.ok, false);
+    assert.match(results[0]?.error ?? '', /Attachments are not supported/);
+  });
+
+  it('passes approvalId and interaction to clickApproval', async () => {
+    const calls: Array<{ selectorPath: string; opts?: unknown }> = [];
+    const executor = {
+      clickApproval: async (
+        commandId: string,
+        selectorPath: string,
+        opts?: unknown,
+      ): Promise<CommandResult> => {
+        calls.push({ selectorPath, opts });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:approve', {
+      commandId: 'h-approve',
+      type: 'approve',
+      selectorPath: 'hub:allow',
+      approvalId: 'ap-1',
+      interaction,
+    });
+
+    assert.deepEqual(calls, [{ selectorPath: 'hub:allow', opts: { approvalId: 'ap-1', interaction } }]);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('resolves the interaction through CommandTarget.interactions', async () => {
+    const seen: string[] = [];
+    const calls: Array<{ opts?: unknown }> = [];
+    const executor = {
+      clickApproval: async (
+        commandId: string,
+        _selectorPath: string,
+        opts?: unknown,
+      ): Promise<CommandResult> => {
+        calls.push({ opts });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const target = targetOf(executor, results, { bridge: false });
+    target.interactions = (id) => {
+      seen.push(id);
+      return interaction;
+    };
+    const bus = createBus();
+    attachCommandHandlers(bus.on, target);
+
+    await bus.emit('command:approve', {
+      commandId: 'h-approve-resolve',
+      type: 'approve',
+      selectorPath: 'hub:allow',
+      approvalId: 'ap-9',
+    });
+
+    assert.deepEqual(seen, ['ap-9']);
+    assert.deepEqual(calls, [{ opts: { approvalId: 'ap-9', interaction } }]);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('passes approvalId and interaction to reject', async () => {
+    const calls: Array<{ selectorPath: string; opts?: unknown }> = [];
+    const executor = {
+      reject: async (
+        commandId: string,
+        selectorPath: string,
+        opts?: unknown,
+      ): Promise<CommandResult> => {
+        calls.push({ selectorPath, opts });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:reject', {
+      commandId: 'h-reject',
+      type: 'reject',
+      selectorPath: 'hub:deny',
+      approvalId: 'ap-2',
+      interaction,
+    });
+
+    assert.deepEqual(calls, [{ selectorPath: 'hub:deny', opts: { approvalId: 'ap-2', interaction } }]);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('passes approvalId and interaction to approveAll', async () => {
+    const calls: Array<{ selectorPath?: string; opts?: unknown }> = [];
+    const executor = {
+      approveAll: async (
+        commandId: string,
+        selectorPath?: string,
+        opts?: unknown,
+      ): Promise<CommandResult> => {
+        calls.push({ selectorPath, opts });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:approve_all', {
+      commandId: 'h-approve-all',
+      type: 'approve_all',
+      approvalId: 'ap-3',
+      interaction,
+    });
+
+    assert.deepEqual(calls, [{ selectorPath: undefined, opts: { approvalId: 'ap-3', interaction } }]);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('passes interaction and answers to clickAction', async () => {
+    const calls: Array<{ selectorPath: string; label?: string; opts?: unknown }> = [];
+    const executor = {
+      clickAction: async (
+        commandId: string,
+        selectorPath: string,
+        label?: string,
+        opts?: unknown,
+      ): Promise<CommandResult> => {
+        calls.push({ selectorPath, label, opts });
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:click_action', {
+      commandId: 'h-action',
+      type: 'click_action',
+      actionLabel: 'Submit',
+      interaction: questionInteraction,
+      answers,
+    });
+
+    assert.deepEqual(calls, [{
+      selectorPath: '',
+      label: 'Submit',
+      opts: { interaction: questionInteraction, answers },
+    }]);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('returns unsupported for switch_window', async () => {
+    const executor = {} as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:switch_window', {
+      commandId: 'h-window',
+      type: 'switch_window',
+      windowId: 'hub',
+    });
+
+    assert.equal(results[0]?.ok, false);
+    assert.equal(results[0]?.error, 'unsupported');
+  });
+
+  it('creates a new chat without a cdpBridge', async () => {
+    const calls: string[] = [];
+    const executor = {
+      newChat: async (commandId: string): Promise<CommandResult> => {
+        calls.push('newChat');
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:new_chat', {
+      commandId: 'h-new',
+      type: 'new_chat',
+      windowId: 'hub',
+    });
+
+    assert.deepEqual(calls, ['newChat']);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('stops the conversation by composerId without a cdpBridge', async () => {
+    const calls: string[] = [];
+    const executor = {
+      switchTab: async (
+        commandId: string,
+        _title: string,
+        _selectorPath?: string,
+        opts?: { composerId?: string },
+      ): Promise<CommandResult> => {
+        calls.push(`tab:${opts?.composerId ?? ''}`);
+        return { commandId, ok: true };
+      },
+      stop: async (commandId: string): Promise<CommandResult> => {
+        calls.push('stop');
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
+
+    await bus.emit('command:stop', {
+      commandId: 'h-stop',
+      type: 'stop',
+      windowId: 'hub',
+      composerId: 'conv-1',
+    });
+
+    assert.deepEqual(calls, ['tab:conv-1', 'stop']);
+    assert.equal(results[0]?.ok, true);
+  });
+
+  it('passes explicit composerId to sendMessage and stop, skips switchTab when composerId is absent on empty Hub, and triggers refreshState after Hub mutations', async () => {
+    const calls: string[] = [];
+    let refreshes = 0;
+    const executor = {
+      switchTab: async (commandId: string, _t: string, _sp?: string, opts?: { composerId?: string }): Promise<CommandResult> => {
+        calls.push(`switch:${opts?.composerId ?? ''}`);
+        return { commandId, ok: true };
+      },
+      sendMessage: async (commandId: string, text: string, opts?: { composerId?: string }): Promise<CommandResult> => {
+        calls.push(`send:${opts?.composerId ?? 'none'}:${text}`);
+        return { commandId, ok: true };
+      },
+      stop: async (commandId: string, opts?: { composerId?: string }): Promise<CommandResult> => {
+        calls.push(`stop:${opts?.composerId ?? 'none'}`);
+        return { commandId, ok: true };
+      },
+      clickApproval: async (commandId: string): Promise<CommandResult> => {
+        calls.push('approve');
+        return { commandId, ok: true };
+      },
+    } as unknown as CommandExecutor;
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachCommandHandlers(bus.on, {
+      ...targetOf(executor, results, { bridge: false }),
+      refreshState: async () => {
+        refreshes += 1;
+      },
+    });
+
+    // Empty Hub send (windowId/tabTitle set, composerId absent): skips switchTab, calls sendMessage directly.
+    await bus.emit('command:send_message', {
+      commandId: 'h-empty-send',
+      type: 'send_message',
+      windowId: 'hub',
+      tabTitle: 'Antigravity Hub',
+      text: 'first message',
+    });
+    // Targeted send & stop pass composerId explicitly.
+    await bus.emit('command:send_message', {
+      commandId: 'h-targeted-send',
+      type: 'send_message',
+      windowId: 'hub',
+      composerId: 'conv-7',
+      text: 'hi',
+    });
+    await bus.emit('command:stop', {
+      commandId: 'h-targeted-stop',
+      type: 'stop',
+      windowId: 'hub',
+      composerId: 'conv-7',
+    });
+    await bus.emit('command:approve', {
+      commandId: 'h-targeted-approve',
+      type: 'approve',
+      interaction,
+    });
+
+    assert.deepEqual(calls, [
+      'send:none:first message',
+      'switch:conv-7',
+      'send:conv-7:hi',
+      'switch:conv-7',
+      'stop:conv-7',
+      'approve',
+    ]);
+    assert.equal(refreshes, 4);
+    assert.ok(results.every(r => r.ok));
   });
 });

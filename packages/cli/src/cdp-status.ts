@@ -41,6 +41,27 @@ export function formatCdpStatusLine(probe: ProbeResult, source: CdpEndpointSourc
 }
 
 /**
+ * Value column for the `antigravity` row in `lifeline status`.
+ *
+ * The Hub has no CDP endpoint: "installed" is the app bundle (or a live daemon
+ * file — see `cmdStatus`) and `daemon` is the `hub_<port>.json` discovery
+ * result. Deliberately **not** routed through `formatCdpStatusLine` /
+ * `probeStatusCdp` — probing a debug port here would report `down` on a
+ * perfectly healthy Hub. The `(not probed)` suffix keeps "the daemon file is
+ * there" from reading as "the local API answered".
+ */
+export function formatAntigravityHubStatus(
+  installed: boolean,
+  daemon: { httpsPort: number } | null,
+): string {
+  if (!installed)
+    return 'not installed';
+  if (!daemon)
+    return 'installed — daemon not running';
+  return `daemon up — local API :${daemon.httpsPort} (not probed)`;
+}
+
+/**
  * This machine is content-source only (current criterion is **platform**: Linux); do not probe CDP.
  *
  * Don't call it "no GUI": that was the old "not found in the app inventory" wording, which would label a non-standard install path as having no GUI,

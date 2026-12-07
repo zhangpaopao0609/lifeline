@@ -1,4 +1,4 @@
-import type { IdeDriver } from '../types.js';
+import type { CdpIdeDriver } from '../types.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { CODEBUDDY_TITLE_SUFFIXES } from '../../cdp/bridge.js';
@@ -33,7 +33,7 @@ import {
  * console gains no dead entry. The **disk adapter** is gated separately (data
  * directory shard), so a content-only machine can still answer `session:get`.
  */
-export const vscodeDriver: IdeDriver = {
+export const vscodeDriver: CdpIdeDriver = {
   kind: 'vscode',
 
   cdpUrlOf: config => config.vscodeCdpUrl,

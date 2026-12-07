@@ -8,7 +8,7 @@ import { visibleSlots } from '../lib/visible-slots';
 import { installCommand, setupCommand } from '../net/enroll';
 import { sendCommand, sendCommandAwaitResult } from '../net/socket';
 import { cliSourceLabel, cliStatusLabel, paletteCliEntries, sessionsOf, useCliStore } from '../store/cli';
-import { activeTabOf, useIdesStore } from '../store/ides';
+import { activeTabOf, isSyntheticComposerId, useIdesStore } from '../store/ides';
 import { useMachinesStore } from '../store/machines';
 import { useUiStore } from '../store/ui';
 
@@ -54,6 +54,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const finish = (fn: () => void) => () => { fn(); onClose(); };
 
   useEffect(() => {
+    if (selectedIde === 'antigravity')
+      return;
     void sendCommandAwaitResult('command:get_model_options', { ide: selectedIde })
       .then((r) => {
         const data = r.data as { options?: ModelOption[] } | undefined;
@@ -101,20 +103,23 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             ide: selectedIde,
             tabTitle: tab.title,
             windowId: wid,
+            ...(tab.composerId && !isSyntheticComposerId(tab.composerId) ? { composerId: tab.composerId } : {}),
             ...(tab.selectorPath ? { selectorPath: tab.selectorPath } : {}),
           });
         }),
       });
     }
 
-    for (const w of state?.windows ?? []) {
-      out.push({
-        id: `win:${w.id}`,
-        group: '窗口',
-        label: w.title || w.id,
-        hint: w.id === state?.activeWindowId ? '当前' : undefined,
-        run: finish(() => { showIde(selectedIde); sendCommand('command:switch_window', { ide: selectedIde, windowId: w.id }); }),
-      });
+    if (selectedIde !== 'antigravity') {
+      for (const w of state?.windows ?? []) {
+        out.push({
+          id: `win:${w.id}`,
+          group: '窗口',
+          label: w.title || w.id,
+          hint: w.id === state?.activeWindowId ? '当前' : undefined,
+          run: finish(() => { showIde(selectedIde); sendCommand('command:switch_window', { ide: selectedIde, windowId: w.id }); }),
+        });
+      }
     }
 
     visibleSlots(Object.keys(ides)).forEach((ide) => {
@@ -151,7 +156,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       });
     }
 
-    for (const opt of modelOptions ?? []) {
+    for (const opt of (selectedIde === 'antigravity' ? [] : modelOptions ?? [])) {
       out.push({
         id: `model:${opt.id}`,
         group: 'Model',

@@ -647,9 +647,12 @@ export class ContentLiveRuntime {
     // interleaves by flat_index (measured 2026-09-30: newest turns buried mid-session, tail stuck on
     // old messages). No baseline ⇒ project the whole session once; full is authoritative on the server.
     const hasBaseline = this.lastEmitted.has(sessionId);
+    const prevIndex = this.lastIndex.get(sessionId);
+    const indexIdsNow = new Set(index.map(h => h.messageId));
+    const indexShrunk = prevIndex !== undefined && prevIndex.some(h => !indexIdsNow.has(h.messageId));
     const sourceChanged = this.hasSourceChanged(sessionId);
     const wantFull
-      = sourceChanged || force === 'full' || force === 'patch-all' || !this.fullSent.has(sessionId) || !hasBaseline;
+      = sourceChanged || indexShrunk || force === 'full' || force === 'patch-all' || !this.fullSent.has(sessionId) || !hasBaseline;
 
     // Ownership needs the freshest index available here: an id not in it counts as
     // complete (never overlay a message we cannot vouch for).
@@ -776,7 +779,7 @@ export class ContentLiveRuntime {
     // (full was already global; renumbering it is an identity pass, one path only).
     messages = renumberFlatIndex(messages);
 
-    if (sourceChanged || (wantFull && force !== 'patch-all')) {
+    if (sourceChanged || indexShrunk || (wantFull && force !== 'patch-all')) {
       // full is a baseline reset: seq goes to 0, the web resets its checkpoint too.
       this.seqBySession.set(sessionId, 0);
       timingLog('content:full', {

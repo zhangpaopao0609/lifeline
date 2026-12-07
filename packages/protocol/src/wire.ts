@@ -6,7 +6,7 @@ import type { CliPermissionResponse, CliSource, CliTarget, CommandErrorCode } fr
  * the list elsewhere. Lives in wire.ts (with the types) rather than ide.ts, to avoid an ide.ts ↔ wire.ts
  * circular import.
  */
-export const IDE_KINDS = ['cursor', 'codebuddy', 'codebuddy-insiders', 'vscode'] as const;
+export const IDE_KINDS = ['cursor', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity'] as const;
 export type IdeKind = (typeof IDE_KINDS)[number];
 
 /**
@@ -261,10 +261,26 @@ export interface ApprovalAction {
   selectorPath: string;
 }
 
+/**
+ * Antigravity Hub interaction coordinates. Hub is an out-of-process transport, so a command
+ * addresses the pending interaction by ids rather than by a DOM selector path.
+ */
+export interface HubInteraction {
+  transport: 'hub';
+  conversationId: string;
+  trajectoryId: string;
+  stepIndex: number;
+  kind: 'permission' | 'run_command' | 'approval' | 'ask_question';
+  question?: string;
+  options?: Array<{ id: string; text: string }>;
+  multiSelect?: boolean;
+}
+
 export interface Approval {
   id: string;
   description: string;
   actions: ApprovalAction[];
+  interaction?: HubInteraction;
 }
 
 export interface ComposerQueueItem {
@@ -283,6 +299,8 @@ export interface QuestionnaireOption {
   isFreeform: boolean;
   selectorPath: string;
   selected?: boolean;
+  /** Hub's stable option id; absent on CDP-backed IDEs (they answer by letter/selector). */
+  optionId?: string;
 }
 
 export interface QuestionnaireQuestion {
@@ -308,6 +326,16 @@ export interface Questionnaire {
    */
   skipLabel?: string;
   continueLabel?: string;
+  interaction?: HubInteraction;
+}
+
+/** One question's answer in a multi-question Hub submission (all questions at once, not per option). */
+export interface QuestionAnswer {
+  question: string;
+  selectedOptionIds: string[];
+  isMultiSelect?: boolean;
+  writeInResponse?: string;
+  skipped?: boolean;
 }
 
 export interface RawElement {
@@ -581,6 +609,10 @@ export interface CommandPayload {
   actionType?: string;
   selectorPath?: string;
   actionLabel?: string;
+  /** Hub interaction being answered (absent for CDP-backed IDEs, which use selector paths). */
+  interaction?: HubInteraction;
+  /** Full multi-question Hub submission, one entry per question. */
+  answers?: QuestionAnswer[];
   composerId?: string;
   modeId?: string;
   permissionId?: PermissionModeId;

@@ -1010,4 +1010,40 @@ describe('ContentLiveRuntime online source switch (legacy -> jsonl)', () => {
     assert.equal(recSameSig.patch.length, 0);
     assert.equal(rtSameSig.watermarkSnapshot().s1.sourceKey, '0');
   });
+
+  it('forces an authoritative full reset when the session index shrinks (deleted/pruned steps)', () => {
+    let signal = 1;
+    let headers: MessageHeader[] = [
+      { messageId: 'm1', role: 'human', createdAt: 1, complete: true },
+      { messageId: 'm2', role: 'assistant', createdAt: 2, complete: true },
+      { messageId: 'm3', role: 'assistant', createdAt: 3, complete: true },
+    ];
+    let elements: ChatElement[] = [
+      { type: 'human', id: 'm1', flatIndex: 0, text: 'hi', mentions: [] },
+      { type: 'assistant', id: 'm2', flatIndex: 1, text: 'one' },
+      { type: 'assistant', id: 'm3', flatIndex: 2, text: 'two' },
+    ];
+    const stub = makeStubSource({
+      has: () => true,
+      changeSignal: () => signal,
+      readIndex: () => headers,
+      projectSession: () => elements,
+      bodySignal: () => `${headers.length}`,
+    });
+    const rec = recorder();
+    const rt = new ContentLiveRuntime(stub, rec.handlers);
+    rt.setActiveSession('s1');
+    rt.tick();
+    assert.equal(rec.full.length, 1);
+    assert.deepEqual(rec.full[0].messages.map(m => m.id), ['m1', 'm2', 'm3']);
+
+    // Hub prunes m3: index shrinks to 2 elements. Must send authoritative onSessionFull, not append/patch!
+    headers = headers.slice(0, 2);
+    elements = elements.slice(0, 2);
+    signal = 2;
+    rt.tick();
+    assert.equal(rec.full.length, 2);
+    assert.equal(rec.full[1].seq, 0);
+    assert.deepEqual(rec.full[1].messages.map(m => m.id), ['m1', 'm2']);
+  });
 });

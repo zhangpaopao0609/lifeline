@@ -79,6 +79,13 @@ export interface SelectorConfig {
  */
 export interface SendMessageOptions {
   preserveComposer?: boolean;
+  /** Explicit conversation id (used by Hub API slots to avoid relying on mutable active state). */
+  composerId?: string;
+}
+
+export interface StopOptions {
+  /** Explicit conversation id (used by Hub API slots to avoid relying on mutable active state). */
+  composerId?: string;
 }
 
 /** Loopback CDP + poll config for the local agent. Not a server config. */

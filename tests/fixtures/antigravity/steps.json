@@ -1,0 +1,295 @@
+{
+  "userInput": {
+    "type": "CORTEX_STEP_TYPE_USER_INPUT",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:23.626Z"
+    },
+    "userInput": {
+      "items": [
+        { "text": "hello" }
+      ]
+    }
+  },
+  "userInputIndexed": {
+    "idx": 7,
+    "type": "CORTEX_STEP_TYPE_USER_INPUT",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:23.626Z"
+    },
+    "userInput": {
+      "items": [
+        { "text": "indexed" }
+      ]
+    }
+  },
+  "plannerResponse": {
+    "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:24.000Z"
+    },
+    "plannerResponse": {
+      "response": "plain response",
+      "modifiedResponse": "edited response"
+    }
+  },
+  "runCommand": {
+    "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:25.000Z",
+      "toolCall": {
+        "id": "call_run_1",
+        "name": "run_command",
+        "argumentsJson": "{\"CommandLine\":\"echo hi\"}"
+      }
+    },
+    "runCommand": {
+      "commandLine": "echo hi",
+      "combinedOutput": {
+        "full": "hi\n"
+      },
+      "exitCode": 0
+    }
+  },
+  "viewFile": {
+    "type": "CORTEX_STEP_TYPE_VIEW_FILE",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:26.000Z",
+      "toolCall": {
+        "id": "call_view_1",
+        "name": "view_file",
+        "argumentsJson": "{\"AbsolutePath\":\"/home/dev/project/src/app.ts\"}"
+      }
+    },
+    "viewFile": {
+      "absolutePath": "/home/dev/project/src/app.ts",
+      "content": "export const answer = 42;\n"
+    }
+  },
+  "codeAction": {
+    "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+    "status": "CORTEX_STEP_STATUS_RUNNING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:27.000Z",
+      "toolCall": {
+        "id": "call_edit_1",
+        "name": "code_action"
+      }
+    },
+    "codeAction": {
+      "description": "Update app.ts",
+      "path": "/home/dev/project/src/app.ts",
+      "diff": "-const answer = 41;\n+const answer = 42;\n"
+    }
+  },
+  "searchWeb": {
+    "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+    "status": "CORTEX_STEP_STATUS_ERROR",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:28.000Z",
+      "toolCall": {
+        "id": "call_search_1",
+        "name": "search_web"
+      }
+    },
+    "searchWeb": {
+      "query": "how to map cascade steps",
+      "url": "https://example.com/docs"
+    }
+  },
+  "invokeSubagent": {
+    "type": "CORTEX_STEP_TYPE_INVOKE_SUBAGENT",
+    "status": "CORTEX_STEP_STATUS_CANCELLED",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:29.000Z",
+      "toolCall": {
+        "id": "call_subagent_1",
+        "name": "invoke_subagent"
+      }
+    },
+    "invokeSubagent": {
+      "subagentName": "researcher",
+      "description": "Find the Hub API shape"
+    }
+  },
+  "generic": {
+    "type": "CORTEX_STEP_TYPE_GENERIC",
+    "status": "CORTEX_STEP_STATUS_WAITING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:30.000Z",
+      "toolCall": {
+        "id": "call_generic_1",
+        "name": "grep_search"
+      }
+    },
+    "generic": {
+      "toolName": "grep_search",
+      "description": "Search the repository for mapSteps",
+      "argumentsJson": "{\"Query\":\"mapSteps\"}"
+    }
+  },
+  "systemMessage": {
+    "type": "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:31.000Z"
+    },
+    "systemMessage": {
+      "message": "internal bookkeeping"
+    }
+  },
+  "errorMessage": {
+    "type": "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+    "status": "CORTEX_STEP_STATUS_ERROR",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:32.000Z"
+    },
+    "errorMessage": {
+      "message": "Tool execution failed: permission denied",
+      "error": "permission denied"
+    }
+  },
+  "askQuestion": {
+    "type": "CORTEX_STEP_TYPE_ASK_QUESTION",
+    "status": "CORTEX_STEP_STATUS_WAITING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:33.000Z",
+      "sourceTrajectoryStepInfo": {
+        "trajectoryId": "traj-ask",
+        "stepIndex": 3,
+        "cascadeId": "conv-ask"
+      }
+    },
+    "requestedInteraction": {
+      "askQuestion": {
+        "questions": [
+          {
+            "question": "今天选 A 还是 B？",
+            "options": [
+              { "id": "1", "text": "A" },
+              { "id": "2", "text": "B" }
+            ],
+            "isMultiSelect": false
+          }
+        ]
+      }
+    }
+  },
+  "multiAskQuestion": {
+    "type": "CORTEX_STEP_TYPE_ASK_QUESTION",
+    "status": "CORTEX_STEP_STATUS_WAITING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:34.000Z",
+      "sourceTrajectoryStepInfo": {
+        "trajectoryId": "traj-multi",
+        "stepIndex": 5,
+        "cascadeId": "conv-multi"
+      }
+    },
+    "requestedInteraction": {
+      "askQuestion": {
+        "questions": [
+          {
+            "question": "今天选 A 还是 B？",
+            "options": [
+              { "id": "1", "text": "A" },
+              { "id": "2", "text": "B" }
+            ],
+            "isMultiSelect": false
+          },
+          {
+            "question": "语言偏好？可多选",
+            "options": [
+              { "id": "1", "text": "中文" },
+              { "id": "2", "text": "English" },
+              { "id": "3", "text": "双语" }
+            ],
+            "isMultiSelect": true
+          }
+        ]
+      }
+    }
+  },
+  "permissionWaiting": {
+    "type": "CORTEX_STEP_TYPE_GENERIC",
+    "status": "CORTEX_STEP_STATUS_WAITING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:35.000Z",
+      "sourceTrajectoryStepInfo": {
+        "trajectoryId": "traj-permission",
+        "stepIndex": 4,
+        "cascadeId": "conv-approvals"
+      }
+    },
+    "generic": {
+      "description": "Write access requested"
+    },
+    "requestedInteraction": {
+      "permission": {
+        "action_description": "Allow editing app.ts",
+        "reason": "The agent wants to modify a source file",
+        "resource": {
+          "displayName": "project"
+        }
+      }
+    }
+  },
+  "runCommandWaiting": {
+    "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+    "status": "CORTEX_STEP_STATUS_WAITING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:36.000Z",
+      "toolCall": {
+        "id": "call_wait_1",
+        "name": "run_command"
+      },
+      "sourceTrajectoryStepInfo": {
+        "trajectoryId": "traj-run",
+        "stepIndex": 6,
+        "cascadeId": "conv-approvals"
+      }
+    },
+    "runCommand": {
+      "commandLine": "echo antigravity-approval-test"
+    },
+    "requestedInteraction": {
+      "runCommand": {
+        "proposedCommandLine": "echo antigravity-approval-test"
+      }
+    }
+  },
+  "approvalWaiting": {
+    "type": "CORTEX_STEP_TYPE_GENERIC",
+    "status": "CORTEX_STEP_STATUS_WAITING",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:37.000Z",
+      "sourceTrajectoryStepInfo": {
+        "trajectoryId": "traj-approval",
+        "stepIndex": 8,
+        "cascadeId": "conv-approvals"
+      }
+    },
+    "generic": {
+      "description": "Plan approval requested"
+    },
+    "requestedInteraction": {
+      "approvalInteraction": {
+        "description": "Confirm the proposed plan"
+      }
+    }
+  },
+  "unknownType": {
+    "type": "CORTEX_STEP_TYPE_HOLOGRAM",
+    "status": "CORTEX_STEP_STATUS_DONE",
+    "metadata": {
+      "createdAt": "2026-12-03T14:53:38.000Z"
+    },
+    "hologram": {
+      "description": "Future tool"
+    }
+  }
+}

@@ -63,10 +63,14 @@ export interface SessionGetPayload {
   force?: boolean;
 }
 
-/** Agent explicitly answers "this machine does not have this session" (not on disk). Reused same-shape for server→web unavailable. */
+/** Agent explicitly answers "this machine does not have this session" (or cannot serve it). Reused same-shape for server→web unavailable. */
 export interface SessionMissingPayload {
   sessionId: string;
   ide?: IdeKind;
+  /** Optional reason so callers distinguish a deleted/remote session from an oversized or transiently unreachable Hub session. */
+  reason?: 'missing' | 'too_large' | 'unavailable';
+  /** Optional human-readable detail shown on the console card. */
+  message?: string;
 }
 
 export interface SessionBodyPayload {

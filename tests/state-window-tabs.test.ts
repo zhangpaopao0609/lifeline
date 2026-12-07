@@ -25,6 +25,13 @@ describe('mergeWindowChatTabs', () => {
     const next = [win('a', { chatTabs: [tab('New', 'a')] })];
     assert.equal(mergeWindowChatTabs(prev, next)[0].chatTabs?.[0].title, 'New');
   });
+
+  it('clears tabs when replaceEmptyTabs is set (authoritative Hub window)', () => {
+    const prev = [win('hub', { chatTabs: [tab('Last', 'hub')] })];
+    const next = [win('hub', { chatTabs: [] })];
+    assert.equal(mergeWindowChatTabs(prev, next)[0].chatTabs?.length, 1);
+    assert.deepEqual(mergeWindowChatTabs(prev, next, { replaceEmptyTabs: true })[0].chatTabs, []);
+  });
 });
 
 describe('StateManager window chatTabs', () => {

@@ -107,6 +107,25 @@ const cliPermissionResponseSchema = z.discriminatedUnion('outcome', [
   }).strict(),
 ]);
 
+const hubInteractionSchema = z.object({
+  transport: z.literal('hub'),
+  conversationId: z.string().min(1),
+  trajectoryId: z.string(),
+  stepIndex: z.number().int().nonnegative(),
+  kind: z.enum(['permission', 'run_command', 'approval', 'ask_question']),
+  question: z.string().optional(),
+  options: z.array(z.object({ id: z.string().min(1), text: z.string() })).max(64).optional(),
+  multiSelect: z.boolean().optional(),
+}).strict();
+
+const questionAnswerSchema = z.object({
+  question: z.string(),
+  selectedOptionIds: z.array(z.string().min(1)).max(64),
+  isMultiSelect: z.boolean().optional(),
+  writeInResponse: z.string().max(8192).optional(),
+  skipped: z.boolean().optional(),
+}).strict();
+
 export const commandPayloadSchema = z.object({
   commandId: z.string().min(1),
   type: z.string().optional(),
@@ -120,6 +139,10 @@ export const commandPayloadSchema = z.object({
   actionType: z.string().optional(),
   selectorPath: z.string().optional(),
   actionLabel: z.string().optional(),
+  /** Hub interaction coordinates: address the pending interaction by ids, not by DOM selector. */
+  interaction: hubInteractionSchema.optional(),
+  /** Full multi-question Hub submission (all questions at once). */
+  answers: z.array(questionAnswerSchema).max(32).optional(),
   composerId: z.string().optional(),
   modeId: z.string().optional(),
   permissionId: z.enum(PERMISSION_MODES).optional(),

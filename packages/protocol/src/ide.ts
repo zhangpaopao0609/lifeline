@@ -64,6 +64,7 @@ export const IDE_LABELS: Record<IdeKind, string> = {
   'codebuddy': 'CodeBuddy',
   'codebuddy-insiders': 'CodeBuddy Insiders',
   'vscode': 'VS Code',
+  'antigravity': 'Antigravity Hub',
 };
 
 export function emptyIdesState(): AgentIdesState {

@@ -19,6 +19,9 @@ const OUR_UA_TOKEN: Record<IdeKind, RegExp> = {
   'codebuddy': /CodeBuddy/i,
   'codebuddy-insiders': /CodeBuddy/i,
   'vscode': / Code\/\d/,
+  // Hub never talks CDP (hub-api only); this entry just satisfies the Record
+  // type. Keep it specific so it cannot classify another product as ours.
+  'antigravity': /Antigravity/i,
 };
 
 /**

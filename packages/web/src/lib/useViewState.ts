@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { sendCommand } from '../net/socket';
 import { sessionsOf, useCliStore } from '../store/cli';
-import { useIdesStore, viewedSessionIdOf } from '../store/ides';
+import { isSyntheticComposerId, useIdesStore, viewedSessionIdOf } from '../store/ides';
 import { useMachinesStore } from '../store/machines';
 import { useUiStore } from '../store/ui';
 import {
@@ -130,6 +130,7 @@ export function useViewState(): void {
       ide: target.ide,
       tabTitle: tab.title,
       windowId: tab.windowId || state.activeWindowId,
+      ...(tab.composerId && !isSyntheticComposerId(tab.composerId) ? { composerId: tab.composerId } : {}),
       ...(tab.selectorPath ? { selectorPath: tab.selectorPath } : {}),
     });
     pushToast(`已回到上次的会话：${tab.title || '（未命名）'}`);

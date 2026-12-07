@@ -1,6 +1,7 @@
+import type { HubInteraction, QuestionAnswer } from '@lifeline/protocol';
 import type { PasteFile } from '../../attach-files.js';
 import type { CdpClient } from '../../cdp/client.js';
-import type { CommandResult, PlanModelOption, SelectorConfig, SendMessageOptions, SwitchTabTarget } from '../../types.js';
+import type { CommandResult, PlanModelOption, SelectorConfig, SendMessageOptions, StopOptions, SwitchTabTarget } from '../../types.js';
 import type { WindowSessionTab } from '../../window-session.js';
 import { interpretPasteAttach, pasteAttachmentsExpression } from '../../attach-files.js';
 import { timingLog, timingPreview } from '../../timing-log.js';
@@ -945,6 +946,7 @@ export class CommandExecutor {
   async clickApproval(
     commandId: string,
     selectorPath: string,
+    _opts?: { approvalId?: string; interaction?: HubInteraction },
   ): Promise<CommandResult> {
     return this.withRetry(commandId, async (client) => {
       await client.click(selectorPath);
@@ -959,7 +961,11 @@ export class CommandExecutor {
    * by label never finds it — must click by path. Older clients (no
    * selectorPath) fall back to label search — keep backward compatible.
    */
-  async approveAll(commandId: string, selectorPath?: string): Promise<CommandResult> {
+  async approveAll(
+    commandId: string,
+    selectorPath?: string,
+    _opts?: { approvalId?: string; interaction?: HubInteraction },
+  ): Promise<CommandResult> {
     return this.withRetry(commandId, async (client) => {
       if (selectorPath) {
         await client.click(selectorPath);
@@ -980,6 +986,7 @@ export class CommandExecutor {
   async reject(
     commandId: string,
     selectorPath: string,
+    _opts?: { approvalId?: string; interaction?: HubInteraction },
   ): Promise<CommandResult> {
     return this.clickApproval(commandId, selectorPath);
   }
@@ -991,7 +998,7 @@ export class CommandExecutor {
    * and do not click the idle button. Not wrapped in `withRetry`: "not
    * generating" is not retryable; retries would only delay the failure ack by two seconds.
    */
-  async stop(commandId: string): Promise<CommandResult> {
+  async stop(commandId: string, _options?: StopOptions): Promise<CommandResult> {
     if (!this.client || !this.client.isConnected()) {
       return { commandId, ok: false, error: 'Not connected to Cursor' };
     }
@@ -1560,7 +1567,12 @@ export class CommandExecutor {
     return { commandId, ok: false, error: 'unsupported' };
   }
 
-  async clickAction(commandId: string, selectorPath: string, expectedLabel?: string): Promise<CommandResult> {
+  async clickAction(
+    commandId: string,
+    selectorPath: string,
+    expectedLabel?: string,
+    _opts?: { interaction?: HubInteraction; answers?: QuestionAnswer[] },
+  ): Promise<CommandResult> {
     return this.withRetry(commandId, async (client) => {
       if (expectedLabel === undefined) {
         await client.click(selectorPath);
