@@ -6,7 +6,12 @@ import type { HubContext, HubHeads } from './context.js';
 import type { MappedSteps } from './map.js';
 import { join } from 'node:path';
 import { mapSteps } from './map.js';
-import { hubConversationTitle, isHubSubagent } from './meta.js';
+import {
+  activeSubagentConversationIds,
+  hubConversationTitle,
+  isHubSubagent,
+  runningSubagentsByRoot,
+} from './meta.js';
 
 const NO_SNAPSHOT_DIR = '__no-snapshot__';
 
@@ -173,12 +178,25 @@ export class AntigravitySource implements ContentSource {
    */
   private projection(sessionId: string): ProjectionCache {
     const steps = this.requireSteps(sessionId);
-    if (this.cache !== null && this.cache.steps === steps && this.cache.sessionId === sessionId)
+    const runningSubagentIds = activeSubagentConversationIds(this.context.headsSnapshot());
+    const runningSubagentsKey = runningSubagentIds.size === 0 ? '' : [...runningSubagentIds].sort().join(',');
+    if (
+      this.cache !== null
+      && this.cache.steps === steps
+      && this.cache.sessionId === sessionId
+      && this.cache.runningSubagentsKey === runningSubagentsKey
+    ) {
       return this.cache;
+    }
     this.cache = {
       steps,
       sessionId,
-      mapped: mapSteps(steps, { conversationId: sessionId, includeProcess: this.includeProcess }),
+      runningSubagentsKey,
+      mapped: mapSteps(steps, {
+        conversationId: sessionId,
+        includeProcess: this.includeProcess,
+        runningSubagentIds,
+      }),
     };
     return this.cache;
   }
@@ -187,6 +205,7 @@ export class AntigravitySource implements ContentSource {
 interface ProjectionCache {
   steps: HubStep[];
   sessionId: string;
+  runningSubagentsKey: string;
   mapped: MappedSteps;
   sizes?: Map<string, number>;
   bodySignal?: string;
@@ -209,23 +228,24 @@ function buildMetas(heads: HubHeads): SessionMeta[] {
     else
       row.summary = summary;
   }
+  const subagentsByRoot = runningSubagentsByRoot(heads);
   const metas: SessionMeta[] = [];
   for (const [id, row] of rows) {
     if (isHubSubagent(id, row.conversation, row.summary))
       continue;
-    metas.push(metaOf(id, row));
+    metas.push(metaOf(id, row, subagentsByRoot.has(id)));
   }
   return metas;
 }
 
-function metaOf(id: string, row: HeadRow): SessionMeta {
+function metaOf(id: string, row: HeadRow, hasRunningSubagents: boolean): SessionMeta {
   const { conversation, summary } = row;
   return {
     ref: { ide: 'antigravity', workspaceId: '', sessionId: id },
     title: hubConversationTitle(conversation, summary),
     createdAt: parseTime(conversation?.metadata?.createTime ?? summary?.createdTime),
     lastUpdatedAt: parseTime(conversation?.state?.updateTime ?? summary?.lastModifiedTime),
-    status: statusOf(conversation?.state?.runState ?? summary?.status),
+    status: hasRunningSubagents ? 'generating' : statusOf(conversation?.state?.runState ?? summary?.status),
     messageCount: summary?.stepCount ?? 0,
     isArchived: false,
     isSubagent: false,

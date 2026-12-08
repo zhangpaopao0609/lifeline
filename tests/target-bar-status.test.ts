@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   AGENT_STATUS_TEXT,
+  backgroundStatusText,
   isTabUnread,
   targetBarStatusText,
 } from '../packages/web/src/store/ides.ts';
@@ -150,5 +151,27 @@ describe('isTabUnread', () => {
     assert.equal(isTabUnread(tab({ status: 'generating' })), false);
     assert.equal(isTabUnread(tab({ status: 'waiting_approval' })), false);
     assert.equal(isTabUnread(null), false);
+  });
+});
+
+describe('backgroundStatusText', () => {
+  it('prefers tab.backgroundLabel when present and falls back to 后台任务运行中', () => {
+    assert.equal(
+      backgroundStatusText(tab({ status: 'generating', backgroundRunning: true, backgroundLabel: '子 Agent 运行中 · Researcher' })),
+      '子 Agent 运行中 · Researcher',
+    );
+    assert.equal(
+      backgroundStatusText(tab({ status: 'generating', backgroundRunning: true, backgroundLabel: '2 个子 Agent 运行中' })),
+      '2 个子 Agent 运行中',
+    );
+    assert.equal(
+      backgroundStatusText(tab({ status: 'generating', backgroundRunning: true })),
+      '后台任务运行中',
+    );
+    assert.equal(
+      backgroundStatusText(tab({ status: 'generating', backgroundRunning: true, backgroundLabel: '   ' })),
+      '后台任务运行中',
+    );
+    assert.equal(backgroundStatusText(null), '后台任务运行中');
   });
 });

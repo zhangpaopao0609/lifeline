@@ -3,6 +3,7 @@ import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { ideSubject, ideTitle } from '../lib/ide-label';
 import {
   activeTabOf,
+  backgroundStatusText,
   isActiveSessionWorking,
   isTabUnread,
   targetBarStatusText,
@@ -43,7 +44,7 @@ export function TargetBar() {
         : 'bg-[var(--ok)]';
   // Copy follows the spinner (see targetBarStatusText: global idle must not cover row-level "running" and "finished unread").
   const statusText = backgroundRunning
-    ? '后台任务运行中'
+    ? backgroundStatusText(tab)
     : selectedIde === 'antigravity' && state?.connected === false
       ? '未连接'
       // Status sentences name the process we would quit/reopen, not the slot label.
@@ -80,9 +81,9 @@ export function TargetBar() {
             </span>
           )
         : state && (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[length:var(--text-chrome)] text-[var(--text-secondary)]">
-            <span className={`dot ${running || live || backgroundRunning ? 'live-dot-pulse' : ''} ${statusTone}`} />
-            {statusText}
+          <span className="inline-flex max-w-[50%] shrink-0 items-center gap-1.5 text-[length:var(--text-chrome)] text-[var(--text-secondary)]">
+            <span className={`dot shrink-0 ${running || live || backgroundRunning ? 'live-dot-pulse' : ''} ${statusTone}`} />
+            <span className="truncate" title={statusText}>{statusText}</span>
           </span>
         )}
     </div>

@@ -7,7 +7,13 @@ import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyCursorState } from '../../types.js';
 import { mapSteps } from './map.js';
-import { hubConversationTitle, isHubSubagent } from './meta.js';
+import {
+  formatBackgroundSubagentText,
+  hubConversationTitle,
+  isHubRunningStatus,
+  isHubSubagent,
+  runningSubagentsByRoot,
+} from './meta.js';
 import { lastModelIdFromSteps } from './model-catalog.js';
 import { buildPermissionInfo, normalizePreset } from './permissions.js';
 
@@ -27,7 +33,6 @@ const HUB_WORKSPACE_PREFIX = 'hub:ws:';
 const OUTSIDE_OF_PROJECT = 'outside-of-project';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const RUNNING_STATES = new Set(['RUN_STATE_RUNNING', 'CASCADE_RUN_STATUS_RUNNING']);
 const IDLE_STATES = new Set(['RUN_STATE_IDLE', 'CASCADE_RUN_STATUS_IDLE']);
 
 const SYSTEM_STEP = 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE';
@@ -609,7 +614,7 @@ export class HubPoller {
   }
 }
 
-/** First RUNNING top-level conversation, else the first top-level row of the page; dropped and subagent ids are skipped. */
+/** First RUNNING top-level conversation, else first with a running subagent, else the first top-level row; dropped and subagent ids are skipped. */
 function defaultActive(heads: HubHeads | null, dropped: string | null): string | null {
   if (heads === null)
     return null;
@@ -625,6 +630,20 @@ function defaultActive(heads: HubHeads | null, dropped: string | null): string |
   for (const [id, summary] of Object.entries(heads.summaries)) {
     if (id !== dropped && !page.has(id) && !isHubSubagent(id, undefined, summary) && isRunning(summary.status))
       return id;
+  }
+
+  const subagentsByRoot = runningSubagentsByRoot(heads);
+  if (subagentsByRoot.size > 0) {
+    for (const conversation of heads.conversations) {
+      if (conversation.id === dropped || isHubSubagent(conversation.id, conversation, heads.summaries[conversation.id]))
+        continue;
+      if (subagentsByRoot.has(conversation.id))
+        return conversation.id;
+    }
+    for (const [id, summary] of Object.entries(heads.summaries)) {
+      if (id !== dropped && !page.has(id) && !isHubSubagent(id, undefined, summary) && subagentsByRoot.has(id))
+        return id;
+    }
   }
 
   const firstRoot = heads.conversations.find(
@@ -698,6 +717,7 @@ function buildProjectWindows(
     }
   }
 
+  const subagentsByRoot = runningSubagentsByRoot(heads);
   const buckets = new Map<string, WindowBucket>();
   let activeWindowId: string | null = null;
 
@@ -741,15 +761,22 @@ function buildProjectWindows(
     }
 
     const runState = row.conversation?.state?.runState ?? row.summary?.status;
+    const ownRunning = isRunning(runState);
+    const runningSubs = subagentsByRoot.get(id);
+    const hasRunningSubagents = runningSubs !== undefined && runningSubs.length > 0;
+    const backgroundRunning = !ownRunning && hasRunningSubagents;
+    const backgroundLabel = backgroundRunning ? formatBackgroundSubagentText(runningSubs) : undefined;
     const isActive = id === active;
     bucket.tabs.push({
       composerId: id,
       title: hubConversationTitle(row.conversation, row.summary),
       isActive,
-      status: tabStatus(runState),
+      status: ownRunning || hasRunningSubagents ? 'generating' : tabStatus(runState),
       selectorPath: '',
       windowId,
       isDraft: isActive && isConfirmedEmpty(id),
+      ...(backgroundRunning ? { backgroundRunning: true } : {}),
+      ...(backgroundLabel !== undefined ? { backgroundLabel } : {}),
     });
     if (isActive)
       activeWindowId = windowId;
@@ -899,7 +926,7 @@ function tabStatus(runState: string | undefined): string {
 }
 
 function isRunning(runState: string | undefined): boolean {
-  return runState !== undefined && RUNNING_STATES.has(runState);
+  return isHubRunningStatus(runState);
 }
 
 function isIdle(runState: string | undefined): boolean {

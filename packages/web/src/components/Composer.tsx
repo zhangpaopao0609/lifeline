@@ -17,7 +17,7 @@ import {
   useCliStore,
   writeComposerDraft,
 } from '../store/cli';
-import { activeTabOf, isActiveSessionWorking, isDraftTab, sendTargetOf, useIdesStore } from '../store/ides';
+import { activeTabOf, backgroundStatusText, isActiveSessionWorking, isDraftTab, sendTargetOf, useIdesStore } from '../store/ides';
 import { useMachinesStore } from '../store/machines';
 import { useSessionsStore } from '../store/sessions';
 import { useUiStore } from '../store/ui';
@@ -281,7 +281,7 @@ function IdeComposer() {
           : working && isHub
             ? '会话进行中，可输入追加消息…'
             : backgroundRunning
-              ? '后台任务运行中，可继续发送'
+              ? `${backgroundStatusText(tab)}，可继续发送`
               : !state
                   ? '该 IDE 无状态'
                   : cdpIssue

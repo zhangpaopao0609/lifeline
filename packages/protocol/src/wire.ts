@@ -205,6 +205,12 @@ export interface ChatTab {
    * T+6.5min with zero visible progress in between).
    */
   backgroundRunning?: boolean;
+  /**
+   * Optional human-readable status copy for a `backgroundRunning` tab (e.g.
+   * Antigravity Hub running subagent role/count: "子 Agent 运行中 · Researcher"
+   * or "2 个子 Agent 运行中"). Older web clients ignore it and keep "后台任务运行中".
+   */
+  backgroundLabel?: string;
 }
 
 export type WindowKind = 'project' | 'agents';

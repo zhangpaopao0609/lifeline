@@ -62,6 +62,41 @@ describe('cursor activity summary', () => {
     assert.equal(summary.action, 'Ran');
     assert.equal(summary.details, '2 commands');
   });
+
+  it('labels subagent-only groups as Running / Ran and surfaces single subagent summaryText', () => {
+    const runningSingle = activitySummary([
+      tool('s1', 'invoke_subagent', {
+        status: 'loading',
+        action: 'Subagent',
+        summaryText: 'Code Reviewer (research)',
+      }),
+    ]);
+    assert.equal(runningSingle.action, 'Running');
+    assert.equal(runningSingle.details, '1 agent · Code Reviewer (research)');
+
+    const doneSingle = activitySummary([
+      tool('s1', 'invoke_subagent', {
+        status: 'completed',
+        action: 'Subagent',
+        summaryText: 'Code Reviewer (research)',
+      }),
+    ]);
+    assert.equal(doneSingle.action, 'Ran');
+    assert.equal(doneSingle.details, '1 agent · Code Reviewer (research)');
+
+    const bareSingle = activitySummary([
+      tool('s1', 'task_v2', { status: 'loading', action: 'Subagent task' }),
+    ]);
+    assert.equal(bareSingle.action, 'Running');
+    assert.equal(bareSingle.details, '1 agent');
+
+    const multi = activitySummary([
+      tool('s1', 'invoke_subagent', { status: 'loading', summaryText: 'A' }),
+      tool('s2', 'invoke_subagent', { status: 'completed', summaryText: 'B' }),
+    ]);
+    assert.equal(multi.action, 'Running');
+    assert.equal(multi.details, '2 agents');
+  });
 });
 
 describe('worked-for fold', () => {

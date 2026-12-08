@@ -98,10 +98,15 @@ interface MappedQuestion extends QuestionnaireQuestion {
  */
 export function mapSteps(
   steps: HubStep[],
-  opts?: { conversationId?: string; includeProcess?: boolean },
+  opts?: {
+    conversationId?: string;
+    includeProcess?: boolean;
+    runningSubagentIds?: ReadonlySet<string>;
+  },
 ): MappedSteps {
   const conversationId = opts?.conversationId ?? '';
   const includeProcess = opts?.includeProcess !== false;
+  const runningSubagentIds = opts?.runningSubagentIds;
   const indices = resolveStepIndices(steps);
   const headers: MessageHeader[] = [];
   const messages: ChatElement[] = [];
@@ -135,14 +140,19 @@ export function mapSteps(
     const idx = indices[arrayIndex];
     const createdAt = parseCreatedAt(step);
 
-    const push = (element: ChatElement, role: MessageHeader['role'], preview: string): void => {
+    const push = (
+      element: ChatElement,
+      role: MessageHeader['role'],
+      preview: string,
+      complete = step.status !== STATUS_WAITING && step.status !== STATUS_RUNNING,
+    ): void => {
       messages.push(element);
       headers.push({
         messageId: element.id,
         role,
         createdAt: createdAt ?? 0,
         ...(preview ? { preview: preview.slice(0, safeCut(preview, PREVIEW_MAX_CHARS)) } : {}),
-        complete: step.status !== STATUS_WAITING && step.status !== STATUS_RUNNING,
+        complete,
       });
     };
 
@@ -275,12 +285,15 @@ export function mapSteps(
         const diffInfo = extractDiffBlock(payload, filename);
         const details = truncate(toolDetails(step.type, payload), TOOL_DETAILS_MAX_CHARS);
         const summaryText = toolSummary(step.type, payload, toolName, filename);
+        const status = isSubagentStepRunning(step.type, step.status, payload, runningSubagentIds)
+          ? 'loading'
+          : mapToolStatus(step.status);
         const element: ToolCallElement = {
           type: 'tool',
           id: toolCallId,
           flatIndex: idx,
           toolCallId,
-          status: mapToolStatus(step.status),
+          status,
           action: toolAction(step.type, filename),
           details,
           ...(toolName ? { toolName } : {}),
@@ -295,7 +308,7 @@ export function mapSteps(
             : {}),
           ...createdAtField(createdAt),
         };
-        push(element, 'tool', summaryText || filename || details || element.action);
+        push(element, 'tool', summaryText || filename || details || element.action, status !== 'loading');
         break;
       }
     }
@@ -562,6 +575,14 @@ function toolSummary(
       break;
     case 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT':
     case 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT': {
+      const subagents = extractInvokeSubagents(payload);
+      if (subagents.length > 0) {
+        const labels = subagents
+          .map(item => item.label ?? firstLine(item.prompt))
+          .filter((item): item is string => typeof item === 'string' && item.length > 0);
+        raw = labels.length > 0 ? labels.join(', ') : undefined;
+        break;
+      }
       const subName = stringField(payload, ['subagentName', 'subagent_name', 'name']);
       const desc = stringField(payload, ['description', 'task', 'taskName', 'prompt']);
       raw = subName && desc ? `${subName}: ${desc}` : (desc ?? subName);
@@ -602,8 +623,22 @@ function toolDetails(type: string, payload: Record<string, any> | null): string 
       return [query, url].filter((part): part is string => typeof part === 'string' && part.length > 0).join('\n');
     }
     case 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT':
-    case 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT':
+    case 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT': {
+      const subagents = extractInvokeSubagents(payload);
+      if (subagents.length === 1)
+        return subagents[0].prompt ?? subagents[0].label ?? '';
+      if (subagents.length > 1) {
+        return subagents
+          .map((item) => {
+            if (item.label && item.prompt)
+              return `${item.label}\n${item.prompt}`;
+            return item.prompt ?? item.label ?? '';
+          })
+          .filter(part => part.length > 0)
+          .join('\n\n');
+      }
       return stringField(payload, ['description', 'task', 'taskName', 'prompt', 'subagentName', 'name']) ?? '';
+    }
     case 'CORTEX_STEP_TYPE_GENERIC':
       return stringField(payload, ['description', 'summary', 'title', 'toolName', 'name'])
         ?? stringField(payload, ['argumentsJson', 'arguments_json'])
@@ -780,6 +815,82 @@ function stringifyDetails(value: unknown): string {
   catch {
     return '';
   }
+}
+
+interface ParsedSubagentSpec {
+  label?: string;
+  prompt?: string;
+}
+
+function extractInvokeSubagents(payload: Record<string, any> | null): ParsedSubagentSpec[] {
+  const list = Array.isArray(payload?.subagents) ? payload.subagents : [];
+  const parsed: ParsedSubagentSpec[] = [];
+  for (const raw of list) {
+    const rec = asRecord(raw);
+    if (!rec)
+      continue;
+    const role = stringField(rec, ['role'])?.trim();
+    const typeName = stringField(rec, ['typeName', 'type_name'])?.trim();
+    const prompt = stringField(rec, ['initialPrompt', 'initial_prompt', 'prompt', 'task', 'description']);
+    let label: string | undefined;
+    if (role && typeName && role.toLowerCase() !== typeName.toLowerCase())
+      label = `${role} (${typeName})`;
+    else
+      label = role || typeName || undefined;
+    parsed.push({
+      ...(label ? { label } : {}),
+      ...(prompt ? { prompt } : {}),
+    });
+  }
+  return parsed;
+}
+
+function extractSubagentChildIds(payload: Record<string, any> | null): string[] {
+  if (!payload)
+    return [];
+  const ids: string[] = [];
+  const pushId = (rec: Record<string, any> | null): void => {
+    const id = stringField(rec, [
+      'conversationId',
+      'conversation_id',
+      'subagentConversationId',
+      'subagent_conversation_id',
+    ])?.trim();
+    if (id)
+      ids.push(id);
+  };
+  if (Array.isArray(payload.results)) {
+    for (const entry of payload.results)
+      pushId(asRecord(entry));
+  }
+  pushId(asRecord(payload.result));
+  pushId(payload);
+  return ids;
+}
+
+function isSubagentStepRunning(
+  type: string,
+  status: string | undefined,
+  payload: Record<string, any> | null,
+  runningSubagentIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (
+    (type !== 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' && type !== 'CORTEX_STEP_TYPE_BROWSER_SUBAGENT')
+    || runningSubagentIds === undefined
+    || runningSubagentIds.size === 0
+  ) {
+    return false;
+  }
+  if (status === 'CORTEX_STEP_STATUS_ERROR' || status === 'CORTEX_STEP_STATUS_CANCELLED')
+    return false;
+  return extractSubagentChildIds(payload).some(id => runningSubagentIds.has(id));
+}
+
+function firstLine(value: string | undefined): string | undefined {
+  if (typeof value !== 'string')
+    return undefined;
+  const line = value.split(/\r?\n/, 1)[0]?.trim();
+  return line && line.length > 0 ? line : undefined;
 }
 
 function truncate(value: string, max: number): string {

@@ -189,6 +189,53 @@ describe('AntigravitySource.listSessions', () => {
     ]);
   });
 
+  it('marks a root session meta as generating while a descendant subagent trajectory is running', () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('root-1', {
+          annotations: { title: 'Root' },
+          state: { runState: 'RUN_STATE_IDLE' },
+          metadata: { rootConversationId: 'root-1' },
+        }),
+      ], {
+        'root-1': { stepCount: 10, status: 'CASCADE_RUN_STATUS_IDLE' },
+        'sub-1': {
+          stepCount: 3,
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          trajectoryMetadata: {
+            nestingDepth: 1,
+            parentConversationId: 'root-1',
+            rootConversationId: 'root-1',
+          },
+        },
+      }),
+    });
+    const source = new AntigravitySource(context);
+    const runningSignal = source.indexSignal();
+    assert.equal(source.listSessions()[0]?.status, 'generating');
+
+    state.heads = heads([
+      conversation('root-1', {
+        annotations: { title: 'Root' },
+        state: { runState: 'RUN_STATE_IDLE' },
+        metadata: { rootConversationId: 'root-1' },
+      }),
+    ], {
+      'root-1': { stepCount: 10, status: 'CASCADE_RUN_STATUS_IDLE' },
+      'sub-1': {
+        stepCount: 5,
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        trajectoryMetadata: {
+          nestingDepth: 1,
+          parentConversationId: 'root-1',
+          rootConversationId: 'root-1',
+        },
+      },
+    });
+    assert.equal(source.listSessions()[0]?.status, 'idle');
+    assert.notEqual(source.indexSignal(), runningSignal);
+  });
+
   it('maps CASCADE_RUN_STATUS_* from summary-only sessions', () => {
     const { context } = createFakeContext({
       heads: heads([], {
@@ -581,5 +628,64 @@ describe('AntigravitySource sync contract', () => {
     const fromDriverTrue = antigravityDriver.openDiskAdapter({ includeProcess: true });
     assert.ok(fromDriverFalse?.sessionSourceKey?.('c1').endsWith(':no-process'));
     assert.equal(fromDriverTrue?.sessionSourceKey?.('c1').endsWith(':no-process'), false);
+  });
+
+  it('reprojects INVOKE_SUBAGENT status when child trajectory flips RUNNING -> IDLE even with unchanged steps reference', () => {
+    const sharedSteps: HubStep[] = [
+      userStep('investigate'),
+      {
+        type: 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        idx: 1,
+        metadata: { toolCall: { id: 'call_sub_1', name: 'invoke_subagent' } },
+        invokeSubagent: {
+          subagents: [{ typeName: 'research', role: 'Code Reviewer', initialPrompt: 'Review diff' }],
+          results: [{ conversationId: 'sub-1' }],
+        },
+      },
+      plannerStep('waiting for reviewer'),
+    ];
+    const { context, state } = createFakeContext({
+      heads: heads([conversation('root-1', { state: { runState: 'RUN_STATE_IDLE' } })], {
+        'root-1': { status: 'CASCADE_RUN_STATUS_IDLE' },
+        'sub-1': {
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          trajectoryMetadata: {
+            parentConversationId: 'root-1',
+            rootConversationId: 'root-1',
+            nestingDepth: 1,
+          },
+        },
+      }),
+    });
+    state.steps.set('root-1', sharedSteps);
+    const source = new AntigravitySource(context);
+
+    const runningMsgs = source.projectSession('root-1');
+    const runningTool = runningMsgs.find(m => m.id === 'call_sub_1');
+    assert.equal(runningTool?.type === 'tool' ? runningTool.status : undefined, 'loading');
+    assert.equal(source.readIndex('root-1').find(h => h.messageId === 'call_sub_1')?.complete, false);
+    const runningSize = source.bubbleSizes('root-1').get('call_sub_1');
+    const runningBodySig = source.sessionBodySignal('root-1');
+
+    // Subagent finishes while parent steps array reference is unchanged.
+    state.heads = heads([conversation('root-1', { state: { runState: 'RUN_STATE_IDLE' } })], {
+      'root-1': { status: 'CASCADE_RUN_STATUS_IDLE' },
+      'sub-1': {
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        trajectoryMetadata: {
+          parentConversationId: 'root-1',
+          rootConversationId: 'root-1',
+          nestingDepth: 1,
+        },
+      },
+    });
+
+    const doneMsgs = source.projectSession('root-1');
+    const doneTool = doneMsgs.find(m => m.id === 'call_sub_1');
+    assert.equal(doneTool?.type === 'tool' ? doneTool.status : undefined, 'completed');
+    assert.equal(source.readIndex('root-1').find(h => h.messageId === 'call_sub_1')?.complete, true);
+    assert.notEqual(source.bubbleSizes('root-1').get('call_sub_1'), runningSize);
+    assert.notEqual(source.sessionBodySignal('root-1'), runningBodySig);
   });
 });

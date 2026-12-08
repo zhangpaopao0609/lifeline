@@ -364,6 +364,128 @@ describe('HubPoller chat tabs', () => {
     assert.equal(wins[0].title, 'my-awesome-skills');
     assert.deepEqual(wins[0].chatTabs?.map(t => t.composerId), ['root-1']);
   });
+
+  it('surfaces running descendant subagents as backgroundRunning tabs with role/count labels and clears on completion', async () => {
+    const { context, state } = createFakeContext({
+      daemon: daemon(),
+      heads: heads([
+        conversation('root-1', {
+          annotations: { title: 'Main Task' },
+          state: { runState: 'RUN_STATE_IDLE' },
+          metadata: { projectId: 'proj-1', rootConversationId: 'root-1' },
+        }),
+        conversation('root-other', {
+          annotations: { title: 'Other Project' },
+          state: { runState: 'RUN_STATE_IDLE' },
+          metadata: { projectId: 'proj-2', rootConversationId: 'root-other' },
+        }),
+      ], {
+        'root-1': { status: 'CASCADE_RUN_STATUS_IDLE' },
+        'root-other': { status: 'CASCADE_RUN_STATUS_IDLE' },
+        'sub-1': {
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          trajectoryMetadata: {
+            projectId: 'proj-1',
+            parentConversationId: 'root-1',
+            rootConversationId: 'root-1',
+            nestingDepth: 1,
+            subagentSpec: { typeName: 'research', role: 'Code Reviewer' },
+          },
+        },
+        'sub-other': {
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          trajectoryMetadata: {
+            projectId: 'proj-2',
+            parentConversationId: 'root-other',
+            rootConversationId: 'root-other',
+            nestingDepth: 1,
+            subagentSpec: { typeName: 'research', role: 'Background Helper' },
+          },
+        },
+      }),
+    });
+    state.steps.set('root-1', [userStep('hello'), plannerStep('dispatched')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce('root-1');
+    const activeTab = poller.state().chatTabs.find(t => t.composerId === 'root-1');
+    assert.equal(activeTab?.status, 'generating');
+    assert.equal(activeTab?.backgroundRunning, true);
+    assert.equal(activeTab?.backgroundLabel, '子 Agent 运行中 · Code Reviewer');
+    assert.equal(poller.state().agentStatus, 'idle');
+
+    // Non-active project windows also show their running-subagent tabs as generating.
+    const otherTab = poller.windows()
+      .flatMap(w => w.chatTabs ?? [])
+      .find(t => t.composerId === 'root-other');
+    assert.equal(otherTab?.status, 'generating');
+    assert.equal(otherTab?.backgroundRunning, true);
+    assert.equal(otherTab?.backgroundLabel, '子 Agent 运行中 · Background Helper');
+
+    // Two concurrent running subagents summarize by count.
+    state.heads = heads([
+      conversation('root-1', {
+        annotations: { title: 'Main Task' },
+        state: { runState: 'RUN_STATE_IDLE' },
+        metadata: { projectId: 'proj-1', rootConversationId: 'root-1' },
+      }),
+    ], {
+      'root-1': { status: 'CASCADE_RUN_STATUS_IDLE' },
+      'sub-1': {
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        trajectoryMetadata: { parentConversationId: 'root-1', rootConversationId: 'root-1', nestingDepth: 1, subagentSpec: { role: 'Code Reviewer' } },
+      },
+      'sub-2': {
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        trajectoryMetadata: { parentConversationId: 'root-1', rootConversationId: 'root-1', nestingDepth: 1, subagentSpec: { role: 'Test Runner' } },
+      },
+    });
+    await poller.pollOnce('root-1');
+    const multiTab = poller.state().chatTabs.find(t => t.composerId === 'root-1');
+    assert.equal(multiTab?.status, 'generating');
+    assert.equal(multiTab?.backgroundRunning, true);
+    assert.equal(multiTab?.backgroundLabel, '2 个子 Agent 运行中');
+
+    // When the parent itself is RUNNING, it is directly running (not background-only).
+    state.heads = heads([
+      conversation('root-1', {
+        annotations: { title: 'Main Task' },
+        state: { runState: 'RUN_STATE_RUNNING' },
+        metadata: { projectId: 'proj-1', rootConversationId: 'root-1' },
+      }),
+    ], {
+      'root-1': { status: 'CASCADE_RUN_STATUS_RUNNING' },
+      'sub-1': {
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        trajectoryMetadata: { parentConversationId: 'root-1', rootConversationId: 'root-1', nestingDepth: 1, subagentSpec: { role: 'Code Reviewer' } },
+      },
+    });
+    await poller.pollOnce('root-1');
+    const ownRunningTab = poller.state().chatTabs.find(t => t.composerId === 'root-1');
+    assert.equal(ownRunningTab?.status, 'generating');
+    assert.equal(ownRunningTab?.backgroundRunning, undefined);
+    assert.equal(ownRunningTab?.backgroundLabel, undefined);
+
+    // Once all subagents finish and parent is idle, tab returns to idle.
+    state.heads = heads([
+      conversation('root-1', {
+        annotations: { title: 'Main Task' },
+        state: { runState: 'RUN_STATE_IDLE' },
+        metadata: { projectId: 'proj-1', rootConversationId: 'root-1' },
+      }),
+    ], {
+      'root-1': { status: 'CASCADE_RUN_STATUS_IDLE' },
+      'sub-1': {
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        trajectoryMetadata: { parentConversationId: 'root-1', rootConversationId: 'root-1', nestingDepth: 1 },
+      },
+    });
+    await poller.pollOnce('root-1');
+    const doneTab = poller.state().chatTabs.find(t => t.composerId === 'root-1');
+    assert.equal(doneTab?.status, 'idle');
+    assert.equal(doneTab?.backgroundRunning, undefined);
+    assert.equal(doneTab?.backgroundLabel, undefined);
+  });
 });
 
 describe('HubPoller active selection', () => {
@@ -374,6 +496,31 @@ describe('HubPoller active selection', () => {
         conversation('conv-2', { state: { runState: 'RUN_STATE_RUNNING' } }),
         conversation('conv-3', { state: { runState: 'RUN_STATE_IDLE' } }),
       ]),
+    });
+    state.steps.set('conv-2', [userStep('hello')]);
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });
+
+    await poller.pollOnce();
+
+    assert.equal(poller.active(), 'conv-2');
+    assert.equal(poller.state().activeComposerId, 'conv-2');
+  });
+
+  it('defaults to a root conversation with a running subagent when no root itself is running', async () => {
+    const { context, state } = createFakeContext({
+      heads: heads([
+        conversation('conv-1', { state: { runState: 'RUN_STATE_IDLE' } }),
+        conversation('conv-2', { state: { runState: 'RUN_STATE_IDLE' } }),
+      ], {
+        'sub-of-2': {
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          trajectoryMetadata: {
+            parentConversationId: 'conv-2',
+            rootConversationId: 'conv-2',
+            nestingDepth: 1,
+          },
+        },
+      }),
     });
     state.steps.set('conv-2', [userStep('hello')]);
     const poller = new HubPoller({ context, runtime: createRuntime().runtime, now: () => 1 });

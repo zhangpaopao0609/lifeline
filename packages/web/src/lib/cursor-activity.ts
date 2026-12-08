@@ -150,6 +150,13 @@ export function activitySummary(items: ToolCallElement[]): ActivitySummary {
       details: plural(commands, 'command', 'commands'),
     };
   }
+  if (tasks > 0 && tasks === items.length) {
+    const singleSummary = tasks === 1 ? items[0]?.summaryText?.trim() : undefined;
+    return {
+      action: loading ? 'Running' : 'Ran',
+      details: singleSummary ? `1 agent · ${singleSummary}` : plural(tasks, 'agent', 'agents'),
+    };
+  }
 
   const explore: Part[] = [];
   if (dirs.length > 0)

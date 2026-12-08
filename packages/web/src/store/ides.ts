@@ -213,6 +213,12 @@ export function isTabUnread(tab: ChatTab | undefined | null): boolean {
   return tab?.status === 'unread';
 }
 
+/** Status copy for a row whose main turn is idle while background subagents run. */
+export function backgroundStatusText(tab: ChatTab | undefined | null): string {
+  const label = tab?.backgroundLabel?.trim();
+  return label || '后台任务运行中';
+}
+
 /** Status copy on the right of the top bar (shared by TargetBar and the status dot). */
 export const AGENT_STATUS_TEXT: Record<AgentStatus, string> = {
   idle: '空闲',

@@ -608,4 +608,80 @@ describe('mapSteps', () => {
     assert.equal(viewRow.action, 'Read /Users/dev/repo/SKILL.md');
     assert.equal(editRow.filename, '/Users/dev/repo/app.ts');
   });
+
+  it('extracts Hub invokeSubagent.subagents role/type/prompt and marks row loading while spawned subagent is running', () => {
+    const invokeStep: HubStep = {
+      type: 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 63,
+      metadata: {
+        createdAt: '2026-12-07T12:55:12.000Z',
+        toolCall: { id: 'call_sub_real', name: 'invoke_subagent' },
+      },
+      invokeSubagent: {
+        subagents: [
+          {
+            typeName: 'research',
+            role: 'Subagent Status Researcher',
+            initialPrompt: 'Investigate how Lifeline models subagents.',
+          },
+        ],
+        results: [
+          { conversationId: 'sub-live-1' },
+        ],
+      },
+    };
+    const multiInvoke: HubStep = {
+      type: 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      idx: 64,
+      metadata: { toolCall: { id: 'call_sub_multi', name: 'invoke_subagent' } },
+      invokeSubagent: {
+        subagents: [
+          { typeName: 'research', role: 'Research', initialPrompt: 'first task' },
+          { typeName: 'self', role: 'Builder', initialPrompt: 'second task' },
+        ],
+        results: [
+          { conversationId: 'sub-a' },
+          { conversationId: 'sub-b' },
+        ],
+      },
+    };
+    const failedInvoke: HubStep = {
+      ...invokeStep,
+      idx: 65,
+      status: 'CORTEX_STEP_STATUS_ERROR',
+      metadata: { toolCall: { id: 'call_sub_err', name: 'invoke_subagent' } },
+    };
+
+    const whileRunning = mapSteps([invokeStep, multiInvoke, failedInvoke], {
+      conversationId: 'root-1',
+      runningSubagentIds: new Set(['sub-live-1', 'sub-b']),
+    });
+    const [singleRow, multiRow, errRow] = whileRunning.messages as ToolCallElement[];
+    assert.equal(singleRow.status, 'loading');
+    assert.equal(whileRunning.headers[0].complete, false);
+    assert.equal(singleRow.summaryText, 'Subagent Status Researcher (research)');
+    assert.equal(singleRow.details, 'Investigate how Lifeline models subagents.');
+
+    assert.equal(multiRow.status, 'loading');
+    assert.equal(whileRunning.headers[1].complete, false);
+    assert.equal(multiRow.summaryText, 'Research, Builder (self)');
+    assert.ok(multiRow.details.includes('first task'));
+    assert.ok(multiRow.details.includes('second task'));
+
+    // Terminal error status is never overridden by runningSubagentIds.
+    assert.equal(errRow.status, 'error');
+    assert.equal(whileRunning.headers[2].complete, true);
+
+    const afterDone = mapSteps([invokeStep, multiInvoke], {
+      conversationId: 'root-1',
+      runningSubagentIds: new Set(),
+    });
+    const [doneSingle, doneMulti] = afterDone.messages as ToolCallElement[];
+    assert.equal(doneSingle.status, 'completed');
+    assert.equal(afterDone.headers[0].complete, true);
+    assert.equal(doneMulti.status, 'completed');
+    assert.equal(afterDone.headers[1].complete, true);
+  });
 });

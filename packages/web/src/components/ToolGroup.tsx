@@ -46,7 +46,10 @@ function ToolRow({ t }: { t: ToolCallElement }) {
   return (
     <div>
       <div className="mono flex items-center gap-2 py-0.5 text-[length:var(--text-chrome)] text-[var(--text-secondary)]">
-        <span className="dot-sm shrink-0" style={{ background: STATUS_DOT[t.status] }} />
+        <span
+          className={`dot-sm shrink-0 ${t.status === 'loading' ? 'live-dot-pulse' : ''}`}
+          style={{ background: STATUS_DOT[t.status] }}
+        />
         <span className="shrink-0">{t.action}</span>
         {showFilename && (
           <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[var(--text-primary)]">
@@ -100,6 +103,7 @@ function ToolRow({ t }: { t: ToolCallElement }) {
 export function ToolGroup({ items, ide }: { items: ToolCallElement[]; ide: IdeKind }) {
   const folded = ide === 'cursor' || ide === 'antigravity';
   const hasActions = items.some(t => (t.actions?.length ?? 0) > 0);
+  const hasLoading = items.some(t => t.status === 'loading');
   const [open, setOpen] = useState(hasActions);
   const selectedIde = useIdesStore(s => s.selectedIde);
   const summary = folded ? activitySummary(items) : null;
@@ -114,6 +118,9 @@ export function ToolGroup({ items, ide }: { items: ToolCallElement[]; ide: IdeKi
           onClick={() => setOpen(v => !v)}
           className="inline-flex max-w-full flex-wrap items-center gap-x-1 border-0 bg-transparent p-0 text-left text-[length:var(--text-chrome)]"
         >
+          {hasLoading && (
+            <span className="dot-sm live-dot-pulse mr-0.5 shrink-0 bg-[var(--accent)]" aria-hidden />
+          )}
           <span className="text-[var(--text-secondary)]">{summary.action}</span>
           {summary.details && <span className="text-[var(--text-weak)]">{summary.details}</span>}
           {summary.additions != null && summary.additions > 0 && (
