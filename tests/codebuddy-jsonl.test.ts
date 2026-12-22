@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { CODEBUDDY_JSONL_ROOT_DEFAULT, CodeBuddyJsonlAdapter } from '../packages/agent/src/sources/codebuddy-jsonl-adapter.js';
+import {
+  CODEBUDDY_JSONL_ROOT_DEFAULT,
+  CodeBuddyJsonlAdapter,
+  resolveConversationProviders,
+} from '../packages/agent/src/sources/codebuddy-jsonl-adapter.js';
 
 const SLUG = 'Users-me-proj';
 
@@ -381,6 +385,130 @@ describe('CodeBuddyJsonlAdapter — 会话所有权门槛 (hasOwnedSessions)', (
       rmSync(dbPath);
       assert.equal(a.listSessionHeads().length, 1, 'db 消失后沿用上次的归因表，而不是放行全部转录');
       assert.equal(a.hasOwnedSessions(), true);
+    }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('CodeBuddyJsonlAdapter — fork 会话与空 runtime_provider 归因', () => {
+  it('inherits runtime_provider across single-hop, multi-hop, and soft-deleted ancestor fork chains', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const root = makeRoot();
+    try {
+      for (const id of ['root-live', 'fork-1', 'fork-2', 'root-deleted', 'fork-of-deleted', 'fork-deleted'])
+        writeSession(root, id);
+
+      const dbPath = join(root, 'codebuddy.db');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE conversations (
+          id TEXT PRIMARY KEY,
+          runtime_provider TEXT,
+          fork_source_id TEXT,
+          deleted_at INTEGER,
+          updated_by TEXT
+        )
+      `);
+      const insert = db.prepare(
+        'INSERT INTO conversations (id, runtime_provider, fork_source_id, deleted_at, updated_by) VALUES (?, ?, ?, ?, ?)',
+      );
+      insert.run('root-live', 'cbc', null, null, 'ide-runtime');
+      insert.run('fork-1', null, 'root-live', null, 'ide-runtime');
+      insert.run('fork-2', null, 'fork-1', null, 'ide');
+      insert.run('root-deleted', 'cbc', null, 1700000000, 'ide-runtime');
+      insert.run('fork-of-deleted', null, 'root-deleted', null, 'ide-runtime');
+      insert.run('fork-deleted', null, 'root-live', 1700000100, 'ide-runtime');
+      db.close();
+
+      const a = new CodeBuddyJsonlAdapter(root, { providers: ['codebuddy-ide-4', 'cbc'], dbPath });
+      assert.equal(a.hasSession('root-live'), true);
+      assert.equal(a.hasSession('fork-1'), true, '单层 fork 必须继承父会话 runtime_provider');
+      assert.equal(a.hasSession('fork-2'), true, '多层嵌套 fork 必须递归继承根祖先 runtime_provider');
+      assert.equal(a.hasSession('fork-of-deleted'), true, '父会话被软删除时存活的 fork 仍应继承其 provider');
+      assert.equal(a.hasSession('root-deleted'), false, '软删除的祖先自身不得暴露');
+      assert.equal(a.hasSession('fork-deleted'), false, '软删除的 fork 自身不得暴露');
+      assert.deepEqual(
+        a.listSessionHeads().map(h => h.ref.sessionId).sort(),
+        ['fork-1', 'fork-2', 'fork-of-deleted', 'root-live'],
+      );
+      assert.equal(a.projectSession('fork-2').length, 2, 'fork 会话正文应正常投影');
+    }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('falls back to cbc for orphan forks and null-provider IDE rows without admitting cli or unattributed rows', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const root = makeRoot();
+    try {
+      for (const id of ['orphan-fork', 'ide-null', 'cli-root', 'fork-of-cli', 'import-null', 'no-db-cli'])
+        writeSession(root, id);
+
+      const dbPath = join(root, 'codebuddy.db');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE conversations (
+          id TEXT PRIMARY KEY,
+          runtime_provider TEXT,
+          fork_source_id TEXT,
+          deleted_at INTEGER,
+          updated_by TEXT
+        )
+      `);
+      const insert = db.prepare(
+        'INSERT INTO conversations (id, runtime_provider, fork_source_id, deleted_at, updated_by) VALUES (?, ?, ?, ?, ?)',
+      );
+      insert.run('orphan-fork', null, 'physically-removed-parent', null, 'ide-runtime');
+      insert.run('ide-null', null, null, null, 'ide');
+      insert.run('cli-root', 'cli', null, null, 'ide-runtime');
+      insert.run('fork-of-cli', null, 'cli-root', null, 'ide-runtime');
+      insert.run('import-null', null, null, null, 'ide-main-history-import');
+      db.close();
+
+      const a = new CodeBuddyJsonlAdapter(root, { providers: ['cbc'], dbPath });
+      assert.equal(a.hasSession('orphan-fork'), true, '祖先缺失的 IDE fork 应通过 updated_by 回退为 cbc');
+      assert.equal(a.hasSession('ide-null'), true, 'updated_by=ide 的空 provider 会话应回退为 cbc');
+      assert.equal(a.hasSession('cli-root'), false, '显式 cli provider 不得进入 IDE 槽');
+      assert.equal(a.hasSession('fork-of-cli'), false, 'cli 祖先的 fork 必须如实继承 cli 而非回退为 cbc');
+      assert.equal(a.hasSession('import-null'), false, '非 ide/ide-runtime 的空 provider 不得盲目回退');
+      assert.equal(a.hasSession('no-db-cli'), false, '无 DB 行的 CLI 转录仍须被过滤');
+    }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('handles fork cycles, blank providers, and minimal schemas safely', async () => {
+    const resolved = resolveConversationProviders([
+      { id: 'self-loop', runtime_provider: '   ', fork_source_id: 'self-loop', updated_by: null },
+      { id: 'cycle-a', runtime_provider: null, fork_source_id: 'cycle-b', updated_by: null },
+      { id: 'cycle-b', runtime_provider: null, fork_source_id: 'cycle-a', updated_by: null },
+      { id: 'cycle-ide-a', runtime_provider: null, fork_source_id: 'cycle-ide-b', updated_by: 'ide-runtime' },
+      { id: 'cycle-ide-b', runtime_provider: null, fork_source_id: 'cycle-ide-a', updated_by: null },
+      { id: 'minimal-null', runtime_provider: null },
+      { id: 'minimal-ok', runtime_provider: 'cbc' },
+    ]);
+
+    assert.equal(resolved.has('self-loop'), false);
+    assert.equal(resolved.has('cycle-a'), false);
+    assert.equal(resolved.has('cycle-b'), false);
+    assert.equal(resolved.get('cycle-ide-a'), 'cbc');
+    assert.equal(resolved.get('cycle-ide-b'), 'cbc');
+    assert.equal(resolved.has('minimal-null'), false);
+    assert.equal(resolved.get('minimal-ok'), 'cbc');
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const root = makeRoot();
+    try {
+      writeSession(root, 'minimal-null');
+      writeSession(root, 'minimal-ok');
+      const dbPath = join(root, 'codebuddy.db');
+      const db = new DatabaseSync(dbPath);
+      db.exec('CREATE TABLE conversations (id TEXT, runtime_provider TEXT)');
+      db.prepare('INSERT INTO conversations (id, runtime_provider) VALUES (?, ?)').run('minimal-null', null);
+      db.prepare('INSERT INTO conversations (id, runtime_provider) VALUES (?, ?)').run('minimal-ok', 'cbc');
+      db.close();
+
+      const a = new CodeBuddyJsonlAdapter(root, { providers: ['cbc'], dbPath });
+      assert.equal(a.hasSession('minimal-null'), false, '最小 schema 中无依据的 NULL provider 保持过滤');
+      assert.equal(a.hasSession('minimal-ok'), true);
     }
     finally { rmSync(root, { recursive: true, force: true }); }
   });

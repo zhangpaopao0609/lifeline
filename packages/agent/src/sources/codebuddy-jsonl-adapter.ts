@@ -135,6 +135,93 @@ function isInFlightStatus(status: string | undefined): boolean {
   return status !== undefined && IN_FLIGHT_STATUS.has(status);
 }
 
+export interface ConversationAttributionRow {
+  id?: unknown;
+  runtime_provider?: unknown;
+  fork_source_id?: unknown;
+  deleted_at?: unknown;
+  updated_by?: unknown;
+}
+
+/**
+ * `conversations.updated_by` values written exclusively by the CodeBuddy 5.0 IDE
+ * catalog/runtime (`cbc`). Used as a fallback only when `runtime_provider` is
+ * null and no ancestor along `fork_source_id` supplies an explicit provider.
+ */
+const IDE_RUNTIME_UPDATED_BY = new Set(['ide', 'ide-runtime']);
+
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string')
+    return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Resolve `sessionId → runtime_provider` for all live (non-deleted) rows in
+ * `codebuddy.db`'s `conversations` table.
+ *
+ * CodeBuddy 5.0 leaves `runtime_provider` as `NULL` on forked conversations
+ * (even after subsequent turns run on `ide-runtime`) and occasionally on newly
+ * created IDE rows, while populating `fork_source_id` (which can form multi-hop
+ * fork chains). All rows — including soft-deleted ones — are indexed first so a
+ * live fork can still inherit its provider through a soft-deleted ancestor,
+ * while soft-deleted rows themselves are omitted from the returned map.
+ */
+export function resolveConversationProviders(
+  rows: readonly ConversationAttributionRow[],
+): Map<string, string> {
+  interface ParsedRow {
+    provider: string | null;
+    forkSourceId: string | null;
+    deleted: boolean;
+    updatedBy: string | null;
+  }
+
+  const byId = new Map<string, ParsedRow>();
+  for (const row of rows) {
+    const id = nonEmptyString(row.id);
+    if (!id)
+      continue;
+    byId.set(id, {
+      provider: nonEmptyString(row.runtime_provider),
+      forkSourceId: nonEmptyString(row.fork_source_id),
+      deleted: row.deleted_at !== undefined && row.deleted_at !== null,
+      updatedBy: nonEmptyString(row.updated_by),
+    });
+  }
+
+  const resolve = (startId: string): string | null => {
+    const visited = new Set<string>();
+    let curId: string | null = startId;
+    let sawIdeUpdatedBy = false;
+
+    while (curId !== null && !visited.has(curId)) {
+      visited.add(curId);
+      const entry = byId.get(curId);
+      if (!entry)
+        break;
+      if (entry.provider !== null)
+        return entry.provider;
+      if (entry.updatedBy !== null && IDE_RUNTIME_UPDATED_BY.has(entry.updatedBy))
+        sawIdeUpdatedBy = true;
+      curId = entry.forkSourceId;
+    }
+
+    return sawIdeUpdatedBy ? 'cbc' : null;
+  };
+
+  const out = new Map<string, string>();
+  for (const [id, entry] of byId) {
+    if (entry.deleted)
+      continue;
+    const provider = resolve(id);
+    if (provider !== null)
+      out.set(id, provider);
+  }
+  return out;
+}
+
 /**
  * The workspace slug is `path.replace(/\//g, '-')` with the leading dash kept
  * (`/Users/coln/x` → `Users-coln-x`). Recovering the real path is lossy when a
@@ -432,7 +519,13 @@ export class CodeBuddyJsonlAdapter implements ContentSource {
     return this.providers.includes(provider);
   }
 
-  /** sessionId → `runtime_provider`. Read-only; any failure means "no filter". */
+  /**
+   * sessionId → `runtime_provider`. Read-only; any failure means "keep stale".
+   *
+   * Reads all rows (including soft-deleted ones) when optional columns exist so
+   * `resolveConversationProviders` can follow `fork_source_id` through
+   * soft-deleted ancestors before filtering out soft-deleted rows themselves.
+   */
   private readProviderIndex(): Map<string, string> | null {
     try {
       if (!existsSync(this.dbPath))
@@ -441,20 +534,16 @@ export class CodeBuddyJsonlAdapter implements ContentSource {
       const db = new Database(this.dbPath, { readonly: true, fileMustExist: true });
       try {
         const columns = db.prepare('PRAGMA table_info(conversations)').all() as Array<{ name?: unknown }>;
-        const hasDeletedAt = columns.some(col => col.name === 'deleted_at');
-        const sql = hasDeletedAt
-          ? 'SELECT id, runtime_provider FROM conversations WHERE deleted_at IS NULL'
-          : 'SELECT id, runtime_provider FROM conversations';
-        const rows = db.prepare(sql).all() as Array<{
-          id?: unknown;
-          runtime_provider?: unknown;
-        }>;
-        const out = new Map<string, string>();
-        for (const row of rows) {
-          if (typeof row.id === 'string' && typeof row.runtime_provider === 'string')
-            out.set(row.id, row.runtime_provider);
-        }
-        return out;
+        const colNames = new Set(columns.map(col => col.name));
+        const selectCols = [
+          'id',
+          'runtime_provider',
+          ...(colNames.has('fork_source_id') ? ['fork_source_id'] : []),
+          ...(colNames.has('deleted_at') ? ['deleted_at'] : []),
+          ...(colNames.has('updated_by') ? ['updated_by'] : []),
+        ];
+        const rows = db.prepare(`SELECT ${selectCols.join(', ')} FROM conversations`).all() as ConversationAttributionRow[];
+        return resolveConversationProviders(rows);
       }
       finally {
         db.close();
