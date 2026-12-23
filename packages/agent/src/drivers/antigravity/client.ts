@@ -1,19 +1,25 @@
+import type { ClientRequest, IncomingMessage } from 'node:http';
 import type { HubDaemon } from './discovery.js';
 import { createHash } from 'node:crypto';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { TLSSocket } from 'node:tls';
+import { hubEndpointOf } from './discovery.js';
 
 /** One HTTP exchange against the Hub. The transport owns TLS, timeout, and size limits. */
+export interface HubTransportRequest {
+  scheme?: 'https' | 'http';
+  host: string;
+  port: number;
+  path: string;
+  headers: Record<string, string>;
+  body: string;
+  timeoutMs: number;
+  maxBytes: number;
+}
+
 export interface HubTransport {
-  request: (opts: {
-    host: string;
-    port: number;
-    path: string;
-    headers: Record<string, string>;
-    body: string;
-    timeoutMs: number;
-    maxBytes: number;
-  }) => Promise<{ status: number; body: string }>;
+  request: (opts: HubTransportRequest) => Promise<{ status: number; body: string }>;
   /** Release any pooled sockets when the transport is replaced or discarded. */
   close?: () => void;
 }
@@ -243,10 +249,10 @@ export class HubClient {
       body,
       limits,
     );
-    if (!isRecord(res) || !Array.isArray(res.conversations))
+    if (!isRecord(res) || (res.conversations !== undefined && !Array.isArray(res.conversations)))
       throw new HubMalformedError(`Malformed ListConversations response`);
 
-    const conversations = res.conversations as HubConversation[];
+    const conversations = (res.conversations ?? []) as HubConversation[];
     if (typeof res.nextPageToken === 'string' && res.nextPageToken.length > 0)
       return { conversations, nextPageToken: res.nextPageToken };
     return { conversations };
@@ -273,9 +279,9 @@ export class HubClient {
       {},
       LIST_LIMITS,
     );
-    if (!isRecord(res) || !isRecord(res.trajectorySummaries))
+    if (!isRecord(res) || (res.trajectorySummaries !== undefined && !isRecord(res.trajectorySummaries)))
       throw new HubMalformedError(`Malformed GetAllCascadeTrajectories response`);
-    return { trajectorySummaries: res.trajectorySummaries as Record<string, HubTrajectorySummary> };
+    return { trajectorySummaries: (res.trajectorySummaries ?? {}) as Record<string, HubTrajectorySummary> };
   }
 
   async getSteps(cascadeId: string, stepOffset?: number): Promise<HubStep[]> {
@@ -284,9 +290,9 @@ export class HubClient {
       body.stepOffset = stepOffset;
 
     const res = await this.postJson<{ steps?: unknown }>(GET_STEPS_PATH, body, STEPS_LIMITS);
-    if (!isRecord(res) || !Array.isArray(res.steps))
+    if (!isRecord(res) || (res.steps !== undefined && !Array.isArray(res.steps)))
       throw new HubMalformedError(`Malformed GetCascadeTrajectorySteps response`);
-    return res.steps as HubStep[];
+    return (res.steps ?? []) as HubStep[];
   }
 
   async sendMessage(
@@ -386,15 +392,18 @@ export class HubClient {
 
     for (;;) {
       const daemon = this.daemon;
+      const endpoint = hubEndpointOf(daemon);
       let response: { status: number; body: string };
       try {
         response = await this.transport.request({
+          scheme: endpoint.scheme,
           host: '127.0.0.1',
-          port: daemon.httpsPort,
+          port: endpoint.port,
           path,
           headers: {
             'content-type': 'application/json',
             'x-codeium-csrf-token': daemon.csrfToken,
+            'x-antigravity-csrf-token': daemon.csrfToken,
           },
           body: payload,
           timeoutMs: limits.timeoutMs,
@@ -487,7 +496,12 @@ export class HubClient {
     if (!next)
       return false;
     this.daemon = next;
-    if (this.transportFactory && (next.pid !== prev.pid || next.httpsPort !== prev.httpsPort)) {
+    const prevEndpoint = hubEndpointOf(prev);
+    const nextEndpoint = hubEndpointOf(next);
+    if (
+      this.transportFactory
+      && (next.pid !== prev.pid || nextEndpoint.scheme !== prevEndpoint.scheme || nextEndpoint.port !== prevEndpoint.port)
+    ) {
       this.transport.close?.();
       this.transport = this.transportFactory();
     }
@@ -496,7 +510,12 @@ export class HubClient {
 }
 
 function sameDaemonTarget(a: HubDaemon, b: HubDaemon): boolean {
-  return a.pid === b.pid && a.httpsPort === b.httpsPort && a.csrfToken === b.csrfToken;
+  const ea = hubEndpointOf(a);
+  const eb = hubEndpointOf(b);
+  return a.pid === b.pid
+    && ea.scheme === eb.scheme
+    && ea.port === eb.port
+    && a.csrfToken === b.csrfToken;
 }
 
 function isConnectionRefused(err: unknown): boolean {
@@ -543,6 +562,80 @@ export function evaluatePin(pinned: string | null, fingerprint: string | null): 
   return { pin: pinned, status: 'mismatch' };
 }
 
+function runLoopbackRequest(
+  opts: HubTransportRequest,
+  expectedScheme: 'https' | 'http',
+  openRequest: (
+    headers: Record<string, string>,
+    onResponse: (res: IncomingMessage) => void,
+  ) => ClientRequest,
+  sendBody: (req: ClientRequest, fail: (err: Error) => void, isSettled: () => boolean) => void,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    if (opts.scheme !== undefined && opts.scheme !== expectedScheme) {
+      reject(new Error(`Antigravity Hub ${expectedScheme.toUpperCase()} transport only supports ${expectedScheme} scheme`));
+      return;
+    }
+    if (opts.host !== '127.0.0.1') {
+      reject(new Error('Antigravity Hub transport only connects to 127.0.0.1'));
+      return;
+    }
+
+    let settled = false;
+    const isSettled = () => settled;
+    const fail = (err: Error) => {
+      if (settled)
+        return;
+      settled = true;
+      reject(err);
+    };
+    const succeed = (value: { status: number; body: string }) => {
+      if (settled)
+        return;
+      settled = true;
+      resolve(value);
+    };
+
+    const headers: Record<string, string> = {
+      ...opts.headers,
+      'content-length': String(Buffer.byteLength(opts.body)),
+    };
+
+    const req = openRequest(headers, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+
+      res.on('data', (chunk: Buffer) => {
+        if (settled)
+          return;
+        size += chunk.length;
+        if (size > opts.maxBytes) {
+          fail(new HubTooLargeError(opts.path, opts.maxBytes));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        succeed({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') });
+      });
+      res.on('error', (err) => {
+        fail(err);
+      });
+    });
+
+    req.setTimeout(opts.timeoutMs, () => {
+      req.destroy(new Error(`Antigravity Hub request timed out after ${opts.timeoutMs}ms`));
+    });
+
+    req.on('error', (err) => {
+      fail(err);
+    });
+
+    sendBody(req, fail, isSettled);
+  });
+}
+
 /**
  * Production transport over `node:https`.
  *
@@ -572,112 +665,125 @@ export function createHttpsTransport(): HubTransport {
       agent.destroy();
     },
     request(opts) {
-      return new Promise((resolve, reject) => {
-        if (opts.host !== '127.0.0.1') {
-          reject(new Error('Antigravity Hub transport only connects to 127.0.0.1'));
-          return;
-        }
-
-        let settled = false;
-        const fail = (err: Error) => {
-          if (settled)
-            return;
-          settled = true;
-          reject(err);
-        };
-        const succeed = (value: { status: number; body: string }) => {
-          if (settled)
-            return;
-          settled = true;
-          resolve(value);
-        };
-
-        const req = httpsRequest({
+      return runLoopbackRequest(
+        opts,
+        'https',
+        (headers, onResponse) => httpsRequest({
           host: opts.host,
           port: opts.port,
           path: opts.path,
           method: 'POST',
-          headers: {
-            ...opts.headers,
-            'content-length': String(Buffer.byteLength(opts.body)),
-          },
+          headers,
           rejectUnauthorized: false,
           agent,
-        }, (res) => {
-          const chunks: Buffer[] = [];
-          let size = 0;
-
-          res.on('data', (chunk: Buffer) => {
-            if (settled)
+        }, onResponse),
+        (req, fail, isSettled) => {
+          const verifyAndSend = (socket: TLSSocket): void => {
+            if (isSettled())
               return;
-            size += chunk.length;
-            if (size > opts.maxBytes) {
-              fail(new HubTooLargeError(opts.path, opts.maxBytes));
+            if (verifiedSockets.has(socket)) {
+              req.end(opts.body);
+              return;
+            }
+            const cert = socket.getPeerCertificate();
+            const fingerprint = cert.raw && cert.raw.length > 0
+              ? createHash('sha256').update(cert.raw).digest('hex')
+              : null;
+            const result = evaluatePin(pinnedFingerprint, fingerprint);
+
+            // Never write the CSRF header before the peer certificate is pinned.
+            if (result.status === 'learned' || result.status === 'match') {
+              pinnedFingerprint = result.pin;
+              verifiedSockets.add(socket);
+              req.end(opts.body);
+              return;
+            }
+
+            if (result.status === 'mismatch' && !warnedMismatch) {
+              warnedMismatch = true;
+              console.warn(`[antigravity] Hub TLS certificate changed on ${opts.host}:${opts.port}; refusing the connection`);
+            }
+            fail(new HubCertError(opts.host, opts.port));
+            req.destroy();
+          };
+
+          req.on('socket', (socket) => {
+            if (!(socket instanceof TLSSocket)) {
+              fail(new HubCertError(opts.host, opts.port));
               req.destroy();
               return;
             }
-            chunks.push(chunk);
+            if (verifiedSockets.has(socket) || !socket.connecting) {
+              verifyAndSend(socket);
+              return;
+            }
+            socket.once('secureConnect', () => {
+              verifyAndSend(socket);
+            });
           });
-          res.on('end', () => {
-            succeed({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') });
-          });
-          res.on('error', (err) => {
-            fail(err);
-          });
-        });
+        },
+      );
+    },
+  };
+}
 
-        req.setTimeout(opts.timeoutMs, () => {
-          req.destroy(new Error(`Antigravity Hub request timed out after ${opts.timeoutMs}ms`));
-        });
+/**
+ * Production transport over loopback `node:http` for Antigravity Hub 2.43+,
+ * which sets `httpsPort: 0` and serves Connect HTTP+JSON on `httpPort`.
+ * Enforces the same `127.0.0.1`-only, no-redirect, timeout, and maxBytes bounds.
+ */
+export function createHttpTransport(): HubTransport {
+  const agent = new HttpAgent({
+    keepAlive: true,
+    keepAliveMsecs: 1_000,
+    maxSockets: 4,
+  });
 
-        const verifyAndSend = (socket: TLSSocket): void => {
-          if (settled)
-            return;
-          if (verifiedSockets.has(socket)) {
-            req.end(opts.body);
-            return;
-          }
-          const cert = socket.getPeerCertificate();
-          const fingerprint = cert.raw && cert.raw.length > 0
-            ? createHash('sha256').update(cert.raw).digest('hex')
-            : null;
-          const result = evaluatePin(pinnedFingerprint, fingerprint);
+  return {
+    close() {
+      agent.destroy();
+    },
+    request(opts) {
+      return runLoopbackRequest(
+        opts,
+        'http',
+        (headers, onResponse) => httpRequest({
+          host: opts.host,
+          port: opts.port,
+          path: opts.path,
+          method: 'POST',
+          headers,
+          agent,
+        }, onResponse),
+        (req) => {
+          req.end(opts.body);
+        },
+      );
+    },
+  };
+}
 
-          // Never write the CSRF header before the peer certificate is pinned.
-          if (result.status === 'learned' || result.status === 'match') {
-            pinnedFingerprint = result.pin;
-            verifiedSockets.add(socket);
-            req.end(opts.body);
-            return;
-          }
+/**
+ * Production Hub transport supporting both legacy self-signed HTTPS (`httpsPort > 0`)
+ * and Hub 2.43+ loopback HTTP (`httpsPort === 0`). Lazily initializes each underlying
+ * transport and closes both on teardown.
+ */
+export function createHubTransport(): HubTransport {
+  let httpsTransport: HubTransport | null = null;
+  let httpTransport: HubTransport | null = null;
 
-          if (result.status === 'mismatch' && !warnedMismatch) {
-            warnedMismatch = true;
-            console.warn(`[antigravity] Hub TLS certificate changed on ${opts.host}:${opts.port}; refusing the connection`);
-          }
-          fail(new HubCertError(opts.host, opts.port));
-          req.destroy();
-        };
-
-        req.on('socket', (socket) => {
-          if (!(socket instanceof TLSSocket)) {
-            fail(new HubCertError(opts.host, opts.port));
-            req.destroy();
-            return;
-          }
-          if (verifiedSockets.has(socket) || !socket.connecting) {
-            verifyAndSend(socket);
-            return;
-          }
-          socket.once('secureConnect', () => {
-            verifyAndSend(socket);
-          });
-        });
-
-        req.on('error', (err) => {
-          fail(err);
-        });
-      });
+  return {
+    close() {
+      httpsTransport?.close?.();
+      httpTransport?.close?.();
+    },
+    request(opts) {
+      if (opts.scheme === 'http') {
+        httpTransport ??= createHttpTransport();
+        return httpTransport.request(opts);
+      }
+      httpsTransport ??= createHttpsTransport();
+      return httpsTransport.request(opts);
     },
   };
 }

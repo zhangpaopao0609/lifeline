@@ -792,3 +792,53 @@ describe('createHubSlot stop', () => {
     await slot.stop();
   });
 });
+
+describe('createHubSlot connection recovery', () => {
+  it('gives an HTTP-only daemon a clean connection slate when httpPort changes', async () => {
+    const originalSetInterval = globalThis.setInterval;
+    const originalClearInterval = globalThis.clearInterval;
+    const timers: Array<{ tick: () => void }> = [];
+    globalThis.setInterval = ((tick: () => void) => {
+      const timer = { tick, unref: () => {}, ref: () => {}, hasRef: () => true };
+      timers.push(timer);
+      return timer as unknown as NodeJS.Timeout;
+    }) as unknown as typeof setInterval;
+    globalThis.clearInterval = (() => {}) as typeof clearInterval;
+
+    try {
+      const { context, state } = createFakeContext({
+        daemon: { ...daemon(), httpsPort: 0, httpPort: 65_311 },
+        heads: headsOf('conv-1'),
+        steps: { 'conv-1': [fixtures.userInput] },
+      });
+      const slot = createHubSlot({
+        kind: 'antigravity',
+        config: agentConfig(),
+        runtime: null,
+        context,
+        onPatch: () => {},
+      });
+
+      await slot.start();
+      await waitFor(() => slot.stateManager.getCurrentState().connected === true);
+
+      // Drive the slot offline via 3 consecutive heads failures.
+      state.heads = null;
+      await slot.refreshState();
+      await slot.refreshState();
+      await slot.refreshState();
+      assert.equal(slot.stateManager.getCurrentState().connected, false);
+
+      // Rotate httpPort on the HTTP-only daemon; the 5s connection check must clear apiDown.
+      state.daemon = { ...daemon(), httpsPort: 0, httpPort: 65_400 };
+      timers[0].tick();
+      assert.equal(slot.stateManager.getCurrentState().connected, true);
+
+      await slot.stop();
+    }
+    finally {
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+    }
+  });
+});

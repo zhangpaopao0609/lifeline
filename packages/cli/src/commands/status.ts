@@ -65,7 +65,7 @@ export async function cmdStatus(): Promise<void> {
   await logCdpStatus('codebuddy', codebuddyCdpUrl);
   await logCdpStatus('vscode', vscodeCdpUrl);
 
-  // The Hub is a local HTTPS API, not a CDP host: read the app bundle + daemon
+  // The Hub is a local JSON API (HTTPS or loopback HTTP on 2.43+), not a CDP host: read the app bundle + daemon
   // file only. Never probe a debug port here (a healthy Hub would show "down").
   // A live daemon file is install evidence too — the bundle gate only knows the
   // macOS default paths, while Homebrew / Windows / Linux installs still run.

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createHttpsTransport,
+  createHubTransport,
   HubAuthError,
   HubCertError,
   HubClient,
@@ -144,7 +144,7 @@ export function createHubContext(opts: CreateHubContextOptions = {}): HubContext
   // certificate, so every rebuilt client gets a transport that can re-learn the pin.
   const transportFactory: () => HubTransport = typeof transportOption === 'function'
     ? transportOption
-    : () => transportOption ?? createHttpsTransport();
+    : () => transportOption ?? createHubTransport();
   const controls = new HubControls({ now: nowFn });
 
   /** Last daemon identity seen, kept while offline so a returning Hub does not wipe the cache. */
@@ -977,7 +977,8 @@ function sameDaemon(a: HubDaemon, b: HubDaemon): boolean {
   return a.path === b.path
     && a.csrfToken === b.csrfToken
     && a.pid === b.pid
-    && a.httpsPort === b.httpsPort;
+    && a.httpsPort === b.httpsPort
+    && a.httpPort === b.httpPort;
 }
 
 /**

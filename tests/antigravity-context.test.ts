@@ -2,6 +2,7 @@ import type { HubStep, HubTransport } from '../packages/agent/src/drivers/antigr
 import type { HubDaemon } from '../packages/agent/src/drivers/antigravity/discovery.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -490,6 +491,7 @@ describe('HubContext', () => {
     const patches: Array<[string, Partial<HubDaemon>]> = [
       ['pid', { pid: 999 }],
       ['httpsPort', { httpsPort: 61_000 }],
+      ['httpPort', { httpPort: 61_001 }],
       ['csrfToken', { csrfToken: 'tok-2' }],
       ['path', { path: '/other/hub_50348.json' }],
     ];
@@ -1462,5 +1464,49 @@ describe('HubContext', () => {
     assert.equal(ctx.controls.catalogSnapshot(), null);
     assert.equal(ctx.controls.globalSnapshot(), undefined);
     assert.deepEqual(ctx.controls.selectionFor('c1'), { id: 'MODEL_PLACEHOLDER_M532', label: 'Gemini 4 Neon High' });
+  });
+
+  it('connects to an HTTP-only Hub 2.43+ daemon over loopback HTTP using the default transport', async () => {
+    const seenHeaders: Array<{ codeium?: string; antigravity?: string }> = [];
+    const server = createHttpServer((req, res) => {
+      seenHeaders.push({
+        codeium: typeof req.headers['x-codeium-csrf-token'] === 'string' ? req.headers['x-codeium-csrf-token'] : undefined,
+        antigravity: typeof req.headers['x-antigravity-csrf-token'] === 'string' ? req.headers['x-antigravity-csrf-token'] : undefined,
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (req.url === LIST_PATH) {
+        res.end(JSON.stringify({ conversations: [{ id: 'c1', annotations: { title: 'HTTP chat' } }] }));
+        return;
+      }
+      if (req.url === TRAJECTORIES_PATH) {
+        res.end(JSON.stringify({ trajectorySummaries: { c1: { stepCount: 0 } } }));
+        return;
+      }
+      if (req.url === STEPS_PATH) {
+        res.end('{}');
+        return;
+      }
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    const ctx = createHubContext({
+      discover: () => makeDaemon({ httpsPort: 0, httpPort: addr.port, version: '2.43.0', csrfToken: 'tok-http' }),
+    });
+    try {
+      const heads = await ctx.refreshHeads();
+      assert.equal(heads?.conversations.length, 1);
+      assert.equal(heads?.conversations[0]?.annotations?.title, 'HTTP chat');
+      const steps = await ctx.refreshSteps('c1');
+      assert.deepEqual(steps, []);
+      assert.ok(seenHeaders.length >= 3);
+      assert.ok(seenHeaders.every(h => h.codeium === 'tok-http' && h.antigravity === 'tok-http'));
+    }
+    finally {
+      ctx.client()?.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

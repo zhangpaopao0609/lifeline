@@ -2,10 +2,13 @@ import type { HubInteractionPayload, HubTransport } from '../packages/agent/src/
 import type { HubDaemon } from '../packages/agent/src/drivers/antigravity/discovery.js';
 import assert from 'node:assert/strict';
 import { createSign, generateKeyPairSync } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { describe, it } from 'node:test';
 import {
   createHttpsTransport,
+  createHttpTransport,
+  createHubTransport,
   evaluatePin,
   HubAuthError,
   HubCertError,
@@ -717,6 +720,249 @@ describe('createHttpsTransport', () => {
   });
 });
 
+describe('createHttpTransport and createHubTransport', () => {
+  it('refuses a non-loopback host in createHttpTransport without connecting', async () => {
+    await assert.rejects(
+      createHttpTransport().request({
+        scheme: 'http',
+        host: 'example.com',
+        port: 80,
+        path: '/',
+        headers: {},
+        body: '{}',
+        timeoutMs: 1_000,
+        maxBytes: 1024,
+      }),
+      /only connects to 127\.0\.0\.1/,
+    );
+  });
+
+  it('rejects mismatched schemes in createHttpTransport and createHttpsTransport without connecting', async () => {
+    await assert.rejects(
+      createHttpTransport().request({
+        scheme: 'https',
+        host: '127.0.0.1',
+        port: 1,
+        path: '/',
+        headers: {},
+        body: '{}',
+        timeoutMs: 1_000,
+        maxBytes: 1024,
+      }),
+      /only supports http scheme/i,
+    );
+    await assert.rejects(
+      createHttpsTransport().request({
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: 1,
+        path: '/',
+        headers: {},
+        body: '{}',
+        timeoutMs: 1_000,
+        maxBytes: 1024,
+      }),
+      /only supports https scheme/i,
+    );
+  });
+
+  it('rejects timed-out requests and returns 302 without following redirects over loopback HTTP', async () => {
+    let redirectTargetHits = 0;
+    const server = createHttpServer((req, res) => {
+      if (req.url === '/slow')
+        return; // intentionally stall until client times out
+      if (req.url === '/redirect') {
+        res.writeHead(302, { location: '/redirected' });
+        res.end('');
+        return;
+      }
+      if (req.url === '/redirected')
+        redirectTargetHits++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const transport = createHttpTransport();
+    try {
+      await assert.rejects(
+        transport.request({
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: addr.port,
+          path: '/slow',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+          timeoutMs: 80,
+          maxBytes: 1024,
+        }),
+        /timed out/i,
+      );
+
+      const redirected = await transport.request({
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: addr.port,
+        path: '/redirect',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        timeoutMs: 2_000,
+        maxBytes: 1024,
+      });
+      assert.equal(redirected.status, 302);
+      assert.equal(redirectTargetHits, 0);
+    }
+    finally {
+      transport.close?.();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('enforces maxBytes with HubTooLargeError over loopback HTTP', async () => {
+    const server = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('x'.repeat(2048));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const transport = createHttpTransport();
+    try {
+      await assert.rejects(
+        transport.request({
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: addr.port,
+          path: '/oversize',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+          timeoutMs: 2_000,
+          maxBytes: 512,
+        }),
+        HubTooLargeError,
+      );
+    }
+    finally {
+      transport.close?.();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('dispatches scheme http to loopback HTTP and scheme https to pinned HTTPS in createHubTransport', async () => {
+    const httpServer = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"proto":"http"}');
+    });
+    const { key, cert } = makeEphemeralCert();
+    const httpsServer = createHttpsServer({ key, cert }, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"proto":"https"}');
+    });
+    await Promise.all([
+      new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve)),
+      new Promise<void>(resolve => httpsServer.listen(0, '127.0.0.1', resolve)),
+    ]);
+    const httpAddr = httpServer.address();
+    const httpsAddr = httpsServer.address();
+    assert.ok(httpAddr && typeof httpAddr === 'object');
+    assert.ok(httpsAddr && typeof httpsAddr === 'object');
+
+    const transport = createHubTransport();
+    try {
+      const httpRes = await transport.request({
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: httpAddr.port,
+        path: '/',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        timeoutMs: 2_000,
+        maxBytes: 1024,
+      });
+      const httpsRes = await transport.request({
+        scheme: 'https',
+        host: '127.0.0.1',
+        port: httpsAddr.port,
+        path: '/',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        timeoutMs: 2_000,
+        maxBytes: 1024,
+      });
+      assert.equal(httpRes.status, 200);
+      assert.equal(httpRes.body, '{"proto":"http"}');
+      assert.equal(httpsRes.status, 200);
+      assert.equal(httpsRes.body, '{"proto":"https"}');
+    }
+    finally {
+      transport.close?.();
+      await Promise.all([
+        new Promise<void>(resolve => httpServer.close(() => resolve())),
+        new Promise<void>(resolve => httpsServer.close(() => resolve())),
+      ]);
+    }
+  });
+
+  it('rejects a rotated HTTPS certificate with HubCertError inside createHubTransport', async () => {
+    const firstCert = makeEphemeralCert();
+    const secondCert = makeEphemeralCert();
+    const firstServer = createHttpsServer(firstCert, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+    const secondServer = createHttpsServer(secondCert, (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+    await Promise.all([
+      new Promise<void>(resolve => firstServer.listen(0, '127.0.0.1', resolve)),
+      new Promise<void>(resolve => secondServer.listen(0, '127.0.0.1', resolve)),
+    ]);
+    const addr1 = firstServer.address();
+    const addr2 = secondServer.address();
+    assert.ok(addr1 && typeof addr1 === 'object');
+    assert.ok(addr2 && typeof addr2 === 'object');
+
+    const transport = createHubTransport();
+    try {
+      const ok = await transport.request({
+        scheme: 'https',
+        host: '127.0.0.1',
+        port: addr1.port,
+        path: '/',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        timeoutMs: 2_000,
+        maxBytes: 1024,
+      });
+      assert.equal(ok.status, 200);
+
+      await assert.rejects(
+        transport.request({
+          scheme: 'https',
+          host: '127.0.0.1',
+          port: addr2.port,
+          path: '/',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+          timeoutMs: 2_000,
+          maxBytes: 1024,
+        }),
+        HubCertError,
+      );
+    }
+    finally {
+      transport.close?.();
+      await Promise.all([
+        new Promise<void>(resolve => firstServer.close(() => resolve())),
+        new Promise<void>(resolve => secondServer.close(() => resolve())),
+      ]);
+    }
+  });
+});
+
 describe('HubClient Phase 3B RPCs', () => {
   it('fetches model config data with LIST_LIMITS and rejects malformed non-object responses', async () => {
     const payload = {
@@ -812,5 +1058,137 @@ describe('HubClient Phase 3B RPCs', () => {
       items: [{ text: 'with-model' }],
       cascadeConfig: { plannerConfig: { planModel: 'MODEL_PLACEHOLDER_M532' } },
     });
+  });
+
+  it('routes httpsPort 0 daemons to httpPort with http scheme and sends both CSRF headers', async () => {
+    const { calls, transport } = recordingTransport(() => json(200, { conversations: [] }));
+    const client = new HubClient({
+      daemon: makeDaemon({ httpsPort: 0, httpPort: 65_311, version: '2.43.0' }),
+      transport,
+    });
+
+    await client.listConversations();
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].scheme, 'http');
+    assert.equal(calls[0].port, 65_311);
+    assert.equal(calls[0].headers['x-codeium-csrf-token'], 'tok');
+    assert.equal(calls[0].headers['x-antigravity-csrf-token'], 'tok');
+  });
+
+  it('rebuilds transport and retries when an HTTP-only daemon changes httpPort or switches from HTTPS to HTTP', async () => {
+    let factoryCalls = 0;
+    let closed = 0;
+    const calls: RequestOptions[] = [];
+    const client = new HubClient({
+      daemon: makeDaemon({ httpsPort: 50_347, httpPort: 50_348, csrfToken: 'old' }),
+      transport: () => {
+        factoryCalls++;
+        const idx = factoryCalls;
+        return {
+          close: () => { closed++; },
+          request: async (opts) => {
+            calls.push(opts);
+            return idx === 1 ? { status: 401, body: '' } : json(200, { conversations: [] });
+          },
+        };
+      },
+      onRediscover: () => makeDaemon({ httpsPort: 0, httpPort: 65_311, csrfToken: 'new' }),
+    });
+
+    await client.listConversations();
+
+    assert.equal(factoryCalls, 2);
+    assert.equal(closed, 1);
+    assert.equal(calls[0].scheme, 'https');
+    assert.equal(calls[0].port, 50_347);
+    assert.equal(calls[1].scheme, 'http');
+    assert.equal(calls[1].port, 65_311);
+    assert.equal(calls[1].headers['x-antigravity-csrf-token'], 'new');
+  });
+
+  it('rebuilds and closes transport on ECONNREFUSED across HTTP <-> HTTPS transitions', async () => {
+    let factoryCalls = 0;
+    let closed = 0;
+    const calls: RequestOptions[] = [];
+    const client = new HubClient({
+      daemon: makeDaemon({ httpsPort: 0, httpPort: 65_311, csrfToken: 'http-tok' }),
+      transport: () => {
+        factoryCalls++;
+        const idx = factoryCalls;
+        return {
+          close: () => { closed++; },
+          request: async (opts) => {
+            calls.push(opts);
+            if (idx === 1)
+              throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:65311'), { code: 'ECONNREFUSED' });
+            return { status: 200, body: '{}' };
+          },
+        };
+      },
+      onRediscover: () => makeDaemon({ pid: 456, httpsPort: 50_347, httpPort: 50_348, csrfToken: 'https-tok' }),
+    });
+
+    await client.sendMessage('c1', 'after downgrade');
+
+    assert.equal(factoryCalls, 2);
+    assert.equal(closed, 1);
+    assert.equal(calls[0].scheme, 'http');
+    assert.equal(calls[0].port, 65_311);
+    assert.equal(calls[1].scheme, 'https');
+    assert.equal(calls[1].port, 50_347);
+  });
+
+  it('rebuilds transport when an HTTP-only daemon keeps httpsPort 0 and rotates httpPort', async () => {
+    let factoryCalls = 0;
+    const calls: RequestOptions[] = [];
+    const client = new HubClient({
+      daemon: makeDaemon({ httpsPort: 0, httpPort: 65_311, csrfToken: 'old' }),
+      transport: () => {
+        factoryCalls++;
+        const idx = factoryCalls;
+        return {
+          request: async (opts) => {
+            calls.push(opts);
+            return idx === 1 ? { status: 401, body: '' } : json(200, { conversations: [] });
+          },
+        };
+      },
+      onRediscover: () => makeDaemon({ httpsPort: 0, httpPort: 65_400, csrfToken: 'new' }),
+    });
+
+    await client.listConversations();
+
+    assert.equal(factoryCalls, 2);
+    assert.equal(calls[1].port, 65_400);
+  });
+
+  it('treats proto3 omitted empty collection fields ({}) as empty while still rejecting wrong types', async () => {
+    const emptyClient = new HubClient({
+      daemon: makeDaemon(),
+      transport: recordingTransport(() => ({ status: 200, body: '{}' })).transport,
+    });
+
+    assert.deepEqual(await emptyClient.getSteps('c1', 0), []);
+    assert.deepEqual(await emptyClient.listConversations(), { conversations: [] });
+    assert.deepEqual(await emptyClient.getAllTrajectories(), { trajectorySummaries: {} });
+
+    const badStepsClient = new HubClient({
+      daemon: makeDaemon(),
+      transport: recordingTransport(() => json(200, { steps: 'bad' })).transport,
+    });
+    await assert.rejects(badStepsClient.getSteps('c1'), HubMalformedError);
+
+    const badListClient = new HubClient({
+      daemon: makeDaemon(),
+      transport: recordingTransport(() => json(200, { conversations: 123 })).transport,
+    });
+    await assert.rejects(badListClient.listConversations(), HubMalformedError);
+
+    const badTrajClient = new HubClient({
+      daemon: makeDaemon(),
+      transport: recordingTransport(() => json(200, { trajectorySummaries: [] })).transport,
+    });
+    await assert.rejects(badTrajClient.getAllTrajectories(), HubMalformedError);
   });
 });

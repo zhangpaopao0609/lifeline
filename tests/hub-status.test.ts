@@ -27,6 +27,24 @@ describe('formatAntigravityHubStatus', () => {
       'daemon up — local API :50347 (not probed)',
     );
   });
+
+  it('falls back to httpPort when httpsPort is 0 (Hub 2.43+)', () => {
+    assert.equal(
+      formatAntigravityHubStatus(true, { httpsPort: 0, httpPort: 65311 }),
+      'daemon up — local API :65311 (not probed)',
+    );
+  });
+
+  it('omits the port suffix when neither httpsPort nor httpPort is positive', () => {
+    assert.equal(
+      formatAntigravityHubStatus(true, { httpsPort: 0 }),
+      'daemon up — local API (not probed)',
+    );
+    assert.equal(
+      formatAntigravityHubStatus(true, { httpsPort: 0, httpPort: 0 }),
+      'daemon up — local API (not probed)',
+    );
+  });
 });
 
 describe('cmdStatus antigravity row (source guard)', () => {

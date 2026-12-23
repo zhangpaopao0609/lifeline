@@ -12,6 +12,23 @@ export interface HubDaemon {
   path: string;
 }
 
+/** Effective loopback transport target for a discovered Hub daemon. */
+export interface HubEndpoint {
+  scheme: 'https' | 'http';
+  port: number;
+}
+
+/**
+ * Resolve which local port and scheme to speak to this Hub daemon.
+ * Hub <= 2.37 exposes HTTPS JSON on `httpsPort`; Hub 2.43+ sets `httpsPort: 0`
+ * and serves Connect HTTP+JSON directly on `httpPort`.
+ */
+export function hubEndpointOf(daemon: Pick<HubDaemon, 'httpsPort' | 'httpPort'>): HubEndpoint {
+  return daemon.httpsPort > 0
+    ? { scheme: 'https', port: daemon.httpsPort }
+    : { scheme: 'http', port: daemon.httpPort };
+}
+
 /**
  * IO seams so discovery can be tested without a real `~/.gemini` tree.
  * Every override is optional: production uses the `node:fs` / `node:os` defaults.
@@ -25,7 +42,7 @@ export interface HubDiscoveryDeps {
   isPidAlive?: (pid: number) => boolean;
 }
 
-/** Hub names its daemon files after the gRPC port: `hub_50348.json`. */
+/** Hub names its daemon files after `httpPort`: `hub_50348.json`. */
 const HUB_FILE_RE = /^hub_\d+\.json$/;
 
 /**
@@ -100,7 +117,8 @@ function parseDaemon(raw: string, path: string, isPidAlive: (pid: number) => boo
 
   if (!isPositiveInteger(pid) || !isPidAlive(pid))
     return null;
-  if (!isPort(httpsPort) || !isPort(httpPort))
+  const resolvedHttpsPort = httpsPort === undefined ? 0 : httpsPort;
+  if (!(resolvedHttpsPort === 0 || isPort(resolvedHttpsPort)) || !isPort(httpPort))
     return null;
   if (typeof csrfToken !== 'string' || csrfToken.length === 0)
     return null;
@@ -109,7 +127,7 @@ function parseDaemon(raw: string, path: string, isPidAlive: (pid: number) => boo
 
   return {
     pid,
-    httpsPort,
+    httpsPort: resolvedHttpsPort,
     httpPort,
     csrfToken,
     version: lsVersion,

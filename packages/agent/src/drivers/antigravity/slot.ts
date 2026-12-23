@@ -5,6 +5,7 @@ import type { AgentConfig, CursorState, IdeKind } from '../../types.js';
 import type { HubContext } from './context.js';
 import { StateManager } from '../../state-manager.js';
 import { getHubContext } from './context.js';
+import { hubEndpointOf } from './discovery.js';
 import { HubExecutor } from './executor.js';
 import { HubPoller } from './poller.js';
 
@@ -125,9 +126,11 @@ export function createHubSlot(opts: CreateHubSlotOptions): IdeSlot {
     // Discovery is throttled by the shared context; running it first keeps the
     // client lookup on the same reachability check the console reports.
     const daemon = context.discover();
-    const daemonKey = daemon === null
-      ? null
-      : `${daemon.pid}:${daemon.httpsPort}:${daemon.csrfToken}`;
+    let daemonKey: string | null = null;
+    if (daemon !== null) {
+      const endpoint = hubEndpointOf(daemon);
+      daemonKey = `${daemon.pid}:${endpoint.scheme}:${endpoint.port}:${daemon.csrfToken}`;
+    }
     if (daemonKey !== lastDaemonKey) {
       lastDaemonKey = daemonKey;
       // A newly discovered daemon gets a clean slate.

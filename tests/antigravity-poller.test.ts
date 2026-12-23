@@ -1329,4 +1329,19 @@ describe('HubPoller agentStatus while RUNNING', () => {
 
     poller.stop();
   });
+
+  it('uses http://127.0.0.1:<httpPort>/ in virtual windows when daemon has httpsPort 0', () => {
+    const httpOnlyDaemon: HubDaemon = {
+      pid: 91_097,
+      httpsPort: 0,
+      httpPort: 65_311,
+      csrfToken: 'tok',
+      version: '2.43.0',
+      path: '/tmp/hub_65311.json',
+    };
+    const { context } = createFakeContext({ daemon: httpOnlyDaemon });
+    const poller = new HubPoller({ context, runtime: createRuntime().runtime });
+
+    assert.equal(poller.windows()[0]?.url, 'http://127.0.0.1:65311/');
+  });
 });

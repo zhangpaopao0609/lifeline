@@ -6,6 +6,7 @@ import type { MappedSteps } from './map.js';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyCursorState } from '../../types.js';
+import { hubEndpointOf } from './discovery.js';
 import { mapSteps } from './map.js';
 import {
   formatBackgroundSubagentText,
@@ -143,7 +144,8 @@ export class HubPoller {
    */
   windows(): CursorWindow[] {
     const daemon = this.context.discover();
-    const url = daemon === null ? '' : `https://127.0.0.1:${daemon.httpsPort}/`;
+    const endpoint = daemon === null ? null : hubEndpointOf(daemon);
+    const url = endpoint === null ? '' : `${endpoint.scheme}://127.0.0.1:${endpoint.port}/`;
     if (this.windowList.length === 0) {
       return [{
         id: HUB_WINDOW_ID,

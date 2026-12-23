@@ -16,7 +16,7 @@
  */
 import type { HubConversation, HubStep } from '../../packages/agent/src/drivers/antigravity/client.js';
 import type { HubDaemon } from '../../packages/agent/src/drivers/antigravity/discovery.js';
-import { createHttpsTransport, HubClient } from '../../packages/agent/src/drivers/antigravity/client.js';
+import { createHubTransport, HubClient } from '../../packages/agent/src/drivers/antigravity/client.js';
 import { discoverAntigravityHub } from '../../packages/agent/src/drivers/antigravity/discovery.js';
 
 const LIST_LIMIT = 5;
@@ -79,27 +79,36 @@ async function run(): Promise<void> {
   if (!wantJson)
     console.log(`daemon: pid=${info.pid} httpsPort=${info.httpsPort} httpPort=${info.httpPort} version=${info.version}`);
 
-  const client = new HubClient({ daemon, transport: createHttpsTransport() });
+  const client = new HubClient({ daemon, transport: createHubTransport() });
+  let rows: ConversationRow[];
+  let first: ConversationRow | undefined;
+  let steps: HubStep[];
+  let stepTypes: Record<string, number>;
+  let report: ProbeReport;
+  try {
+    const { conversations } = await client.listConversations();
+    rows = conversations.slice(0, LIST_LIMIT).map(toConversationRow);
 
-  const { conversations } = await client.listConversations();
-  const rows = conversations.slice(0, LIST_LIMIT).map(toConversationRow);
+    first = rows[0];
+    steps = first === undefined ? [] : await client.getSteps(first.id);
+    stepTypes = countStepTypes(steps);
 
-  const first = rows[0];
-  const steps = first === undefined ? [] : await client.getSteps(first.id);
-  const stepTypes = countStepTypes(steps);
+    report = {
+      daemon: info,
+      conversations: rows,
+      stepCount: steps.length,
+      stepTypes,
+    };
 
-  const report: ProbeReport = {
-    daemon: info,
-    conversations: rows,
-    stepCount: steps.length,
-    stepTypes,
-  };
-
-  if (sendText !== null) {
-    const result = await runSend(client, sendText);
-    report.send = result;
-    if (result.timedOut)
-      process.exitCode = 1;
+    if (sendText !== null) {
+      const result = await runSend(client, sendText);
+      report.send = result;
+      if (result.timedOut)
+        process.exitCode = 1;
+    }
+  }
+  finally {
+    client.close();
   }
 
   if (wantJson) {

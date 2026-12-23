@@ -35,9 +35,10 @@ export function hubInstalled(
 }
 
 /**
- * The `antigravity` slot is driven over the Hub's local HTTPS JSON API, not
- * CDP/DOM: this driver exists so the disk projection and routing gates have a
- * registry entry, while `createHubSlot` owns the runtime.
+ * The `antigravity` slot is driven over the Hub's local JSON API (HTTPS or
+ * loopback HTTP on Hub 2.43+), not CDP/DOM: this driver exists so the disk
+ * projection and routing gates have a registry entry, while `createHubSlot`
+ * owns the runtime.
  *
  * Both gates follow the installed app bundle, so a machine without the Hub
  * gains no phantom rail row (and no poller waiting on an app that is absent).

@@ -2,7 +2,7 @@ import type { HubDiscoveryDeps } from '../packages/agent/src/drivers/antigravity
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { discoverAntigravityHub } from '../packages/agent/src/drivers/antigravity/discovery.js';
+import { discoverAntigravityHub, hubEndpointOf } from '../packages/agent/src/drivers/antigravity/discovery.js';
 
 const HOME = '/home/u';
 const DIR = join(HOME, '.gemini', 'antigravity', 'daemon');
@@ -93,8 +93,46 @@ describe('discoverAntigravityHub', () => {
     }
   });
 
+  it('accepts httpsPort 0 for HTTP-only Hub 2.43+ daemons when httpPort is valid', () => {
+    const path = pathFor('hub_65311.json');
+    const daemon = discoverAntigravityHub(deps({
+      'hub_65311.json': json({ ...VALID, httpsPort: 0, httpPort: 65311, lsVersion: '2.43.0' }),
+    }));
+
+    assert.deepEqual(daemon, {
+      pid: 123,
+      httpsPort: 0,
+      httpPort: 65311,
+      csrfToken: 'tok',
+      version: '2.43.0',
+      path,
+    });
+  });
+
+  it('normalizes an omitted httpsPort to 0 when httpPort is valid', () => {
+    const { httpsPort: _, ...withoutHttps } = VALID;
+    const daemon = discoverAntigravityHub(deps({
+      'hub_65311.json': json({ ...withoutHttps, httpPort: 65311 }),
+    }));
+
+    assert.equal(daemon?.httpsPort, 0);
+    assert.equal(daemon?.httpPort, 65311);
+  });
+
+  it('rejects HTTP-only mode when httpPort is 0 or omitted', () => {
+    const { httpPort: _, ...withoutHttp } = VALID;
+    assert.equal(
+      discoverAntigravityHub(deps({ 'hub_0.json': json({ ...VALID, httpsPort: 0, httpPort: 0 }) })),
+      null,
+    );
+    assert.equal(
+      discoverAntigravityHub(deps({ 'hub_0.json': json({ ...withoutHttp, httpsPort: 0 }) })),
+      null,
+    );
+  });
+
   it('rejects an out-of-range or non-integer httpsPort', () => {
-    for (const httpsPort of [0, 65536, -1, 50347.5, '50347', null]) {
+    for (const httpsPort of [65536, -1, 50347.5, '50347', null]) {
       const daemon = discoverAntigravityHub(deps({ 'hub_50348.json': json({ ...VALID, httpsPort }) }));
       assert.equal(daemon, null, `httpsPort=${String(httpsPort)}`);
     }
@@ -287,5 +325,12 @@ describe('discoverAntigravityHub', () => {
     ));
 
     assert.equal(daemon?.pid, process.pid);
+  });
+});
+
+describe('hubEndpointOf', () => {
+  it('prefers HTTPS when httpsPort is positive and falls back to HTTP when httpsPort is 0', () => {
+    assert.deepEqual(hubEndpointOf({ httpsPort: 50347, httpPort: 50348 }), { scheme: 'https', port: 50347 });
+    assert.deepEqual(hubEndpointOf({ httpsPort: 0, httpPort: 65311 }), { scheme: 'http', port: 65311 });
   });
 });

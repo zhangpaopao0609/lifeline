@@ -1,6 +1,7 @@
 import type { probeCdpEndpoint, ProbeResult } from '../../agent/src/cdp/probe.js';
 import type { CdpEndpointSource, IdeKind } from '../../protocol/src/index.js';
 import { resolveEndpoint } from '../../agent/src/cdp/endpoint.js';
+import { hubEndpointOf } from '../../agent/src/drivers/antigravity/discovery.js';
 
 function workbenchCount(detail: string): number {
   const m = /^(\d+)\s+workbench\b/.exec(detail);
@@ -52,13 +53,16 @@ export function formatCdpStatusLine(probe: ProbeResult, source: CdpEndpointSourc
  */
 export function formatAntigravityHubStatus(
   installed: boolean,
-  daemon: { httpsPort: number } | null,
+  daemon: { httpsPort: number; httpPort?: number } | null,
 ): string {
   if (!installed)
     return 'not installed';
   if (!daemon)
     return 'installed — daemon not running';
-  return `daemon up — local API :${daemon.httpsPort} (not probed)`;
+  const { port } = hubEndpointOf({ httpsPort: daemon.httpsPort, httpPort: daemon.httpPort ?? 0 });
+  return port > 0
+    ? `daemon up — local API :${port} (not probed)`
+    : 'daemon up — local API (not probed)';
 }
 
 /**
