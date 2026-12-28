@@ -42,6 +42,7 @@ export function MachineRowMenu({ machine }: { machine: MachineInfo }) {
   const osHint = installOsHint(os);
   const pushToast = useUiStore(s => s.pushToast);
   const cliLatest = useMachinesStore(s => s.cliLatest);
+  const setMachineCollapsed = useMachinesStore(s => s.setMachineCollapsed);
   const [open, setOpen] = useState(false);
   const [confirmForget, setConfirmForget] = useState(false);
   const [showUninstall, setShowUninstall] = useState(false);
@@ -145,6 +146,17 @@ export function MachineRowMenu({ machine }: { machine: MachineInfo }) {
                 )}
               </div>
             )}
+            <button
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                setMachineCollapsed(machine.agentId, !machine.collapsed);
+                setOpen(false);
+                closePanel();
+              }}
+            >
+              {machine.collapsed ? '展开' : '收起'}
+            </button>
             {/* Name is only the first field: the entry is always "Edit"; later fields only touch MachineEditDialog, not this menu. */}
             <button
               type="button"

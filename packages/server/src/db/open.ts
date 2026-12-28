@@ -35,6 +35,7 @@ export function applySchema(db: Database.Database): void {
   migrateMachinesDisplayName(db);
   migrateMachinesPlatform(db);
   migrateMachinesSortOrder(db);
+  migrateMachinesCollapsed(db);
   migrateSessionSeqBackfill(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -55,7 +56,8 @@ export function applySchema(db: Database.Database): void {
       last_seen_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       snapshot_json TEXT,
-      sort_order INTEGER
+      sort_order INTEGER,
+      collapsed INTEGER
     );
     CREATE INDEX IF NOT EXISTS machines_owner ON machines (owner_user_id);
 
@@ -162,6 +164,18 @@ function migrateMachinesSortOrder(db: Database.Database): void {
   if (columnNames(db, 'machines').has('sort_order'))
     return;
   db.exec(`ALTER TABLE machines ADD COLUMN sort_order INTEGER`);
+}
+
+/**
+ * `machines.collapsed` (manual rail fold state) is a later-added column. ALTER once on old DBs;
+ * default NULL = expanded.
+ */
+function migrateMachinesCollapsed(db: Database.Database): void {
+  if (!tableNames(db).has('machines'))
+    return;
+  if (columnNames(db, 'machines').has('collapsed'))
+    return;
+  db.exec(`ALTER TABLE machines ADD COLUMN collapsed INTEGER`);
 }
 
 /**

@@ -207,6 +207,57 @@ describe('lifeline.sqlite bootstrap', () => {
     }
   });
 
+  it('adds collapsed to a machines table that predates it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'll-collapsed-'));
+    try {
+      const Database = (await import('better-sqlite3')).default;
+      const legacy = join(dir, 'legacy.sqlite');
+      const db = new Database(legacy);
+      // Live shape before this change: sort_order exists, collapsed does not.
+      db.exec(`
+        CREATE TABLE machines (
+          agent_id TEXT PRIMARY KEY,
+          owner_user_id TEXT,
+          hostname TEXT NOT NULL,
+          display_name TEXT,
+          platform TEXT,
+          cli_version TEXT,
+          last_seen_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          snapshot_json TEXT,
+          sort_order INTEGER
+        );
+      `);
+      db.prepare('INSERT INTO machines VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+        'agent-a',
+        'alice',
+        'Mac-mini.local',
+        null,
+        'darwin',
+        null,
+        1,
+        1,
+        null,
+        0,
+      );
+      db.close();
+
+      const store = new IdentityStore(legacy);
+      assert.equal(store.loadMachines()[0]?.collapsed, undefined, '老行默认展开');
+      store.setMachineCollapsed('agent-a', true);
+      assert.equal(store.loadMachines()[0]?.collapsed, true, '折叠状态落库可读回');
+      // A state-patch upsert must never clobber the user-chosen fold state
+      store.upsertMachine({ agentId: 'agent-a', hostname: 'Mac-mini.local', lastSeenAt: 2, snapshot: null });
+      assert.equal(store.loadMachines()[0]?.collapsed, true, '状态补丁不碰 collapsed');
+      store.setMachineCollapsed('agent-a', false);
+      assert.equal(store.loadMachines()[0]?.collapsed, undefined, '展开后不再带 collapsed');
+      store.close();
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('applySchema 给 sessions 建 (ide, session_id) 索引：findSessionOwners 不允许全表扫描', () => {
     // 2026-09-20 incident: without this index findSessionOwners degraded to SCAN sessions (140k rows × 35ms),
     // 30 times/sec in a storm pinned one core at 100%. The query plan must keep using the index; failing to restore it is a regression.

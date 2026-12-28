@@ -30,6 +30,8 @@ export interface MachineRow {
   owner?: string;
   /** Manual rail position (drag sorting). undefined = never reordered → registration order, appended at the end. */
   sortOrder?: number;
+  /** Manual rail fold state (true = collapsed; undefined = expanded). */
+  collapsed?: boolean;
 }
 
 export interface HandshakeIdentity {
@@ -208,17 +210,18 @@ export class IdentityStore {
         ...(row.cliVersion ? { cliVersion: row.cliVersion } : {}),
         ...(row.ownerUserId ? { owner: row.ownerUserId } : {}),
         ...(row.sortOrder != null ? { sortOrder: row.sortOrder } : {}),
+        ...(row.collapsed === 1 ? { collapsed: true } : {}),
       });
     }
     return out;
   }
 
   /**
-   * Persist the machine's live state and self-reported fields. **Does not include the alias**: `display_name`
-   * only goes through `setDisplayName` — a state:patch upsert must never overwrite it (hostname is
-   * self-reported and may refresh; the alias is user-chosen and must not be overwritten by the machine).
+   * Persist the machine's live state and self-reported fields. **Does not include user UI preferences**
+   * (`display_name`, `sort_order`, `collapsed` only go through their dedicated setters — a state:patch
+   * upsert must never overwrite them).
    */
-  upsertMachine(row: Omit<MachineRow, 'updatedAt' | 'displayName'>): void {
+  upsertMachine(row: Omit<MachineRow, 'updatedAt' | 'displayName' | 'sortOrder' | 'collapsed'>): void {
     const snapshot = persistSnapshot(row.snapshot);
     this.orm
       .insert(machines)
@@ -278,6 +281,15 @@ export class IdentityStore {
       }
     });
     apply();
+  }
+
+  /** Write the manual rail fold state (1 = collapsed, 0 = expanded). No-op if the row does not exist. */
+  setMachineCollapsed(agentId: string, collapsed: boolean): void {
+    this.orm
+      .update(machines)
+      .set({ collapsed: collapsed ? 1 : 0 })
+      .where(eq(machines.agentId, agentId))
+      .run();
   }
 
   renameMachine(oldAgentId: string, newAgentId: string): void {

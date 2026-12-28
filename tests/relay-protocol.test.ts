@@ -32,6 +32,7 @@ interface MachineRow {
   agentId: string;
   hostname: string;
   displayName?: string;
+  collapsed?: boolean;
   connected: boolean;
   lastSeenAt: number;
 }
@@ -476,6 +477,76 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
       m => m.agentId === 'agent-a',
     );
     assert.equal(row?.displayName, undefined, '两次被拒的请求都不该改动名单');
+  });
+
+  it('machine:collapse toggles collapsed state and broadcasts it to every viewer', async () => {
+    await connectAgent({ agentId: 'agent-a', hostname: 'mbp' });
+    const viewerA = await connectBrowser();
+    const viewerB = await connectBrowser();
+    await waitUntil(() =>
+      (viewerB.events['machines:list'] as Array<{ machines: MachineRow[] }>).some(
+        p => p.machines.some(m => m.agentId === 'agent-a'),
+      ),
+    );
+    const collapsedOf = (v: { events: Record<string, unknown[]> }) =>
+      (v.events['machines:list'].at(-1) as { machines: MachineRow[] }).machines.find(
+        m => m.agentId === 'agent-a',
+      )?.collapsed;
+    assert.equal(collapsedOf(viewerB), undefined, '默认展开');
+
+    const emitCollapse = (sock: Socket, payload: unknown) =>
+      new Promise<{ ok: boolean }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no machine:collapse ack')), 1500);
+        sock.emit('machine:collapse', payload, (r: { ok: boolean }) => {
+          clearTimeout(timer);
+          resolve(r);
+        });
+      });
+
+    assert.equal((await emitCollapse(viewerA.sock, { agentId: 'agent-a', collapsed: true })).ok, true);
+    await waitUntil(() => collapsedOf(viewerA) === true && collapsedOf(viewerB) === true);
+
+    assert.equal((await emitCollapse(viewerA.sock, { agentId: 'agent-a', collapsed: false })).ok, true);
+    await waitUntil(() => collapsedOf(viewerA) === undefined && collapsedOf(viewerB) === undefined);
+  });
+
+  it('machine:collapse refuses another account, unknown id, and non-boolean collapsed', async () => {
+    await connectAgent({ agentId: 'agent-a', hostname: 'mbp' });
+    const owner = await connectBrowser();
+    await waitUntil(() =>
+      (owner.events['machines:list'] as Array<{ machines: MachineRow[] }>).some(p =>
+        p.machines.some(m => m.agentId === 'agent-a'),
+      ),
+    );
+    const other = await connectBrowser('bob');
+    await waitUntil(() => other.events['machines:list'].length > 0);
+
+    const emitCollapse = (sock: Socket, payload: unknown) =>
+      new Promise<{ ok: boolean }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no machine:collapse ack')), 1500);
+        sock.emit('machine:collapse', payload, (r: { ok: boolean }) => {
+          clearTimeout(timer);
+          resolve(r);
+        });
+      });
+
+    assert.equal((await emitCollapse(other.sock, { agentId: 'agent-a', collapsed: true })).ok, false, '跨账号拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 'agent-zzz', collapsed: true })).ok, false, '未知机器拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: '', collapsed: true })).ok, false, '空 id 拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 123, collapsed: true })).ok, false, '非字符串 id 拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 'agent-a', collapsed: 1 })).ok, false, '数字 collapsed 拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 'agent-a', collapsed: 'true' })).ok, false, '字符串 collapsed 拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 'agent-a', collapsed: null })).ok, false, 'null collapsed 拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 'agent-a' })).ok, false, '缺失 collapsed 拒绝');
+    assert.equal((await emitCollapse(owner.sock, null)).ok, false, '顶层 null 载荷拒绝');
+    assert.equal((await emitCollapse(owner.sock, 'bad')).ok, false, '顶层非对象载荷拒绝');
+    assert.equal((await emitCollapse(owner.sock, { agentId: 'agent-a', collapsed: false })).ok, true, '幂等保持展开允许');
+
+    await new Promise(r => setTimeout(r, 80));
+    const row = (owner.events['machines:list'].at(-1) as { machines: MachineRow[] }).machines.find(
+      m => m.agentId === 'agent-a',
+    );
+    assert.equal(row?.collapsed, undefined, '被拒或幂等展开请求不改为折叠态');
   });
 
   it('stop() returns quickly even with live browser and agent sockets', async () => {

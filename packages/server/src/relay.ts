@@ -600,6 +600,32 @@ export class Relay {
         },
       );
 
+      // Rail fold toggle: persist whether a machine's IDE/CLI sub-rows are collapsed.
+      // Same ownership check as machine:rename: only machines visible to this viewer may be toggled.
+      socket.on(
+        'machine:collapse',
+        (
+          payload: { agentId?: unknown; collapsed?: unknown },
+          ack?: (r: { ok: boolean }) => void,
+        ) => {
+          const reply = (ok: boolean) => {
+            if (typeof ack === 'function')
+              ack({ ok });
+          };
+          const agentId = payload?.agentId;
+          const collapsed = payload?.collapsed;
+          if (typeof agentId !== 'string' || agentId.length === 0 || typeof collapsed !== 'boolean') {
+            reply(false);
+            return;
+          }
+          if (!this.agentHub.listMachines(viewer).some(m => m.agentId === agentId)) {
+            reply(false);
+            return;
+          }
+          reply(this.agentHub.setCollapsed(agentId, collapsed));
+        },
+      );
+
       for (const event of browserCommandEventNames()) {
         socket.on(event, (payload: unknown) => {
           const command = payload && typeof payload === 'object' ? payload as CommandPayload : undefined;

@@ -99,6 +99,8 @@ export interface MachineInfo {
   hostname: string;
   /** Console alias ("Rename"); empty = show hostname. Display always uses `displayName ?? hostname` */
   displayName?: string;
+  /** Manual rail fold state (persisted to `machines.collapsed`); omitted when expanded. */
+  collapsed?: boolean;
   connected: boolean;
   lastSeenAt: number;
   /** Per-IDE one-line summary: the rail machine tree is fully expanded by default, so child-row status dots/badges can only come from the list itself */
@@ -160,6 +162,8 @@ interface AgentConn {
    * reordered → registration order, appended at the end.
    */
   sortOrder?: number;
+  /** Manual rail fold state (persisted to `machines.collapsed`); undefined = expanded. */
+  collapsed?: boolean;
   /**
    * GUI-capable IDEs this agent detected. Undefined = old agent (fall back to
    * `!hasLive`). Not persisted — reconnect restores it.
@@ -362,6 +366,7 @@ export class AgentDirectory extends EventEmitter {
         platform: row.platform,
         owner: row.owner,
         sortOrder: row.sortOrder,
+        collapsed: row.collapsed,
       };
       this.restoreContentIdes(conn);
       this.agents.set(row.agentId, conn);
@@ -458,6 +463,7 @@ export class AgentDirectory extends EventEmitter {
         agentId: conn.agentId,
         hostname: conn.hostname,
         ...(conn.displayName ? { displayName: conn.displayName } : {}),
+        ...(conn.collapsed ? { collapsed: true } : {}),
         connected: !!conn.socket?.connected,
         lastSeenAt: conn.lastSeenAt,
         ides,
@@ -1864,6 +1870,29 @@ export class AgentDirectory extends EventEmitter {
     return true;
   }
 
+  /**
+   * Console rail fold toggle: persist `collapsed` and broadcast `machines:list`.
+   * Returns `false` if the machine is unknown.
+   */
+  setCollapsed(agentId: string, collapsed: boolean): boolean {
+    const conn = this.agents.get(agentId);
+    if (!conn)
+      return false;
+    conn.collapsed = collapsed ? true : undefined;
+    try {
+      this.store.setMachineCollapsed(agentId, collapsed);
+    }
+    catch (err) {
+      // Same stance as setDisplayName / reorderMachines: memory is updated immediately;
+      // a persist failure only reverts after a restart.
+      console.error(
+        `[agent-hub] Failed to persist collapsed state for ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    this.emit('machines:changed');
+    return true;
+  }
+
   sendCommand(agentId: string, event: string, payload: CommandPayload, replyTo: AgentSocket): void {
     timingLog('hub:command', {
       agentId,
@@ -2555,6 +2584,11 @@ export class AgentHub extends EventEmitter {
   /** Console drag sorting: apply the given rail order. false = an id in the list is unknown. */
   reorderMachines(agentIds: string[]): boolean {
     return this.directory.reorderMachines(agentIds);
+  }
+
+  /** Console rail fold toggle: true = collapsed, false = expanded. false = unknown machine. */
+  setCollapsed(agentId: string, collapsed: boolean): boolean {
+    return this.directory.setCollapsed(agentId, collapsed);
   }
 
   handleSessionGet(

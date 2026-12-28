@@ -15,10 +15,11 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowCircleUp, Cpu, Plus, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
+import { ArrowCircleUp, CaretDown, CaretRight, Cpu, Plus, TerminalWindow, WarningCircle } from '@phosphor-icons/react';
 import { useRef, useState } from 'react';
 import { machineNotice } from '../lib/duplicate-agent';
 import { ideTitle } from '../lib/ide-label';
+import { collapsedPendingApprovals } from '../lib/machine-collapse';
 import { machineLabel } from '../lib/machine-name';
 import { SESSION_SOURCE_LABEL, sessionSourceIdes } from '../lib/session-source';
 import { noteUserSwitch } from '../lib/useViewState';
@@ -121,6 +122,7 @@ function SortableMachineBlock({
   const selectedAgentId = useMachinesStore(s => s.selectedAgentId);
   const cliLatest = useMachinesStore(s => s.cliLatest);
   const selectMachine = useMachinesStore(s => s.selectMachine);
+  const setMachineCollapsed = useMachinesStore(s => s.setMachineCollapsed);
   const ides = useIdesStore(s => s.ides);
   const cliAgents = useCliStore(s => s.cli.agents);
   const selectedIde = useIdesStore(s => s.selectedIde);
@@ -132,6 +134,8 @@ function SortableMachineBlock({
   });
 
   const selected = machine.agentId === selectedAgentId;
+  const collapsed = machine.collapsed === true;
+  const hiddenApprovals = collapsed ? collapsedPendingApprovals(machine, selected, ides) : 0;
   const notice = machineNotice(machine);
   const cliAgent = cliAgents[machine.agentId];
   const cliSources = visibleCliSources(machine);
@@ -153,10 +157,32 @@ function SortableMachineBlock({
           copy and steal clicks from the IDE sub-rows below. Selection highlight is on the whole-row container,
           not the machine-name button — ⋯ is part of the row; highlighting only the button would leave a gap on the right. */}
       <div
-        className={`flex items-center gap-0.5 rounded-[var(--radius-md)] transition-colors duration-[var(--duration-fast)] ${
+        className={`machine-head ${collapsed ? 'is-collapsed' : ''} flex items-center gap-0.5 rounded-[var(--radius-md)] transition-colors duration-[var(--duration-fast)] ${
           selected ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-2)]'
         }`}
       >
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-label={`${collapsed ? '展开' : '收起'} ${machineLabel(machine)}`}
+          title={collapsed ? '展开' : '收起'}
+          onClick={() => setMachineCollapsed(machine.agentId, !collapsed)}
+          className="machine-toggle-btn inline-flex shrink-0 items-center justify-center self-stretch rounded-l-[var(--radius-md)] border-0 bg-transparent pl-[7px] pr-[3px]"
+        >
+          <span className="machine-head-icon" aria-hidden>
+            <span className={`machine-ico-dot dot ${machine.connected ? 'bg-[var(--ok)]' : 'bg-[var(--text-weak)]'}`} />
+            <CaretDown
+              className={`machine-ico-toggle machine-ico-open ${machine.connected ? 'text-[var(--ok)]' : 'text-[var(--text-weak)]'}`}
+              size={11}
+              weight="fill"
+            />
+            <CaretRight
+              className={`machine-ico-toggle machine-ico-closed ${machine.connected ? 'text-[var(--ok)]' : 'text-[var(--text-weak)]'}`}
+              size={11}
+              weight="fill"
+            />
+          </span>
+        </button>
         <button
           type="button"
           {...attributes}
@@ -168,11 +194,10 @@ function SortableMachineBlock({
             }
             openMachine(machine, selectedIde, setSelectedIde, selectMachine, onNavigate);
           }}
-          className={`machine-row-drag flex min-w-0 flex-1 items-center gap-2 self-stretch border-0 bg-transparent px-2.5 py-2 text-left ${
+          className={`machine-row-drag flex min-w-0 flex-1 items-center gap-2 self-stretch border-0 bg-transparent py-2 pl-0 pr-2.5 text-left ${
             machine.connected ? 'text-[var(--text-primary)]' : 'text-[var(--text-weak)]'
           }`}
         >
-          <span className={`dot ${machine.connected ? 'bg-[var(--ok)]' : 'bg-[var(--text-weak)]'}`} />
           {/* If an alias was set, show the alias (hover reveals the real hostname): in a 240px rail the hostname
               is often clipped to "paopaode...", which is exactly what the alias is for. */}
           <span
@@ -181,6 +206,16 @@ function SortableMachineBlock({
           >
             {machineLabel(machine)}
           </span>
+          {hiddenApprovals > 0 && (
+            <span
+              className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-[var(--accent)]"
+              title={`${hiddenApprovals} 项待审批`}
+            >
+              <WarningCircle size={12} weight="fill" aria-hidden />
+              {hiddenApprovals}
+              <span className="sr-only"> 项待审批</span>
+            </span>
+          )}
           {/* Offline machines don't show "updatable": you can't install now, and it would crowd hostname off next to "offline";
               version and the update entry live in the ⋯ menu, so the info isn't lost. */}
           {machine.connected && isOutdated(machine.cliVersion, cliLatest) && (
@@ -212,70 +247,72 @@ function SortableMachineBlock({
         <MachineRowMenu machine={machine} />
       </div>
 
-      {/* IDE sub-rows are expanded by default: you can see each IDE's status and pending approvals without clicking the machine. */}
-      <div className="mt-1 flex flex-col gap-0.5">
-        {machine.contentOnly
-          ? readOnlyIdes.map(ide => (
-              <SessionSourceRow
-                key={ide}
-                ide={ide}
-                active={selected && activeTarget.kind === 'ide' && ide === selectedIde}
-                onOpen={() => {
-                  noteUserSwitch();
-                  setSelectedIde(ide);
-                  selectMachine(machine.agentId);
-                  useUiStore.getState().showIde(ide);
-                  onNavigate?.();
-                }}
-              />
-            ))
-          : visibleSlots(Object.keys(selected && Object.keys(ides).length > 0 ? ides : (machine.ides ?? {}))).map((ide) => {
-              // The selected machine uses the live store (faster); others only have the summary from machines:list.
-              const status = selected
-                ? { connected: ideConnected(ide), pendingApprovals: approvalsOf(ide), host: ides[ide]?.host }
-                : machine.ides?.[ide];
-              const n = status?.pendingApprovals ?? 0;
-              // When the machine is offline, IDE status is frozen and a green dot would be a lie.
-              const ideOnline = machine.connected && status?.connected === true;
-              const active = selected && activeTarget.kind === 'ide' && ide === selectedIde;
-              return (
-                <button
+      {/* IDE sub-rows are expanded by default and hidden when the user folds this machine. */}
+      {!collapsed && (
+        <div className="mt-1 flex flex-col gap-0.5">
+          {machine.contentOnly
+            ? readOnlyIdes.map(ide => (
+                <SessionSourceRow
                   key={ide}
-                  type="button"
-                  onClick={() => { noteUserSwitch(); selectMachine(machine.agentId); setSelectedIde(ide); useUiStore.getState().showIde(ide); onNavigate?.(); }}
-                  className={`ml-5 flex w-[calc(100%-20px)] items-center gap-2 rounded-[var(--radius-md)] border-0 px-2.5 py-1.5 text-left text-[length:var(--text-chrome)] text-[var(--text-secondary)] ${
-                    active ? 'bg-[var(--bg-3)]' : 'bg-transparent'
-                  }`}
-                >
-                  <Cpu size={14} />
-                  {/* `truncate`: the plugin label ("CodeBuddy · VS Code 插件") is ~2x the name — the rail is 240px and must not wrap. */}
-                  <span className="flex-1 truncate">{ideTitle(ide, status?.host)}</span>
-                  {/* No summary (older server): don't draw a dot. Not drawing = unknown, more honest than a gray dot. */}
-                  {status && (
-                    <span className={`dot-sm ${ideOnline ? 'bg-[var(--ok)]' : 'bg-[var(--text-weak)]'}`} />
-                  )}
-                  {n > 0 && (
-                    <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)]">
-                      <WarningCircle size={12} weight="fill" />
-                      {n}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-        {showCli && (
-          <CliEntryRow
-            active={selected && (activeTarget.kind === 'cli' || activeTarget.kind === 'cli-home') && activeTarget.agentId === machine.agentId}
-            dot={cliDot}
-            onOpen={() => {
-              noteUserSwitch();
-              selectMachine(machine.agentId);
-              useUiStore.getState().showCliHome(machine.agentId);
-              onNavigate?.();
-            }}
-          />
-        )}
-      </div>
+                  ide={ide}
+                  active={selected && activeTarget.kind === 'ide' && ide === selectedIde}
+                  onOpen={() => {
+                    noteUserSwitch();
+                    setSelectedIde(ide);
+                    selectMachine(machine.agentId);
+                    useUiStore.getState().showIde(ide);
+                    onNavigate?.();
+                  }}
+                />
+              ))
+            : visibleSlots(Object.keys(selected && Object.keys(ides).length > 0 ? ides : (machine.ides ?? {}))).map((ide) => {
+              // The selected machine uses the live store (faster); others only have the summary from machines:list.
+                const status = selected
+                  ? { connected: ideConnected(ide), pendingApprovals: approvalsOf(ide), host: ides[ide]?.host }
+                  : machine.ides?.[ide];
+                const n = status?.pendingApprovals ?? 0;
+                // When the machine is offline, IDE status is frozen and a green dot would be a lie.
+                const ideOnline = machine.connected && status?.connected === true;
+                const active = selected && activeTarget.kind === 'ide' && ide === selectedIde;
+                return (
+                  <button
+                    key={ide}
+                    type="button"
+                    onClick={() => { noteUserSwitch(); selectMachine(machine.agentId); setSelectedIde(ide); useUiStore.getState().showIde(ide); onNavigate?.(); }}
+                    className={`ml-5 flex w-[calc(100%-20px)] items-center gap-2 rounded-[var(--radius-md)] border-0 px-2.5 py-1.5 text-left text-[length:var(--text-chrome)] text-[var(--text-secondary)] ${
+                      active ? 'bg-[var(--bg-3)]' : 'bg-transparent'
+                    }`}
+                  >
+                    <Cpu size={14} />
+                    {/* `truncate`: the plugin label ("CodeBuddy · VS Code 插件") is ~2x the name — the rail is 240px and must not wrap. */}
+                    <span className="flex-1 truncate">{ideTitle(ide, status?.host)}</span>
+                    {/* No summary (older server): don't draw a dot. Not drawing = unknown, more honest than a gray dot. */}
+                    {status && (
+                      <span className={`dot-sm ${ideOnline ? 'bg-[var(--ok)]' : 'bg-[var(--text-weak)]'}`} />
+                    )}
+                    {n > 0 && (
+                      <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)]">
+                        <WarningCircle size={12} weight="fill" />
+                        {n}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+          {showCli && (
+            <CliEntryRow
+              active={selected && (activeTarget.kind === 'cli' || activeTarget.kind === 'cli-home') && activeTarget.agentId === machine.agentId}
+              dot={cliDot}
+              onOpen={() => {
+                noteUserSwitch();
+                selectMachine(machine.agentId);
+                useUiStore.getState().showCliHome(machine.agentId);
+                onNavigate?.();
+              }}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }

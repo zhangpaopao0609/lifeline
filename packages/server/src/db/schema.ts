@@ -20,6 +20,8 @@ export const machines = sqliteTable('machines', {
   snapshotJson: text('snapshot_json'),
   /** Manual rail position (drag sorting). null = never reordered → registration order, appended at the end. */
   sortOrder: integer('sort_order'),
+  /** Manual rail fold state (1 = collapsed, null/0 = expanded). */
+  collapsed: integer('collapsed'),
 });
 
 export const machineTokens = sqliteTable('machine_tokens', {

@@ -641,6 +641,64 @@ body.is-col-resizing * {
   cursor: move;
 }
 
+/* Machine-rail fold slot (mirrors .sess-head-icon): expanded idle shows the status dot, desktop hover
+   or keyboard focus swaps to a down caret in place, and collapsed keeps a right caret permanently. */
+.machine-toggle-btn {
+  cursor: pointer;
+}
+
+.machine-toggle-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.machine-head-icon {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.machine-head-icon > * {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  transition: opacity var(--duration-fast) var(--ease-spring);
+}
+
+.machine-head-icon .machine-ico-toggle {
+  opacity: 0;
+}
+
+.machine-head.is-collapsed .machine-head-icon .machine-ico-dot,
+.machine-head.is-collapsed .machine-head-icon .machine-ico-open,
+.machine-head:not(.is-collapsed) .machine-head-icon .machine-ico-closed {
+  display: none;
+}
+
+.machine-head.is-collapsed .machine-head-icon .machine-ico-closed {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .machine-head:not(.is-collapsed):hover .machine-head-icon .machine-ico-dot {
+    opacity: 0;
+  }
+
+  .machine-head:not(.is-collapsed):hover .machine-head-icon .machine-ico-open {
+    opacity: 1;
+  }
+}
+
+.machine-head:not(.is-collapsed) .machine-toggle-btn:focus-visible .machine-head-icon .machine-ico-dot {
+  opacity: 0;
+}
+
+.machine-head:not(.is-collapsed) .machine-toggle-btn:focus-visible .machine-head-icon .machine-ico-open {
+  opacity: 1;
+}
+
 .icon-btn {
   background: none;
   border: 0;

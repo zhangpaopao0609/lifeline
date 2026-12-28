@@ -486,18 +486,20 @@ describe('AgentDirectory', () => {
       'machine-xyz',
     );
 
-    // The list always has one row: old id disappears; snapshot / ledger / body follow the new id
+    // The list always has one row: old id disappears; snapshot / ledger / body / collapsed follow the new id
     assert.deepEqual(d.listMachines('alice').map(m => m.agentId), ['machine-xyz']);
-    assert.equal(d.getState('machine-xyz')?.ides.cursor?.connected, true, '快照跟着改签');
+    assert.equal(d.listMachines('alice')[0]?.collapsed, true, '折叠态跟着内存改签');
+    assert.equal(d.getState('machine-xyz')?.ides['grok-build']?.connected, true, '快照跟着改签');
     assert.deepEqual(sessionStore.findSessionOwners('s1', 'codebuddy'), ['machine-xyz']);
     assert.equal(sessionStore.readSession('machine-xyz', 's1', 'codebuddy')?.length, 1, '正文跟着搬');
 
-    // After restart the old row must not come back to life
+    // After restart the old row must not come back to life and collapsed persists on the new id
     const reloaded = new AgentDirectory(newStore(), {
       persistDebounceMs: 0,
       sessionStore,
     });
     assert.deepEqual(reloaded.listMachines('alice').map(m => m.agentId), ['machine-xyz']);
+    assert.equal(reloaded.listMachines('alice')[0]?.collapsed, true, '重启后新 id 仍保留折叠态');
   });
 
   it('does not adopt a live machine that shares the hostname', () => {
@@ -1058,6 +1060,35 @@ describe('AgentDirectory', () => {
     d.register(fakeSocket('sb'), { agentId: 'agent-b', hostname: 'B' });
     assert.equal(d.reorderMachines(['agent-b']), true);
     assert.deepEqual(d.listMachines().map(m => m.agentId), ['agent-b', 'agent-a'], '手动排过的在前，没排过的按注册顺序殿后');
+  });
+
+  it('persists collapsed across server restart and agent reconnect, and refuses unknown id', () => {
+    const s1 = fakeSocket('sa1');
+    d.register(s1, { agentId: 'agent-a', hostname: 'A' });
+    assert.equal(d.listMachines()[0]?.collapsed, undefined, '默认展开');
+
+    let changed = 0;
+    d.on('machines:changed', () => {
+      changed += 1;
+    });
+    assert.equal(d.setCollapsed('agent-a', true), true);
+    assert.equal(changed, 1);
+    assert.equal(d.listMachines()[0]?.collapsed, true);
+
+    // Agent reconnect + state push must never wipe user's collapsed state
+    const s2 = fakeSocket('sa2');
+    d.register(s2, { agentId: 'agent-a', hostname: 'A' });
+    d.applyFull(s2, { ides: { 'grok-build': { ...emptyCursorState(), connected: true } } });
+    assert.equal(d.listMachines()[0]?.collapsed, true, 'agent 重连与状态全量推送不覆盖 collapsed');
+
+    // Server restart: collapsed comes back from SQLite
+    const reloaded = new AgentDirectory(store, { persistDebounceMs: 0, now: () => 60, sessionStore });
+    assert.equal(reloaded.listMachines()[0]?.collapsed, true, '重启后恢复折叠态');
+
+    assert.equal(d.setCollapsed('agent-a', false), true);
+    assert.equal(d.listMachines()[0]?.collapsed, undefined, '展开后省略 collapsed');
+
+    assert.equal(d.setCollapsed('does-not-exist', true), false, '未知机器拒绝');
   });
 
   describe('orphaned slot pruning on register', () => {

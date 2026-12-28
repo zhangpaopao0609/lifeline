@@ -219,6 +219,32 @@ describe('IdentityStore', () => {
       assert.deepEqual(store.loadMachines(), []);
     });
 
+    it('persists collapsed across reopen, upserts, id adoption, and clears back to undefined', () => {
+      const store = newStore();
+      store.upsertMachine({ agentId: 'a', hostname: 'Mac-mini.local', lastSeenAt: 1, snapshot: null });
+      assert.equal(store.loadMachines()[0].collapsed, undefined, '默认展开');
+
+      store.setMachineCollapsed('a', true);
+      assert.equal(newStore().loadMachines()[0].collapsed, true, '落盘且重开能读回');
+
+      store.upsertMachine({ agentId: 'a', hostname: 'Mac-mini.local', lastSeenAt: 2, snapshot: null });
+      assert.equal(store.loadMachines()[0].collapsed, true, 'upsert 不覆盖 collapsed');
+
+      store.renameMachine('a', 'machine-new');
+      const row = store.loadMachines()[0];
+      assert.equal(row.agentId, 'machine-new');
+      assert.equal(row.collapsed, true, '重绑 agentId 后保留折叠态');
+
+      store.setMachineCollapsed('machine-new', false);
+      assert.equal(newStore().loadMachines()[0].collapsed, undefined, '取消折叠后读回 undefined');
+    });
+
+    it('setMachineCollapsed of an unknown id does not throw', () => {
+      const store = newStore();
+      store.setMachineCollapsed('missing', true);
+      assert.deepEqual(store.loadMachines(), []);
+    });
+
     it('remove drops one id and keeps the others', () => {
       const store = newStore();
       store.upsertMachine({ agentId: 'a', hostname: 'A', lastSeenAt: 1, snapshot: null });
