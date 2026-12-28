@@ -2,6 +2,31 @@
 
 **English** | [简体中文](./CHANGELOG.zh-CN.md)
 
+## [0.8.0] - 2026-12-28
+
+### Features
+
+- Removed the legacy Cursor desktop CDP driver and `Cursor` slot (Cursor desktop now auto-upgrades in place to Grok Build): Grok Build moves to the primary slot in the console, and `lifeline uninstall` retains legacy `~/.cursor/argv.json` cleanup (`cursor-cli` ACP, CodeBuddy, CodeBuddy Insiders, VS Code, and Antigravity Hub are unaffected).
+
+### Bug Fixes
+
+- Grok Build now reads live desktop model preferences (`molten/prefs.json`) and reconciles desktop-switched models, auto-generates titles on the first send for untitled sessions, and aligns the untitled placeholder to "新建智能体".
+- Grok Build installation detection now recognizes in-place upgraded `Cursor.app` / `Cursor.exe` bundles carrying Grok Build's `product.json`, and `lifeline update --force` reliably restarts the running background daemon.
+- Antigravity Hub now supports Hub 2.43+ loopback HTTP endpoints and empty proto3 step responses.
+- Un-upgraded legacy agents can still reconnect safely during rolling upgrades; retired `cursor` metadata, events, and historical SQLite rows are safely ignored and pruned once upgraded.
+
+## [0.7.0] - 2026-12-22
+
+### Features
+
+- Grok Build desktop is its own slot on macOS and Windows: browse sessions grouped by workspace, start new chats inside a project, stream replies and tool calls live, queue follow-up prompts, switch Agent / Plan / Ask / Debug modes, pick models and parameters from a two-level selector, approve shell / mode-switch / web actions, answer multi-question prompts, and stop runs over the local daemon without CDP or restarting the app.
+- Machine rows in the sidebar can now be collapsed and expanded (keeping an approval indicator badge while collapsed), with collapsed state saved on the server and synced across devices.
+
+### Bug Fixes
+
+- Antigravity Hub now surfaces running background subagents on session tabs and in the timeline.
+- Switching Local Permissions in Antigravity Hub now writes the concrete preset reliably instead of leaving the previous setting active.
+
 ## [0.6.1] - 2026-12-07
 
 ### Features

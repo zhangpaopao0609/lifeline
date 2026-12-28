@@ -2,6 +2,31 @@
 
 [English](./CHANGELOG.md) | **简体中文**
 
+## [0.8.0] - 2026-12-28
+
+### 功能
+
+- 彻底移除旧版 Cursor 桌面端 CDP 驱动与 `Cursor` 槽位（Cursor 桌面端已全量自动升级为 Grok Build）：Grok Build 顺位提升至控制台首位，并保留 `lifeline uninstall` 对历史 `~/.cursor/argv.json` 的清理兜底（`cursor-cli` ACP、CodeBuddy、CodeBuddy Insiders、VS Code 与 Antigravity Hub 均不受影响）。
+
+### 修复
+
+- Grok Build 现在直接读取桌面端实时模型配置（`molten/prefs.json`）并自动对齐桌面端切换的模型，在首次发送时为未命名会话自动生成标题，并将未命名占位文案对齐为「新建智能体」。
+- Grok Build 安装探测现支持识别携带 Grok Build `product.json` 的原位升级 `Cursor.app` / `Cursor.exe`，且 `lifeline update --force` 会可靠重启运行中的后台进程。
+- Antigravity Hub 现支持 Hub 2.43+ 本地回环 HTTP 接口与空 proto3 步骤响应。
+- 尚未升级的旧版 agent 在滚动升级期间仍可安全重连，其上报的已退役 `cursor` 元数据、事件与历史 SQLite 记录会被安全忽略并在升级后自动清理。
+
+## [0.7.0] - 2026-12-22
+
+### 功能
+
+- Grok Build 桌面端成为 macOS 与 Windows 上的独立槽位：支持按工作区查看会话、在项目下新建会话、实时流式查看回复与工具调用、运行中队列追问、切换 Agent / Plan / Ask / Debug 模式、两级选择模型与参数、审批命令/切换模式/联网操作、提交多题问卷以及中断运行，直连本地 daemon，无需 CDP 端口，也不重启应用。
+- 侧边栏的机器分组支持折叠与展开（折叠时保留待审批提示徽标），折叠状态保存在服务端并跨设备同步。
+
+### 修复
+
+- Antigravity Hub 现在会在会话标签页和时间线中展示正在后台运行的子代理状态。
+- 修复 Antigravity Hub 切换 Local Permissions 时未能正确写入对应预设的问题。
+
 ## [0.6.1] - 2026-12-07
 
 ### 功能
