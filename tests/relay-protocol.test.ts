@@ -216,7 +216,7 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
 
   it('machine:select of a known id binds and emits that machine state:full', async () => {
     const a = await connectAgent({ agentId: 'agent-a', hostname: 'mbp' });
-    a.emit('state:full', { ...emptyCursorState(), connected: true, agentActivityText: 'hello-a' });
+    a.emit('state:full', { ides: { 'grok-build': { ...emptyCursorState(), connected: true, agentActivityText: 'hello-a' } } });
     const { sock, events } = await connectBrowser();
     await waitUntil(() =>
       (events['machines:list'] as Array<{ machines: MachineRow[] }>).some(p =>
@@ -225,15 +225,15 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
     );
     sock.emit('machine:select', { agentId: 'agent-a' });
     await waitUntil(() => events['state:full'].length > 0);
-    const full = events['state:full'][0] as { ides?: { cursor?: { agentActivityText: string | null } } };
-    assert.equal(full.ides?.cursor?.agentActivityText, 'hello-a');
+    const full = events['state:full'][0] as { ides?: { 'grok-build'?: { agentActivityText: string | null } } };
+    assert.equal(full.ides?.['grok-build']?.agentActivityText, 'hello-a');
   });
 
   it('unknown machine:select does not change the current binding', async () => {
     const a = await connectAgent({ agentId: 'agent-a', hostname: 'A' });
     const b = await connectAgent({ agentId: 'agent-b', hostname: 'B' });
-    a.emit('state:full', { ...emptyCursorState(), agentActivityText: 'from-a' });
-    b.emit('state:full', { ...emptyCursorState(), agentActivityText: 'from-b' });
+    a.emit('state:full', { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'from-a' } } });
+    b.emit('state:full', { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'from-b' } } });
 
     const { sock, events } = await connectBrowser();
     await waitUntil(() =>
@@ -251,10 +251,10 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
     assert.equal(events['state:full'].length, afterSelect);
 
     const patchCount = events['state:patch'].length;
-    a.emit('state:patch', { agentActivityText: 'still-a' });
+    a.emit('state:patch', { ide: 'grok-build', patch: { agentActivityText: 'still-a' } });
     await waitUntil(() => events['state:patch'].length > patchCount);
     const patch = events['state:patch'].at(-1) as { ide?: string; patch?: { agentActivityText: string } };
-    assert.equal(patch.ide, 'cursor');
+    assert.equal(patch.ide, 'grok-build');
     assert.equal(patch.patch?.agentActivityText, 'still-a');
   });
 
@@ -273,8 +273,8 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
   it('forwards state only to browsers bound to that agentId', async () => {
     const a = await connectAgent({ agentId: 'agent-a', hostname: 'A' });
     const b = await connectAgent({ agentId: 'agent-b', hostname: 'B' });
-    a.emit('state:full', { ...emptyCursorState(), agentActivityText: 'a0' });
-    b.emit('state:full', { ...emptyCursorState(), agentActivityText: 'b0' });
+    a.emit('state:full', { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'a0' } } });
+    b.emit('state:full', { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'b0' } } });
 
     const viewerA = await connectBrowser();
     const viewerB = await connectBrowser();
@@ -285,7 +285,7 @@ describe('relay protocol (MODE=server)', { concurrency: 1 }, () => {
       waitUntil(() => viewerB.events['state:full'].length > 0),
     ]);
 
-    a.emit('state:patch', { agentActivityText: 'a1' });
+    a.emit('state:patch', { ide: 'grok-build', patch: { agentActivityText: 'a1' } });
     await waitUntil(() => viewerA.events['state:patch'].length > 0);
     await new Promise(r => setTimeout(r, 50));
     assert.equal(viewerB.events['state:patch'].length, 0);

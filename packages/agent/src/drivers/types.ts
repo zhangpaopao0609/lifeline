@@ -1,16 +1,16 @@
 import type { CdpEndpointSource } from '../../../protocol/src/index.js';
 import type { CDPBridge, CDPBridgeOptions } from '../cdp/bridge.js';
 import type { CdpClient } from '../cdp/client.js';
-import type { CodeBuddyExecutor } from '../drivers/codebuddy/executor.js';
+import type { CommandExecutorApi } from '../command-router.js';
+import type { ContentLiveRuntime } from '../content-runtime.js';
 import type { CodeBuddyExtractor } from '../drivers/codebuddy/extractor.js';
-import type { CommandExecutor } from '../drivers/cursor/executor.js';
-import type { DOMExtractor } from '../drivers/cursor/extractor.js';
+import type { IdeSlot } from '../ide-slot.js';
 import type { ContentSource } from '../sources/content-source.js';
 import type { StateManager } from '../state-manager.js';
-import type { AgentConfig, CursorState, IdeKind, SelectorConfig, WindowKind } from '../types.js';
+import type { AgentConfig, CursorState, IdeKind, WindowKind } from '../types.js';
 
-export type AnyExtractor = DOMExtractor | CodeBuddyExtractor;
-export type AnyExecutor = CommandExecutor | CodeBuddyExecutor;
+export type AnyExtractor = Pick<CodeBuddyExtractor, 'start' | 'stop' | 'pause' | 'resume' | 'pollNow' | 'setClient'>;
+export type AnyExecutor = CommandExecutorApi;
 
 /** Target fields from the CDP /json list (was an inline type in ide-slot; shared at the driver layer). */
 export interface CdpTargetFields {
@@ -49,20 +49,18 @@ export interface LiveSlotHandle {
   now: () => number;
 }
 
-/** Extractor factory context: Cursor-specific window context fields that CodeBuddy ignores. */
+/** Extractor factory context. */
 export interface ExtractorFactoryContext {
-  selectors: SelectorConfig;
   onExtraction: (state: CursorState | null, errorMessage?: string | null) => void;
-  /** cursor: workbench active-window title (DOMExtractor's titleFn). */
+  /** Workbench active-window title. */
   activeWindowTitle: () => string;
-  /** cursor: active window kind (Agents overview switches to agents extract). CursorWindow['kind'] is optional; callers default it. */
+  /** Active window kind. */
   activeWindowKind: () => WindowKind;
 }
 
-/** Executor factory context: Cursor-specific window-kind provider that CodeBuddy ignores. */
+/** Executor factory context. */
 export interface ExecutorFactoryContext {
-  selectors: SelectorConfig;
-  /** cursor: executor window-kind provider (agents window uses a different command target). */
+  /** Executor window-kind provider. */
   windowKindProvider: () => 'agents' | 'project';
 }
 
@@ -149,11 +147,20 @@ export interface CdpIdeDriver {
   waitUntilReady: (slot: LiveSlotHandle) => Promise<boolean>;
 }
 
+/** Common slot factory options shared by all local-API (`hub-api`) drivers. */
+export interface LocalApiSlotOptions {
+  kind: IdeKind;
+  config: AgentConfig;
+  runtime: ContentLiveRuntime | null;
+  onPatch: (patch: Partial<CursorState>) => void;
+  onConnection?: (connected: boolean) => void;
+}
+
 /**
- * A driver for an IDE the agent reaches over the hub's local HTTPS JSON API
- * (Antigravity Hub), not CDP/DOM. It owns no browser surface, so it declares
- * only what disk projection and the routing gates need: no port discovery,
- * bridge options, extractor/executor, or live attach.
+ * A driver for an IDE the agent reaches over a local daemon/hub API
+ * (e.g. Antigravity Hub, Grok Build), not CDP/DOM. It owns no browser surface,
+ * so it declares only disk projection, routing gates, and its own slot factory:
+ * no port discovery, bridge options, extractor/executor, or live attach.
  */
 export interface HubApiIdeDriver {
   kind: IdeKind;
@@ -170,6 +177,8 @@ export interface HubApiIdeDriver {
   capabilities: {
     getPlanFull: boolean;
   };
+  /** Assemble this local-API IDE's live slot (poller/streams + executor + state manager). */
+  createSlot: (opts: LocalApiSlotOptions) => IdeSlot;
 }
 
 export type IdeDriver = CdpIdeDriver | HubApiIdeDriver;

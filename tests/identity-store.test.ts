@@ -126,7 +126,7 @@ describe('IdentityStore', () => {
         agentId: 'agent-a',
         hostname: 'mbp',
         lastSeenAt: 1000,
-        snapshot: sampleState(),
+        snapshot: { ides: { codebuddy: sampleState() } },
       });
       const rows = newStore().loadMachines();
       assert.equal(rows.length, 1);
@@ -134,11 +134,11 @@ describe('IdentityStore', () => {
       assert.equal(rows[0].hostname, 'mbp');
       assert.equal(rows[0].lastSeenAt, 1000);
       assert.equal(rows[0].updatedAt, 1_000);
-      const cursor
-        = rows[0].snapshot && 'ides' in rows[0].snapshot ? rows[0].snapshot.ides.cursor : undefined;
-      assert.equal(cursor?.connected, true);
-      assert.equal(cursor?.messages.length, 0);
-      assert.equal(cursor?._rawSignals, undefined);
+      const codebuddy
+        = rows[0].snapshot && 'ides' in rows[0].snapshot ? rows[0].snapshot.ides.codebuddy : undefined;
+      assert.equal(codebuddy?.connected, true);
+      assert.equal(codebuddy?.messages.length, 0);
+      assert.equal(codebuddy?._rawSignals, undefined);
     });
 
     it('upserts by agentId but keeps the owner of the first enrollment', () => {

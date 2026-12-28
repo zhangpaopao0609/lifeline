@@ -2,14 +2,10 @@ import type { ContentSource } from '../packages/agent/src/sources/content-source
 import type { IdeKind, MessageHeader, SessionMeta, SourceProbe } from '../packages/agent/src/sources/types.js';
 import type { AssistantMessage, ChatElement, ToolCallElement } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
-import Database from 'better-sqlite3';
-import { ContentLiveRuntime, DEFAULT_CODEBUDDY_ROOT, DEFAULT_CURSOR_VSCDB, defaultCodeBuddyRoot, defaultCursorVscdb, tryOpenCursorAdapter } from '../packages/agent/src/content-runtime.js';
+import { describe, it } from 'node:test';
+import { ContentLiveRuntime, DEFAULT_CODEBUDDY_ROOT, defaultCodeBuddyRoot, defaultCursorMoltenPrefs, defaultCursorVscdb } from '../packages/agent/src/content-runtime.js';
 import { CompositeContentSource } from '../packages/agent/src/sources/composite-content-source.js';
-import { CursorAdapter } from '../packages/agent/src/sources/cursor-adapter.js';
 
 // Platform-specific path pure functions. Measured: Cursor's DB is under %APPDATA%, while CodeBuddy's **content root**
 // is not userDataDir but %LOCALAPPDATA%\CodeBuddyExtension\Data — different layers; do not "unify" them.
@@ -20,6 +16,10 @@ describe('default content roots', () => {
     assert.equal(
       defaultCursorVscdb(env, 'C:\\h', 'win32'),
       'C:\\a\\Roaming\\Cursor\\User\\globalStorage\\state.vscdb',
+    );
+    assert.equal(
+      defaultCursorMoltenPrefs(env, 'C:\\h', 'win32'),
+      'C:\\a\\Roaming\\Cursor\\molten\\prefs.json',
     );
     assert.equal(
       defaultCodeBuddyRoot(env, 'C:\\h', 'win32'),
@@ -33,6 +33,10 @@ describe('default content roots', () => {
       join('/Users/x', 'Library/Application Support/Cursor/User/globalStorage/state.vscdb'),
     );
     assert.equal(
+      defaultCursorMoltenPrefs(env, '/Users/x', 'darwin'),
+      join('/Users/x', 'Library/Application Support/Cursor/molten/prefs.json'),
+    );
+    assert.equal(
       defaultCodeBuddyRoot(env, '/Users/x', 'darwin'),
       join('/Users/x', 'Library/Application Support/CodeBuddyExtension/Data'),
     );
@@ -41,16 +45,17 @@ describe('default content roots', () => {
       join('/home/x', '.config/Cursor/User/globalStorage/state.vscdb'),
     );
     assert.equal(
+      defaultCursorMoltenPrefs(env, '/home/x', 'linux'),
+      join('/home/x', '.config/Cursor/molten/prefs.json'),
+    );
+    assert.equal(
       defaultCodeBuddyRoot(env, '/home/x', 'linux'),
       join('/home/x', '.local/share/CodeBuddyExtension/Data'),
     );
   });
 
-  // The constants are the production path values (they are the default args of the two `tryOpen*Adapter`s); tests always go through the functions.
-  // Without this assertion, changing a constant back to a hard-code / wrong platform still greens the tests while production points at the wrong dir on Windows —
-  // exactly the class of bug this change is fixing.
+  // The constant is the production path value (default arg of `tryOpenCodeBuddyAdapter`); tests always go through the function.
   it('exports constants equal to the platform function with defaults', () => {
-    assert.equal(DEFAULT_CURSOR_VSCDB, defaultCursorVscdb());
     assert.equal(DEFAULT_CODEBUDDY_ROOT, defaultCodeBuddyRoot());
   });
 
@@ -60,15 +65,15 @@ describe('default content roots', () => {
       'C:\\h\\AppData\\Roaming\\Cursor\\User\\globalStorage\\state.vscdb',
     );
     assert.equal(
+      defaultCursorMoltenPrefs({}, 'C:\\h', 'win32'),
+      'C:\\h\\AppData\\Roaming\\Cursor\\molten\\prefs.json',
+    );
+    assert.equal(
       defaultCodeBuddyRoot({}, 'C:\\h', 'win32'),
       'C:\\h\\AppData\\Local\\CodeBuddyExtension\\Data',
     );
   });
 });
-
-let dir: string;
-let dbPath: string;
-let adapter: CursorAdapter;
 
 interface Rec {
   index: SessionMeta[][];
@@ -102,216 +107,121 @@ function recorder(): Rec & {
   };
 }
 
-function seed(opts?: {
-  subagent?: boolean;
+interface FakeSessionSource extends ContentSource {
+  listed: number;
+  projects: number;
+  addAssistant: (id: string, text: string) => void;
+  setAssistantText: (id: string, text: string) => void;
+  bumpOtherSession: () => void;
+  enrichToolWithDiff: () => void;
+}
+
+function makeSessionSource(opts?: {
   generatingIds?: string[];
   loadingTool?: boolean;
-}): void {
-  const db = new Database(dbPath);
-  db.exec(`
-    CREATE TABLE composerHeaders (
-      composerId TEXT PRIMARY KEY, workspaceId TEXT,
-      createdAt INTEGER, lastUpdatedAt INTEGER,
-      isArchived INTEGER, isSubagent INTEGER, value TEXT
-    );
-    CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);
-  `);
-  db.prepare(`INSERT INTO composerHeaders VALUES (?,?,?,?,?,?,?)`).run(
-    'cid1',
-    'ws1',
-    1,
-    2,
-    0,
-    0,
-    JSON.stringify({ name: 'Demo', unifiedMode: 'agent' }),
-  );
-  if (opts?.subagent) {
-    db.prepare(`INSERT INTO composerHeaders VALUES (?,?,?,?,?,?,?)`).run(
-      'cid-sub',
-      'ws1',
-      1,
-      3,
-      0,
-      1,
-      JSON.stringify({ name: 'Child' }),
-    );
-  }
-  const headers: unknown[] = [
-    {
-      bubbleId: 'h1',
-      type: 1,
-      createdAt: '2026-01-01T00:00:00.000Z',
-      grouping: { isRenderable: true, textPreview: 'hi' },
-    },
-    { bubbleId: 'skip', type: 2, grouping: { isRenderable: false } },
-    {
-      bubbleId: 'a1',
-      type: 2,
-      createdAt: '2026-01-01T00:00:01.000Z',
-      grouping: { isRenderable: true },
-    },
+}): FakeSessionSource {
+  const generating = new Set(opts?.generatingIds ?? []);
+  let version = 1;
+  const headers: MessageHeader[] = [
+    { messageId: 'h1', role: 'human', createdAt: 1, complete: true },
+    { messageId: 'a1', role: 'assistant', createdAt: 2, complete: !generating.has('a1') },
   ];
+  const elements = new Map<string, ChatElement>([
+    ['h1', { type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
+    ['a1', { type: 'assistant', id: 'a1', flatIndex: 1, text: 'ok', createdAt: 2 }],
+  ]);
   if (opts?.loadingTool) {
-    headers.push({
-      bubbleId: 't1',
-      type: 2,
-      createdAt: '2026-01-01T00:00:02.000Z',
-      grouping: { isRenderable: true },
+    headers.push({ messageId: 't1', role: 'assistant', createdAt: 3, complete: !generating.has('t1') });
+    elements.set('t1', {
+      type: 'tool',
+      id: 't1',
+      flatIndex: 2,
+      toolCallId: 'tc1',
+      status: generating.has('t1') ? 'loading' : 'completed',
+      action: 'read_file',
+      details: 'a.ts',
     });
   }
-  const composerData = {
-    _v: 18,
-    name: 'Demo',
-    status: 'none',
-    generatingBubbleIds: opts?.generatingIds ?? [],
-    fullConversationHeadersOnly: headers,
-  };
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    'composerData:cid1',
-    JSON.stringify(composerData),
-  );
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    'bubbleId:cid1:h1',
-    JSON.stringify({ type: 1, bubbleId: 'h1', text: 'hi', createdAt: 1 }),
-  );
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    'bubbleId:cid1:ghost',
-    JSON.stringify({ type: 2, bubbleId: 'ghost', text: 'should not index', createdAt: 1 }),
-  );
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    'bubbleId:cid1:a1',
-    JSON.stringify({ type: 2, bubbleId: 'a1', text: 'ok', createdAt: 2 }),
-  );
-  if (opts?.loadingTool) {
-    db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-      'bubbleId:cid1:t1',
-      JSON.stringify({
-        type: 2,
-        bubbleId: 't1',
-        text: '',
-        createdAt: 3,
-        toolFormerData: {
-          toolCallId: 'tc1',
-          name: 'read_file_v2',
-          status: 'loading',
-          params: '{"relativeWorkspacePath":"a.ts"}',
-        },
-      }),
-    );
-  }
-  db.close();
-}
 
-function addAssistant(id: string, text: string): void {
-  const db = new Database(dbPath);
-  const row = db
-    .prepare('SELECT value FROM cursorDiskKV WHERE key = ?')
-    .get('composerData:cid1') as { value: string };
-  const cd = JSON.parse(row.value) as {
-    fullConversationHeadersOnly: unknown[];
+  const source: FakeSessionSource = {
+    ide: 'codebuddy',
+    listed: 0,
+    projects: 0,
+    probe: (): SourceProbe => ({ ok: true, rootPath: '/stub/codebuddy' }),
+    changeSignal: () => version,
+    listSessions: () => {
+      source.listed += 1;
+      return [{
+        sessionId: 'cid1',
+        ide: 'codebuddy',
+        title: 'Demo',
+        createdAt: 1,
+        lastUpdatedAt: 2,
+      }];
+    },
+    enrichMeta: m => m,
+    hasSession: id => id === 'cid1',
+    readIndex: id => (id === 'cid1' ? headers.map(h => ({ ...h })) : []),
+    bubbleSizes: (id) => {
+      if (id !== 'cid1')
+        return new Map();
+      return new Map([...elements.entries()].map(([k, v]) => [k, JSON.stringify(v).length]));
+    },
+    projectSession: (id, onlyIds) => {
+      source.projects += 1;
+      if (id !== 'cid1')
+        return [];
+      const wanted = onlyIds ? new Set(onlyIds) : null;
+      const out: ChatElement[] = [];
+      let flat = 0;
+      for (const h of headers) {
+        if (wanted && !wanted.has(h.messageId))
+          continue;
+        const el = elements.get(h.messageId);
+        if (el) {
+          out.push({ ...el, flatIndex: flat++ });
+        }
+      }
+      return out;
+    },
+    addAssistant(id, text) {
+      headers.push({ messageId: id, role: 'assistant', createdAt: 4, complete: true });
+      elements.set(id, { type: 'assistant', id, flatIndex: headers.length - 1, text, createdAt: 4 });
+      version += 1;
+    },
+    setAssistantText(id, text) {
+      const prev = elements.get(id);
+      if (prev && prev.type === 'assistant') {
+        elements.set(id, { ...prev, text });
+        version += 1;
+      }
+    },
+    bumpOtherSession() {
+      version += 1;
+    },
+    enrichToolWithDiff() {
+      const prev = elements.get('t1');
+      if (prev && prev.type === 'tool') {
+        elements.set('t1', {
+          ...prev,
+          status: 'completed',
+          diffBlock: { blockKind: 'diff', code: '-before\n+after\n' },
+        });
+        version += 1;
+      }
+    },
   };
-  cd.fullConversationHeadersOnly.push({
-    bubbleId: id,
-    type: 2,
-    createdAt: '2026-01-01T00:00:03.000Z',
-    grouping: { isRenderable: true },
-  });
-  db.prepare('UPDATE cursorDiskKV SET value = ? WHERE key = ?').run(
-    JSON.stringify(cd),
-    'composerData:cid1',
-  );
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    `bubbleId:cid1:${id}`,
-    JSON.stringify({ type: 2, bubbleId: id, text, createdAt: 4 }),
-  );
-  db.close();
-}
-
-function setAssistantText(id: string, text: string): void {
-  const db = new Database(dbPath);
-  const row = db
-    .prepare('SELECT value FROM cursorDiskKV WHERE key = ?')
-    .get(`bubbleId:cid1:${id}`) as { value: string };
-  const bubble = JSON.parse(row.value) as { text: string };
-  bubble.text = text;
-  db.prepare('UPDATE cursorDiskKV SET value = ? WHERE key = ?').run(
-    JSON.stringify(bubble),
-    `bubbleId:cid1:${id}`,
-  );
-  db.close();
-}
-
-function addOtherComposer(): void {
-  const db = new Database(dbPath);
-  db.prepare(`INSERT INTO composerHeaders VALUES (?,?,?,?,?,?,?)`).run(
-    'cid-other',
-    'ws1',
-    1,
-    9,
-    0,
-    0,
-    JSON.stringify({ name: 'Other' }),
-  );
-  db.close();
-}
-
-function enrichToolWithDiff(): void {
-  const db = new Database(dbPath);
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    'composer.content.aaa',
-    'before\n',
-  );
-  db.prepare('INSERT INTO cursorDiskKV VALUES (?,?)').run(
-    'composer.content.bbb',
-    'after\n',
-  );
-  const row = db
-    .prepare('SELECT value FROM cursorDiskKV WHERE key = ?')
-    .get('bubbleId:cid1:t1') as { value: string };
-  const bubble = JSON.parse(row.value) as {
-    toolFormerData: {
-      name: string;
-      status: string;
-      result?: unknown;
-    };
-  };
-  bubble.toolFormerData.name = 'edit_file_v2';
-  bubble.toolFormerData.status = 'completed';
-  bubble.toolFormerData.result = {
-    beforeContentId: 'composer.content.aaa',
-    afterContentId: 'composer.content.bbb',
-  };
-  db.prepare('UPDATE cursorDiskKV SET value = ? WHERE key = ?').run(
-    JSON.stringify(bubble),
-    'bubbleId:cid1:t1',
-  );
-  db.close();
+  return source;
 }
 
 describe('ContentLiveRuntime', () => {
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'vscdb-rt-'));
-    dbPath = join(dir, 'state.vscdb');
-  });
-  afterEach(() => {
-    adapter?.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it('first tick does not list all disk sessions; active session full has h1 not ghost/skip; unchanged dataVersion does not emit again', () => {
-    seed({ subagent: true });
-    adapter = new CursorAdapter(dbPath);
-    let listed = 0;
-    const origList = adapter.listSessions.bind(adapter);
-    adapter.listSessions = () => {
-      listed += 1;
-      return origList();
-    };
+  it('first tick does not list all disk sessions; active session full has h1; unchanged changeSignal does not emit again', () => {
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
 
     rt.tick();
-    assert.equal(listed, 0, 'must not scan every composer for the web');
+    assert.equal(adapter.listed, 0, 'must not scan every session for the web');
     assert.equal(rec.index.length, 0);
     assert.equal(rec.full.length, 0);
 
@@ -319,46 +229,36 @@ describe('ContentLiveRuntime', () => {
     rt.tick();
     assert.equal(rec.full.length, 1, 'active tick calls onSessionFull');
     assert.equal(rec.full[0].sessionId, 'cid1');
-    assert.equal(rec.full[0].ide, 'cursor');
+    assert.equal(rec.full[0].ide, 'codebuddy');
     const ids = rec.full[0].messages.map(m => m.id);
     assert.ok(ids.includes('h1'));
-    assert.ok(!ids.includes('ghost'));
-    assert.ok(!ids.includes('skip'));
     assert.equal(rec.index.length, 0);
 
     rt.tick();
-    assert.equal(rec.full.length, 1, 'unchanged dataVersion does not onSessionFull again');
+    assert.equal(rec.full.length, 1, 'unchanged changeSignal does not onSessionFull again');
     assert.equal(rec.index.length, 0);
-    assert.equal(listed, 0);
+    assert.equal(adapter.listed, 0);
     assert.equal(rec.append.length, 0);
   });
 
-  it('does not re-project the active session when another composer bumps data_version', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
-    let projects = 0;
-    const orig = adapter.projectSession.bind(adapter);
-    adapter.projectSession = (sessionId: string) => {
-      projects += 1;
-      return orig(sessionId);
-    };
+  it('does not re-project the active session when another session bumps changeSignal', () => {
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
     rt.tick();
-    assert.equal(projects, 1);
+    assert.equal(adapter.projects, 1);
     assert.equal(rec.full.length, 1);
 
-    addOtherComposer();
+    adapter.bumpOtherSession();
     rt.tick();
-    assert.equal(projects, 1, 'cid1 index unchanged — skip projectSession');
+    assert.equal(adapter.projects, 1, 'cid1 index unchanged — skip projectSession');
     assert.equal(rec.full.length, 1);
     assert.equal(rec.append.length, 0);
   });
 
   it('skips ticks while paused so a command is not blocked by projection', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -371,8 +271,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('requestSession always emits onSessionFull', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.tick();
@@ -385,8 +284,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('stays silent for a session that is not on this machine', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
 
@@ -408,8 +306,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('full resets the stream seq, appends advance it, and a sinceSeq hit answers sync only', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -417,19 +314,19 @@ describe('ContentLiveRuntime', () => {
     assert.equal(rec.full.length, 1);
     assert.equal(rec.full[0].seq, 0, 'full 是基准重置，恒为 0');
 
-    addAssistant('a2', 'later');
+    adapter.addAssistant('a2', 'later');
     rt.tick();
     assert.equal(rec.append.length, 1);
     assert.equal(rec.append[0].seq, 1);
 
-    addAssistant('a3', 'even later');
+    adapter.addAssistant('a3', 'even later');
     rt.tick();
     assert.equal(rec.append.length, 2);
     assert.equal(rec.append[1].seq, 2);
 
     // Match: do not re-project, only reply sync
     rt.requestSession('cid1', 2);
-    assert.deepEqual(rec.sync, [{ sessionId: 'cid1', ide: 'cursor', seq: 2 }]);
+    assert.deepEqual(rec.sync, [{ sessionId: 'cid1', ide: 'codebuddy', seq: 2 }]);
     assert.equal(rec.full.length, 1);
 
     // Mismatch (a packet was missed) with a baseline: reply the current full projection as a patch; not a writeSession-style full, and not empty-diff→sync
@@ -442,19 +339,18 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('answers a stale sinceSeq with the current projection as a patch', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
     rt.tick();
     assert.equal(rec.full[0].seq, 0);
 
-    addAssistant('a2', 'later');
+    adapter.addAssistant('a2', 'later');
     rt.tick();
     assert.equal(rec.append[0].seq, 1);
 
-    addAssistant('a3', 'even later');
+    adapter.addAssistant('a3', 'even later');
     rt.tick();
     rt.requestSession('cid1', 0);
     assert.equal(rec.full.length, 1, '不重投影整份权威 full');
@@ -466,15 +362,14 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('does not answer sync when the disk changed since the last emit', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
     rt.tick();
     assert.equal(rec.full[0].seq, 0);
 
-    addAssistant('a2', 'later');
+    adapter.addAssistant('a2', 'later');
     // seq is still 0 but the disk changed (e.g. the daemon was not following just now): must not reply only sync and drop the new content
     rt.requestSession('cid1', 0);
     assert.equal(rec.sync.length, 0);
@@ -483,8 +378,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('answers sync from a restored watermark without a fresh full', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -497,14 +391,13 @@ describe('ContentLiveRuntime', () => {
     const rec2 = recorder();
     const rt2 = new ContentLiveRuntime(adapter, rec2.handlers, { watermark: snapshot });
     rt2.requestSession('cid1', 0);
-    assert.deepEqual(rec2.sync, [{ sessionId: 'cid1', ide: 'cursor', seq: 0 }]);
+    assert.deepEqual(rec2.sync, [{ sessionId: 'cid1', ide: 'codebuddy', seq: 0 }]);
     assert.equal(rec2.full.length, 0, '重启后不再整份重投影');
     assert.equal(rec2.patch.length, 0);
   });
 
   it('re-sends a full when a watermark predates the current projection format', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -524,8 +417,7 @@ describe('ContentLiveRuntime', () => {
   // (ORDER BY flat_index) interleaved the newest turns into the middle of the session (2026-09-30).
   // After a restart the disk moving means one authoritative full, with unique consecutive flatIndex.
   it('re-sends a numbered full (never a 0-based delta) when the disk moved while the process was down', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -533,7 +425,7 @@ describe('ContentLiveRuntime', () => {
     const baseline = rec.full[0].messages.length;
     const snapshot = rt.watermarkSnapshot();
 
-    addAssistant('a9', 'written while we were down');
+    adapter.addAssistant('a9', 'written while we were down');
 
     const rec2 = recorder();
     const rt2 = new ContentLiveRuntime(adapter, rec2.handlers, { watermark: snapshot });
@@ -548,8 +440,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('keeps global flatIndex for appends after a restart (first tick after restore heals with a full)', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -560,7 +451,7 @@ describe('ContentLiveRuntime', () => {
     const rec2 = recorder();
     const rt2 = new ContentLiveRuntime(adapter, rec2.handlers, { watermark: snapshot });
     rt2.setActiveSession('cid1');
-    addAssistant('a9', 'new message after restart');
+    adapter.addAssistant('a9', 'new message after restart');
     rt2.tick();
 
     // No append may restart at 0: either a full (globally numbered) or an append that continues at `baseline`.
@@ -571,32 +462,30 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('appends new ids after disk change', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
     rt.tick();
     assert.equal(rec.full.length, 1);
 
-    addAssistant('a2', 'later');
+    adapter.addAssistant('a2', 'later');
     rt.tick();
     assert.equal(rec.full.length, 1);
     assert.equal(rec.append.length, 1);
     assert.equal(rec.append[0].sessionId, 'cid1');
-    assert.equal(rec.append[0].ide, 'cursor');
+    assert.equal(rec.append[0].ide, 'codebuddy');
     assert.ok(rec.append[0].messages.some(m => m.id === 'a2'));
   });
 
   it('renumbers flatIndex globally on incremental pushes', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
     rt.tick(); // full：0..n-1
     const baseline = rec.full[0].messages.length;
-    addAssistant('a2', 'second assistant message');
+    adapter.addAssistant('a2', 'second assistant message');
     rt.tick();
     const pushed = rec.append.at(-1)!.messages;
     const flat = pushed.map(m => (m as { flatIndex: number }).flatIndex);
@@ -606,8 +495,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('overlays liveTail only on its own message and only while that message is incomplete', () => {
-    seed({ generatingIds: ['a1'] });
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource({ generatingIds: ['a1'] });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -618,8 +506,6 @@ describe('ContentLiveRuntime', () => {
     assert.equal(first.text, 'ok from the live DOM');
 
     // 归属错（liveTail 指向不存在的 a2）→ a1 任何时刻都不得挂上 a2 声称的文字。
-    // （Task 3 落地后这一拍会触发磁盘自愈 append——a1 回到磁盘真值——那是期望行为；
-    //  这里只锁「外来文字绝不出现」。）
     rt.tick({ liveTail: { sessionId: 'cid1', messageId: 'a2', text: 'text that belongs to another message' } });
     const emitted1 = [...rec.full, ...rec.append, ...rec.patch].flatMap(e => e.messages);
     assert.ok(emitted1.every(m => (m as AssistantMessage).text !== 'text that belongs to another message'));
@@ -634,8 +520,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('never overlays when the target header is complete', () => {
-    seed(); // 全部 complete
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource(); // 全部 complete
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -645,8 +530,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('does not overlay shorter live text even when ownership matches (length guard stays)', () => {
-    seed({ generatingIds: ['a1'] });
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource({ generatingIds: ['a1'] });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -656,15 +540,14 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('re-reads a tainted id on the next tick and clears the taint once the disk text is back', () => {
-    seed({ generatingIds: ['a1'] });
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource({ generatingIds: ['a1'] });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
     rt.tick({ liveTail: { sessionId: 'cid1', messageId: 'a1', text: 'live text pushed early' } });
     assert.equal((rec.full[0].messages.find(m => m.id === 'a1') as AssistantMessage).text, 'live text pushed early');
 
-    // 磁盘一字未动（PRAGMA data_version 不变）—— 老实现就此永久不再纠正
+    // 磁盘一字未动（changeSignal 不变）—— 老实现就此永久不再纠正
     rt.tick();
     const healed = rec.append.at(-1)!.messages.find(m => m.id === 'a1') as AssistantMessage;
     assert.equal(healed.text, 'ok');
@@ -673,8 +556,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('clears the taint when the disk converges to the tainted text (streaming happy path)', () => {
-    seed({ generatingIds: ['a1'] });
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource({ generatingIds: ['a1'] });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -682,7 +564,7 @@ describe('ContentLiveRuntime', () => {
 
     // 磁盘最终写入的正文与污染文字逐字相同（流式收敛的正常结局）：
     // 清集依据必须是「已重读」，否则 taint 卡死、sync 从此失效
-    setAssistantText('a1', 'live text pushed early');
+    adapter.setAssistantText('a1', 'live text pushed early');
     rt.tick();
     // 未完成末条的例行重发会把 seq 推进一格（既有行为），对账要用当前 seq
     rt.requestSession('cid1', rec.append.at(-1)?.seq ?? 0);
@@ -690,8 +572,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('does not answer sync while the taint set is not empty', () => {
-    seed({ generatingIds: ['a1'] });
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource({ generatingIds: ['a1'] });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -702,8 +583,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('does not overlay liveTail for another session or shorter text', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -715,33 +595,8 @@ describe('ContentLiveRuntime', () => {
     assert.equal(rec.append.length, 0);
   });
 
-  it('rewrites loading tools to completed when generatingBubbleIds is empty', () => {
-    seed({ loadingTool: true });
-    adapter = new CursorAdapter(dbPath);
-    const rec = recorder();
-    const rt = new ContentLiveRuntime(adapter, rec.handlers);
-    rt.setActiveSession('cid1');
-    rt.tick();
-    const tool = rec.full[0].messages.find(m => m.type === 'tool') as ToolCallElement;
-    assert.equal(tool.status, 'completed');
-    assert.equal(rec.index.length, 0);
-  });
-
-  it('keeps loading tools while generatingBubbleIds is non-empty', () => {
-    seed({ loadingTool: true, generatingIds: ['t1'] });
-    adapter = new CursorAdapter(dbPath);
-    const rec = recorder();
-    const rt = new ContentLiveRuntime(adapter, rec.handlers);
-    rt.setActiveSession('cid1');
-    rt.tick();
-    const tool = rec.full[0].messages.find(m => m.type === 'tool') as ToolCallElement;
-    assert.equal(tool.status, 'loading');
-    assert.equal(rec.index.length, 0);
-  });
-
-  it('appends same-id tool when payload gains diff after fake-completed first tick', () => {
-    seed({ loadingTool: true });
-    adapter = new CursorAdapter(dbPath);
+  it('appends same-id tool when payload gains diff after first tick', () => {
+    const adapter = makeSessionSource({ loadingTool: true });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -751,7 +606,7 @@ describe('ContentLiveRuntime', () => {
     assert.equal(first.diffBlock, undefined);
     assert.equal(rec.append.length, 0);
 
-    enrichToolWithDiff();
+    adapter.enrichToolWithDiff();
     rt.tick();
     assert.equal(rec.append.length, 1);
     const appended = rec.append[0].messages.find(m => m.id === 't1') as ToolCallElement;
@@ -761,8 +616,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('does not overlay liveTail onto an earlier assistant when last element is a tool', () => {
-    seed({ loadingTool: true });
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource({ loadingTool: true });
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     rt.setActiveSession('cid1');
@@ -775,8 +629,7 @@ describe('ContentLiveRuntime', () => {
   });
 
   it('tick does not throw when adapter.changeSignal fails', () => {
-    seed();
-    adapter = new CursorAdapter(dbPath);
+    const adapter = makeSessionSource();
     const rec = recorder();
     const rt = new ContentLiveRuntime(adapter, rec.handlers);
     adapter.changeSignal = () => {
@@ -785,15 +638,6 @@ describe('ContentLiveRuntime', () => {
     assert.doesNotThrow(() => rt.tick());
     assert.equal(rec.index.length, 0);
     assert.equal(rec.full.length, 0);
-  });
-
-  it('tryOpenCursorAdapter forwards includeProcess false', () => {
-    seed({ loadingTool: true });
-    const a = tryOpenCursorAdapter(dbPath, { includeProcess: false });
-    assert.ok(a);
-    const msgs = a.projectSession('cid1');
-    assert.equal(msgs.some(m => m.type === 'tool' || m.type === 'thought'), false);
-    a.close();
   });
 });
 

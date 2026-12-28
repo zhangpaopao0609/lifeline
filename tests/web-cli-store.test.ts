@@ -893,8 +893,8 @@ describe('ActiveTarget', () => {
       { kind: 'cli', agentId: 'agent-a', epoch: 'epoch-a', source: 'cursor-cli', sessionId: 'sess-1' },
       shared,
     ), true);
-    assert.equal(canSendForTarget({ kind: 'ide', ide: 'cursor' }, shared), false);
-    assert.equal(canSendForTarget({ kind: 'ide', ide: 'cursor' }, {
+    assert.equal(canSendForTarget({ kind: 'ide', ide: 'grok-build' }, shared), false);
+    assert.equal(canSendForTarget({ kind: 'ide', ide: 'grok-build' }, {
       ...shared,
       ideConnected: true,
       contentOnly: false,
@@ -905,15 +905,15 @@ describe('ActiveTarget', () => {
       contentOnly: true,
     }), false);
 
-    const ide: ActiveTarget = { kind: 'ide', ide: 'cursor' };
+    const ide: ActiveTarget = { kind: 'ide', ide: 'grok-build' };
     assert.equal(nextActiveTarget(ide, 'agent-a', 'epoch-b', 'codebuddy'), ide);
     const cli: ActiveTarget = { kind: 'cli', agentId: 'agent-a', epoch: 'epoch-a', source: 'cursor-cli', sessionId: 'sess-1' };
-    assert.equal(nextActiveTarget(cli, 'agent-b', 'epoch-z', 'cursor'), cli);
-    assert.equal(nextActiveTarget(cli, 'agent-a', 'epoch-a', 'cursor'), cli);
+    assert.equal(nextActiveTarget(cli, 'agent-b', 'epoch-z', 'grok-build'), cli);
+    assert.equal(nextActiveTarget(cli, 'agent-a', 'epoch-a', 'grok-build'), cli);
   });
 
   it('draft 按 CLI target 隔离，IDE 仍共用一格', () => {
-    const ideA: ActiveTarget = { kind: 'ide', ide: 'cursor' };
+    const ideA: ActiveTarget = { kind: 'ide', ide: 'grok-build' };
     const ideB: ActiveTarget = { kind: 'ide', ide: 'codebuddy' };
     const cliA: ActiveTarget = { kind: 'cli', agentId: 'agent-a', epoch: 'epoch-a', source: 'cursor-cli', sessionId: 'sess-1' };
     const cliB: ActiveTarget = { kind: 'cli', agentId: 'agent-a', epoch: 'epoch-a', source: 'cursor-cli', sessionId: 'sess-2' };

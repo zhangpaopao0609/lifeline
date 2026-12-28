@@ -10,6 +10,7 @@ import {
   ensureCodeBuddyCdpArgv,
   isVscodeArgvPath,
   removeCodeBuddyCdpArgv,
+  removeCursorCdpArgv,
   resolveCodeBuddyArgvPath,
   resolveCodeBuddyArgvPaths,
 } from '../packages/cli/src/cdp-argv-file.js';
@@ -276,6 +277,47 @@ const USER_OWNED_ARGV = `{
 }
 `;
 
+describe('removeCursorCdpArgv (uninstall retention)', () => {
+  let home = '';
+
+  afterEach(() => {
+    if (home) {
+      rmSync(home, { recursive: true, force: true });
+      home = '';
+    }
+  });
+
+  it('strips managed remote-debugging-port from legacy Cursor argv.json for uninstall', () => {
+    home = mkdtempSync(join(tmpdir(), 'cursor-argv-'));
+    const env: NodeJS.ProcessEnv = { APPDATA: join(home, 'AppData', 'Roaming') };
+
+    const argv = cursorArgvPath(home, process.platform, env);
+    mkdirSync(dirname(argv), { recursive: true });
+    writeFileSync(argv, MARKED_0);
+
+    assert.equal(removeCursorCdpArgv(home, process.platform, env), true);
+    const after = readFileSync(argv, 'utf-8');
+    assert.equal(after.includes('Lifeline CDP'), false);
+    assert.doesNotMatch(after, /"remote-debugging-port"/);
+    assert.match(after, /"enable-crash-reporter": true/);
+  });
+
+  it('returns false when no legacy Cursor argv.json exists', () => {
+    home = mkdtempSync(join(tmpdir(), 'cursor-argv-'));
+    const env: NodeJS.ProcessEnv = { APPDATA: join(home, 'AppData', 'Roaming') };
+
+    assert.equal(removeCursorCdpArgv(home, process.platform, env), false);
+  });
+
+  it('no longer exports Cursor CDP write or probe helpers', async () => {
+    const argvFileMod = await import('../packages/cli/src/cdp-argv-file.js');
+    const argvStateMod = await import('../packages/cli/src/cdp-argv-state.js');
+    assert.equal('ensureCursorCdpArgv' in argvFileMod, false);
+    assert.equal('applyCursorCdpArgv' in argvStateMod, false);
+    assert.equal('cdpNotReachable' in argvStateMod, false);
+  });
+});
+
 describe('removeCodeBuddyCdpArgv', () => {
   let home: string;
 
@@ -328,7 +370,8 @@ describe('cdpSummary', () => {
   const IDE_ARGV = '/Users/x/.codebuddycn/argv.json';
 
   it('never tells a VSCode user that a manual restart is pointless', () => {
-    const s = cdpSummary('already', 'wrote', { codebuddyPaths: [VSCODE_ARGV] });
+    const s = cdpSummary('wrote', { codebuddyPaths: [VSCODE_ARGV] });
+    assert.equal(s.value, 'CodeBuddy');
     if (!canControlIde()) {
       assert.deepEqual(s.notes, ['This machine only reads session data (Linux); the debug port is not used here.']);
       return;
@@ -338,9 +381,10 @@ describe('cdpSummary', () => {
   });
 
   it('tells the standalone-IDE user the port was written and is read at startup', () => {
+    const s = cdpSummary('wrote', { codebuddyPaths: [IDE_ARGV] });
+    assert.equal(s.value, 'CodeBuddy');
     if (!canControlIde())
       return;
-    const s = cdpSummary('already', 'wrote', { codebuddyPaths: [IDE_ARGV] });
     // CodeBuddy applies argv.json at startup (measured), so the copy must NOT claim
     // a manual restart is pointless — that was true only for the wrong file path.
     assert.equal(s.notes.some(n => n.includes('Do NOT restart')), false);
@@ -348,17 +392,19 @@ describe('cdpSummary', () => {
     assert.equal(s.notes.some(n => n.includes('reads it at startup')), true);
   });
 
-  it('still warns the Cursor user (Cursor is the build that ignores argv.json)', () => {
-    if (!canControlIde())
-      return;
-    const s = cdpSummary('wrote', 'already', { codebuddyPaths: [] });
-    assert.equal(s.notes.some(n => n.includes('Do NOT restart Cursor')), true);
+  it('reports no CodeBuddy / VS Code install found when skipped', () => {
+    const s = cdpSummary('skipped');
+    assert.equal(s.value, 'no CodeBuddy / VS Code install found');
+    if (canControlIde())
+      assert.deepEqual(s.notes, []);
   });
 
   it('says nothing when nothing was written', () => {
+    const s = cdpSummary('already', { codebuddyPaths: [IDE_ARGV] });
+    assert.equal(s.value, 'CodeBuddy');
     if (!canControlIde())
       return;
-    assert.deepEqual(cdpSummary('already', 'already', { codebuddyPaths: [IDE_ARGV] }).notes, []);
+    assert.deepEqual(s.notes, []);
   });
 });
 

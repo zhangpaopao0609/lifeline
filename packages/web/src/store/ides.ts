@@ -13,22 +13,22 @@ import { create } from 'zustand';
 import { cdpIssueCopy } from '../lib/cdp-issue-copy';
 import { currentViewHint } from '../lib/view-state';
 import { visibleSlots } from '../lib/visible-slots';
-import { IDE_KINDS, parseIde } from '../net/protocol';
+import { IDE_KINDS, isIdeKind } from '../net/protocol';
 
 /** Production app.js: a synthetic composer id is not a real session (DOM placeholder tab-N) */
 export function isSyntheticComposerId(id: string | undefined | null): boolean {
   return !id || /^tab-\d+$/.test(id);
 }
 
-/** unwrapIdes: use the {ides} shape as-is; otherwise treat the whole payload as a single cursor (legacy/local compat) */
+/** unwrapIdes: use the {ides} shape as-is; ignore legacy bare payloads without an `ides` map */
 export function unwrapIdes(payload: StateFullWire): Partial<Record<IdeKind, CursorState>> {
   if (payload && typeof payload === 'object' && 'ides' in payload) {
     const ides = (payload as { ides: unknown }).ides;
-    if (ides && typeof ides === 'object') {
+    if (ides && typeof ides === 'object' && !Array.isArray(ides)) {
       return ides as Partial<Record<IdeKind, CursorState>>;
     }
   }
-  return { cursor: (payload as CursorState) || ({} as CursorState) };
+  return {};
 }
 
 /** sanitizeIncomingLive: do not pass through a synthetic activeComposerId (app.js 382-387) */
@@ -66,9 +66,11 @@ export function isDraftTab(tab: ChatTab | undefined | null): boolean {
 export function sendTargetOf(state: CursorState): SendMessageTarget | null {
   const tab = activeTabOf(state);
   if (!tab || !tab.title) {
-    // Antigravity Hub creates a new conversation automatically on send when 0 sessions exist.
-    if (state.activeWindowId === 'hub' && state.connected)
-      return { windowId: 'hub', tabTitle: 'Antigravity Hub' };
+    // Local-API slots (Antigravity Hub / Grok Build) create a new conversation automatically on send when 0 sessions exist.
+    if (state.activeWindowId === 'hub' && state.connected) {
+      const hubTitle = state.windows?.find(w => w.id === 'hub')?.title || state.windows?.[0]?.title || 'Antigravity Hub';
+      return { windowId: 'hub', tabTitle: hubTitle };
+    }
     return null;
   }
   const windowId = tab.windowId || state.activeWindowId;
@@ -248,7 +250,7 @@ export function targetBarStatusText(
   state: CursorState | undefined,
   running: boolean,
   unread = false,
-  ideLabel = 'Cursor',
+  ideLabel = 'IDE',
 ): string {
   if (!state)
     return '';
@@ -415,8 +417,8 @@ interface IdesStore {
   markLocalActive: (ide: IdeKind, windowId: string, composerId: string) => void;
 }
 
-/** Which IDE was last viewed (URL query > localStorage); fall back to cursor only when there is no record */
-const initialIde: IdeKind = currentViewHint().ide ?? 'cursor';
+/** Which IDE was last viewed (URL query > localStorage); fall back to the first slot when there is no record */
+const initialIde: IdeKind = currentViewHint().ide ?? IDE_KINDS[0];
 
 /**
  * Re-pick `selectedIde` when `state:full` arrives without the currently selected slot
@@ -477,14 +479,11 @@ export const useIdesStore = create<IdesStore>()(set => ({
   applyStatePatch: (wire) => {
     if (!wire || typeof wire !== 'object')
       return;
-    // Two shapes: { ide, patch } (multi-IDE) / bare Partial<CursorState> (legacy cursor)
-    let ide: IdeKind = 'cursor';
-    let body: Partial<CursorState> = wire as Partial<CursorState>;
     const rec = wire as Record<string, unknown>;
-    if (rec.ide && rec.patch && typeof rec.patch === 'object') {
-      ide = parseIde(rec.ide);
-      body = rec.patch as Partial<CursorState>;
-    }
+    if (!isIdeKind(rec.ide) || !rec.patch || typeof rec.patch !== 'object' || Array.isArray(rec.patch))
+      return;
+    const ide = rec.ide;
+    const body = rec.patch as Partial<CursorState>;
     // A patch never carries messages (the timeline uses session:*); strip the shape keys
     const rest = sanitizeIncomingLive({ ...body });
     delete rest.messages;

@@ -177,6 +177,21 @@ describe('agentRegisterSchema', () => {
     assert.equal(parsed.success, true);
   });
 
+  it('accepts unknown or retired IDE names in liveIdes and slots for mixed-version safety', () => {
+    const parsed = agentRegisterSchema.safeParse({
+      agentId: 'm-1',
+      liveIdes: ['retired-ide', 'codebuddy'],
+      slots: ['retired-ide', 'codebuddy'],
+    });
+    assert.equal(parsed.success, true);
+
+    assert.equal(agentRegisterSchema.safeParse({
+      agentId: 'm-old',
+      liveIdes: ['cursor', 'codebuddy'],
+      slots: ['cursor', 'codebuddy'],
+    }).success, true);
+  });
+
   it('rejects unknown register fields and illegal cliAcp', () => {
     assert.equal(agentRegisterSchema.safeParse({ ...uplink, token: 'secret' }).success, false);
     assert.equal(agentRegisterSchema.safeParse({
@@ -199,7 +214,7 @@ describe('agentRegisterSchema', () => {
       ...uplink,
       cliAcp: { protocolVersion: 1, platform: 'darwin', sources: [{ source: 'cursor-cli', extra: true }] },
     }).success, false);
-    assert.equal(agentRegisterSchema.safeParse({ ...uplink, liveIdes: ['cursor-cli'] }).success, false);
+    assert.equal(agentRegisterSchema.safeParse({ ...uplink, liveIdes: [42] }).success, false);
     assert.equal(agentRegisterSchema.safeParse({ ...uplink, platform: 'freebsd' }).success, false);
     assert.equal(agentRegisterSchema.safeParse({ ...uplink, contentSource: 'yes' }).success, false);
   });
@@ -217,8 +232,13 @@ describe('commandPayloadSchema', () => {
       selectorPath: 'div',
       composerId: 'comp',
       section: 'agents',
-      ide: 'cursor',
+      ide: 'grok-build',
     }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({
+      commandId: 'c1',
+      text: 'hi',
+      ide: 'cursor',
+    }).success, false);
     assert.equal(commandPayloadSchema.safeParse({
       commandId: 'c1',
       ide: 'codebuddy',

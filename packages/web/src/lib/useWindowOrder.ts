@@ -1,5 +1,7 @@
+import type { IdeKind } from '../net/protocol';
 import type { TabGroup } from './window-order';
 import { useEffect, useMemo, useState } from 'react';
+import { isLocalApiIde } from '../net/protocol';
 import {
   loadSavedOrder,
   mergeIncoming,
@@ -17,7 +19,7 @@ const HUB_AUTO_ORDER_OPTS = { trailingIds: ['hub'] as const };
  * After a drag: localStorage wins, and it survives refresh.
  * Incoming reshuffles caused by clicks do not change the UI order.
  */
-export function useWindowOrder(agentId: string | undefined, ide: string, groups: TabGroup[]): {
+export function useWindowOrder(agentId: string | undefined, ide: IdeKind, groups: TabGroup[]): {
   groups: TabGroup[];
   reorder: (fromId: string, toId: string) => void;
 } {
@@ -45,18 +47,19 @@ export function useWindowOrder(agentId: string | undefined, ide: string, groups:
     }
   }
 
-  // Unless the user manually dragged, keep Hub's ungrouped bucket (`hub`) after
+  // Unless the user manually dragged, keep local-API IDEs' ungrouped bucket (`hub`) after
   // all project windows so the cold-start placeholder or early poll never pins
   // `未归属项目` above arriving project groups.
-  const autoOpts = stored === null && ide === 'antigravity' ? HUB_AUTO_ORDER_OPTS : undefined;
+  const isLocalApi = isLocalApiIde(ide);
+  const autoOpts = stored === null && isLocalApi ? HUB_AUTO_ORDER_OPTS : undefined;
 
   useEffect(() => {
     if (stored)
       return;
     const incoming = incomingSig ? incomingSig.split('\0').filter(Boolean) : [];
-    const mergeOpts = ide === 'antigravity' ? HUB_AUTO_ORDER_OPTS : undefined;
+    const mergeOpts = isLocalApi ? HUB_AUTO_ORDER_OPTS : undefined;
     setSessionPin(prev => (prev.length === 0 ? mergeIncoming([], incoming, mergeOpts) : mergeIncoming(prev, incoming, mergeOpts)));
-  }, [incomingSig, stored, key, ide]);
+  }, [incomingSig, stored, key, isLocalApi]);
 
   const order = stored ?? sessionPin;
   const orderedGroups = useMemo(() => orderGroups(groups, order, autoOpts), [groups, order, autoOpts]);

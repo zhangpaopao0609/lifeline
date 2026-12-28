@@ -47,7 +47,6 @@ describe('agent startup order', () => {
     assert.ok(lock < positionOf('new Uplink('), 'the lock must be taken before the uplink exists');
     assert.ok(lock < positionOf('detectLiveIdes('), 'the lock must be taken before any CDP probe');
     assert.ok(lock < positionOf('registeredDrivers()'), 'the lock must be taken before the driver banner');
-    assert.ok(lock < positionOf('loadSelectors('), 'the lock must be the first line after config load');
   });
 
   it('prints nothing between the identity and the lock', () => {

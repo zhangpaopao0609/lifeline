@@ -1,6 +1,7 @@
 import { CircleNotch } from '@phosphor-icons/react';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { ideSubject, ideTitle } from '../lib/ide-label';
+import { isLocalApiIde } from '../net/protocol';
 import {
   activeTabOf,
   backgroundStatusText,
@@ -45,7 +46,7 @@ export function TargetBar() {
   // Copy follows the spinner (see targetBarStatusText: global idle must not cover row-level "running" and "finished unread").
   const statusText = backgroundRunning
     ? backgroundStatusText(tab)
-    : selectedIde === 'antigravity' && state?.connected === false
+    : isLocalApiIde(selectedIde) && state?.connected === false
       ? '未连接'
       // Status sentences name the process we would quit/reopen, not the slot label.
       : targetBarStatusText(state, running, unread, ideSubject(selectedIde, state?.host));

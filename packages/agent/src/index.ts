@@ -11,7 +11,7 @@ import { includeProcessEnabled, loadCliConfig } from '../../cli/src/config.js';
 import { IDE_KINDS, IDE_LABELS, SYNC_REASON_PATCH_GAP } from '../../protocol/src/index.js';
 import { staticCliAcp } from './cli-capability.js';
 import { attachIdeCommandHandlers } from './command-router.js';
-import { loadConfig, loadSelectors } from './config.js';
+import { loadConfig } from './config.js';
 import { applyContentSource, ContentLiveRuntime } from './content-runtime.js';
 import {
   loadWatermarks,
@@ -24,9 +24,9 @@ import { cliCatalogPath } from './drivers/acp/catalog-disk.js';
 import { attachCliUplinkSync, attachLiveCliListeners, createLiveCliEntry, warmCursorModels } from './drivers/acp/live-entry.js';
 import { acpSpawnAllowed } from './drivers/acp/readiness.js';
 import { cliSessionLedgerPath } from './drivers/acp/session-ledger.js';
-import { handleHubSessionGet } from './drivers/antigravity/session-get.js';
-import { createHubSlot, resolveHubInteraction } from './drivers/antigravity/slot.js';
-import { cdpDrivers, contentDrivers, registeredDrivers } from './drivers/index.js';
+import { allDrivers, cdpDrivers, contentDrivers, registeredDrivers } from './drivers/index.js';
+import { resolveHubInteraction } from './drivers/local-api/interaction.js';
+import { handleLocalApiSessionGet } from './drivers/local-api/session-get.js';
 import { createIdeSlot } from './ide-slot.js';
 import { createLifecycle } from './lifecycle.js';
 import { canControlIde, detectLiveIdes } from './live-ides.js';
@@ -40,7 +40,7 @@ import {
   releaseAgentLock,
 } from './single-instance.js';
 import { readSuperseded } from './superseded-outcome.js';
-import { isIdeKind, parseIde } from './types.js';
+import { isIdeKind } from './types.js';
 import { Uplink } from './uplink.js';
 
 interface SessionGetPayload {
@@ -114,8 +114,6 @@ async function main(): Promise<void> {
   }
   console.log(`[agent] pid=${process.pid} agentId=${agentId} v${BUILD_VERSION} remote=${config.remoteUrl}`);
   console.log(`[agent] lock ${agentLockPath()} (held by pid ${process.pid})`);
-
-  const selectors = loadSelectors(config);
 
   const drivers = registeredDrivers();
   // The startup banner is the only remaining CDP-only consumer: slot lifecycle,
@@ -322,13 +320,13 @@ async function main(): Promise<void> {
   // slot; packets from old agents without ide fall back to cursor on the server).
   const slots: Partial<Record<IdeKind, IdeSlot>> = {};
   const hubKinds = new Set(
-    drivers.filter(({ driver }) => driver.transport === 'hub-api').map(({ kind }) => kind),
+    allDrivers().filter(({ driver }) => driver.transport === 'hub-api').map(({ kind }) => kind),
   );
   // Every state:patch is numbered so the server can notice a lost one and ask for a full state.
   const patchSeq = new PatchSequencer();
   for (const { kind, driver } of drivers) {
     if (driver.transport === 'hub-api') {
-      slots[kind] = createHubSlot({
+      slots[kind] = driver.createSlot({
         kind,
         config,
         runtime: runtimes[kind] ?? null,
@@ -340,7 +338,6 @@ async function main(): Promise<void> {
       slots[kind] = createIdeSlot({
         kind,
         cdpUrl: driver.cdpUrlOf(config),
-        selectors,
         config,
         runtime: runtimes[kind] ?? null,
         onPatch: (patch) => {
@@ -478,7 +475,7 @@ async function main(): Promise<void> {
       // or calling `slots[ide].refreshState()` — otherwise a background
       // `session:get` would hijack `activeComposerId` for all viewers and race
       // with `command:send_message` / `command:stop`.
-      await handleHubSessionGet({
+      await handleLocalApiSessionGet({
         ide,
         sessionId,
         sinceSeq: payload?.sinceSeq,
@@ -543,15 +540,15 @@ async function main(): Promise<void> {
   uplink.on(
     'session:get',
     (payload: SessionGetPayload) => {
-      // Present-but-unknown (a server newer than this build): never fold into cursor —
-      // answering would project Cursor's body for another slot's session, and the
-      // `session:missing` reply would be recorded under cursor. The server gates
-      // routing on `slots`; this is defense in depth.
-      if (payload?.ide !== undefined && !isIdeKind(payload.ide)) {
-        console.warn(`[agent] session:get for unknown ide "${String(payload.ide)}" ignored`);
+      // Missing, retired, or unknown `ide`: never fold into a default slot —
+      // answering would project the wrong slot's body, and a `session:missing`
+      // reply would pollute that slot's cache. The server gates routing on
+      // `slots`; this is defense in depth.
+      if (!isIdeKind(payload?.ide)) {
+        console.warn(`[agent] session:get for unknown ide "${String(payload?.ide)}" ignored`);
         return;
       }
-      const ide = parseIde(payload?.ide);
+      const ide = payload.ide;
       const previous = sessionGetTails.get(ide) ?? Promise.resolve();
       const run = previous.then(() => handleSessionGet(payload, ide));
       sessionGetTails.set(

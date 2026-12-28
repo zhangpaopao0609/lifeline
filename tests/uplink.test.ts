@@ -60,7 +60,7 @@ class FakeSocket {
 
 function makeUplink(thresholdMs = 25, instanceId?: string, cliAcp?: CliAcpCapability) {
   const sockets: FakeSocket[] = [];
-  const uplink = new Uplink('http://server.test', 'token-1', 'machine-x', ['cursor'], false, {
+  const uplink = new Uplink('http://server.test', 'token-1', 'machine-x', ['codebuddy'], false, {
     ...(instanceId !== undefined ? { instanceId } : {}),
     ...(cliAcp !== undefined ? { cliAcp } : {}),
     socketFactory: () => {

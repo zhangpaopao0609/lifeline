@@ -1,6 +1,5 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
-import type { CommandTarget } from '../packages/agent/src/command-router.js';
-import type { SelectorConfig } from '../packages/agent/src/types.js';
+import type { CommandExecutorApi, CommandTarget } from '../packages/agent/src/command-router.js';
 import type { HubInteraction, QuestionAnswer } from '../packages/protocol/src/index.js';
 import type { CommandPayload, CommandResult } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
@@ -8,18 +7,16 @@ import { describe, it } from 'node:test';
 import {
   attachCommandHandlers,
   attachIdeCommandHandlers,
-
 } from '../packages/agent/src/command-router.js';
-import { CommandExecutor, isRetryableCommandError } from '../packages/agent/src/drivers/cursor/executor.js';
 
-function mockExecutor(): { calls: number; executor: CommandExecutor } {
+function mockExecutor(): { calls: number; executor: CommandExecutorApi } {
   let calls = 0;
   const executor = {
     sendMessage: async (commandId: string, _text: string): Promise<CommandResult> => {
       calls += 1;
       return { commandId, ok: true };
     },
-  } as unknown as CommandExecutor;
+  } as unknown as CommandExecutorApi;
   return {
     get calls() {
       return calls;
@@ -68,7 +65,7 @@ function createBus(): {
 }
 
 function targetOf(
-  executor: CommandExecutor,
+  executor: CommandExecutorApi,
   results: CommandResult[],
   opts: { bridge?: false } = {},
 ): CommandTarget {
@@ -82,35 +79,44 @@ function targetOf(
 }
 
 describe('attachIdeCommandHandlers', () => {
-  it('sends payload without ide only to the cursor executor', async () => {
-    const cursor = mockExecutor();
+  it('rejects omitted ide and retired cursor ide with IDE unavailable instead of routing to grok-build or codebuddy', async () => {
+    const grok = mockExecutor();
     const buddy = mockExecutor();
     const results: CommandResult[] = [];
     const bus = createBus();
     attachIdeCommandHandlers(bus.on, {
-      cursor: targetOf(cursor.executor, results),
-      codebuddy: targetOf(buddy.executor, results),
+      'grok-build': targetOf(grok.executor, results, { bridge: false }),
+      'codebuddy': targetOf(buddy.executor, results),
     });
 
     await bus.emit('command:send_message', {
-      commandId: 'c1',
+      commandId: 'c1-missing',
       type: 'send_message',
       text: 'hello',
     });
+    await bus.emit('command:send_message', {
+      commandId: 'c1-cursor',
+      type: 'send_message',
+      text: 'hello',
+      ide: 'cursor' as CommandPayload['ide'],
+    });
 
-    assert.equal(cursor.calls, 1);
+    assert.equal(grok.calls, 0);
     assert.equal(buddy.calls, 0);
-    assert.equal(results[0]?.ok, true);
+    assert.deepEqual(results, [
+      { commandId: 'c1-missing', ok: false, error: 'IDE unavailable: unknown' },
+      { commandId: 'c1-cursor', ok: false, error: 'IDE unavailable: cursor' },
+    ]);
   });
 
   it('sends ide codebuddy only to the codebuddy executor', async () => {
-    const cursor = mockExecutor();
+    const grok = mockExecutor();
     const buddy = mockExecutor();
     const results: CommandResult[] = [];
     const bus = createBus();
     attachIdeCommandHandlers(bus.on, {
-      cursor: targetOf(cursor.executor, results),
-      codebuddy: targetOf(buddy.executor, results),
+      'grok-build': targetOf(grok.executor, results, { bridge: false }),
+      'codebuddy': targetOf(buddy.executor, results),
     });
 
     await bus.emit('command:send_message', {
@@ -120,18 +126,18 @@ describe('attachIdeCommandHandlers', () => {
       ide: 'codebuddy',
     });
 
-    assert.equal(cursor.calls, 0);
+    assert.equal(grok.calls, 0);
     assert.equal(buddy.calls, 1);
     assert.equal(results[0]?.ok, true);
   });
 
   it('fails when codebuddy is requested but the slot is missing', async () => {
-    const cursor = mockExecutor();
+    const grok = mockExecutor();
     const buddy = mockExecutor();
     const results: CommandResult[] = [];
     const bus = createBus();
     attachIdeCommandHandlers(bus.on, {
-      cursor: targetOf(cursor.executor, results),
+      'grok-build': targetOf(grok.executor, results, { bridge: false }),
     });
 
     await bus.emit('command:send_message', {
@@ -141,20 +147,20 @@ describe('attachIdeCommandHandlers', () => {
       ide: 'codebuddy',
     });
 
-    assert.equal(cursor.calls, 0);
+    assert.equal(grok.calls, 0);
     assert.equal(buddy.calls, 0);
     assert.equal(results[0]?.ok, false);
     assert.equal(results[0]?.error, 'IDE unavailable: codebuddy');
   });
 
   it('returns unsupported for get_plan_full on codebuddy without reading plan files', async () => {
-    const cursor = mockExecutor();
+    const grok = mockExecutor();
     const buddy = mockExecutor();
     const results: CommandResult[] = [];
     const bus = createBus();
     attachIdeCommandHandlers(bus.on, {
-      cursor: targetOf(cursor.executor, results),
-      codebuddy: targetOf(buddy.executor, results),
+      'grok-build': targetOf(grok.executor, results, { bridge: false }),
+      'codebuddy': targetOf(buddy.executor, results),
     });
 
     await bus.emit('command:get_plan_full', {
@@ -167,7 +173,7 @@ describe('attachIdeCommandHandlers', () => {
     assert.equal(results.length, 1);
     assert.equal(results[0]?.ok, false);
     assert.equal(results[0]?.error, 'unsupported');
-    assert.equal(cursor.calls, 0);
+    assert.equal(grok.calls, 0);
     assert.equal(buddy.calls, 0);
   });
 
@@ -179,7 +185,7 @@ describe('attachIdeCommandHandlers', () => {
         calls.push(permissionId);
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachIdeCommandHandlers(bus.on, {
@@ -221,10 +227,6 @@ describe('attachIdeCommandHandlers', () => {
     assert.deepEqual(calls, ['full-access']);
     assert.equal(results[2]?.ok, false);
     assert.equal(results[3]?.ok, false);
-
-    const cursorExec = new CommandExecutor({} as SelectorConfig);
-    const cursorRes = await cursorExec.setPermissionMode('permission-cursor', 'full-access');
-    assert.deepEqual(cursorRes, { commandId: 'permission-cursor', ok: false, error: 'unsupported' });
   });
 
   it('routes Hub permission ids + inherit and triggers refreshState after Hub command:set_model', async () => {
@@ -240,7 +242,7 @@ describe('attachIdeCommandHandlers', () => {
         modelCalls.push(modelId);
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachIdeCommandHandlers(bus.on, {
@@ -276,7 +278,7 @@ describe('attachCommandHandlers', () => {
         ok: true,
         data: { occluded: false },
       }),
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -305,7 +307,7 @@ describe('attachCommandHandlers', () => {
         ok: true,
         data: { occluded: true },
       }),
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -337,7 +339,7 @@ describe('attachCommandHandlers', () => {
         }
         return { commandId, ok: true, data: { occluded: false } };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -372,7 +374,7 @@ describe('attachCommandHandlers', () => {
         order.push(`tab:${title}`);
         return { commandId, ok: true, data: { occluded: false } };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -402,7 +404,7 @@ describe('attachCommandHandlers', () => {
         ok: true,
         data: { occluded: false },
       }),
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -423,12 +425,6 @@ describe('attachCommandHandlers', () => {
     assert.deepEqual(bridge.switched, []);
   });
 
-  it('does not retry Tab not found', () => {
-    assert.equal(isRetryableCommandError('Tab not found: Other chat'), false);
-    assert.equal(isRetryableCommandError('Chat composer not found (refusing terminal input)'), false);
-    assert.equal(isRetryableCommandError('CDP timeout for Runtime.evaluate (12000ms)'), true);
-  });
-
   it('does not raise before send_message when the composer is already there', async () => {
     const order: string[] = [];
     const bridge = mockBridge();
@@ -442,7 +438,7 @@ describe('attachCommandHandlers', () => {
         order.push('send');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const events: string[] = [];
     const results: CommandResult[] = [];
     const bus = createBus();
@@ -480,7 +476,7 @@ describe('attachCommandHandlers', () => {
         }
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -513,7 +509,7 @@ describe('attachCommandHandlers', () => {
         order.push(`send@${bridge.activeTargetId}`);
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -550,7 +546,7 @@ describe('attachCommandHandlers', () => {
         order.push(`stop@${bridge.activeTargetId}`);
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -585,7 +581,7 @@ describe('attachCommandHandlers', () => {
         order.push('stop');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -616,7 +612,7 @@ describe('attachCommandHandlers', () => {
         order.push(live ? 'send-ready' : 'send-early');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -655,7 +651,7 @@ describe('attachCommandHandlers', () => {
         sent += 1;
         return { commandId: 's-dead', ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -693,7 +689,7 @@ describe('attachCommandHandlers', () => {
         sent += 1;
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -734,7 +730,7 @@ describe('attachCommandHandlers', () => {
         order.push('send');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, []));
 
@@ -765,7 +761,7 @@ describe('attachCommandHandlers', () => {
         order.push(`activate:${bridge.activeTargetId}`);
         return { commandId, ok: true, data: { activated: true, title: 'Current chat' } };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -798,7 +794,7 @@ describe('attachCommandHandlers', () => {
         order.push('activate');
         return { commandId: 'w2', ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, {
       commandExecutor: executor,
@@ -844,7 +840,7 @@ describe('attachCommandHandlers', () => {
         calls.push({ commandId, selectorPath });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results));
 
@@ -866,7 +862,7 @@ describe('attachCommandHandlers', () => {
         calls.push({ commandId, selectorPath });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results));
 
@@ -887,7 +883,7 @@ describe('attachCommandHandlers', () => {
         selectors.push(selectorPath);
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results));
 
@@ -910,7 +906,7 @@ describe('attachCommandHandlers', () => {
         clicked += 1;
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const bus = createBus();
     // CDP targets have no Hub interaction resolver: approvalId alone cannot be clicked.
     attachCommandHandlers(bus.on, targetOf(executor, results));
@@ -976,7 +972,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1006,7 +1002,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push({ commandId, text });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1028,7 +1024,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         sent += 1;
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1056,7 +1052,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push({ selectorPath, opts });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1085,7 +1081,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push({ opts });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const target = targetOf(executor, results, { bridge: false });
     target.interactions = (id) => {
@@ -1118,7 +1114,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push({ selectorPath, opts });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1146,7 +1142,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push({ selectorPath, opts });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1174,7 +1170,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push({ selectorPath, label, opts });
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1196,7 +1192,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
   });
 
   it('returns unsupported for switch_window', async () => {
-    const executor = {} as unknown as CommandExecutor;
+    const executor = {} as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1218,7 +1214,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push('newChat');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1249,7 +1245,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push('stop');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));
@@ -1285,7 +1281,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         calls.push('approve');
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, {
@@ -1342,7 +1338,7 @@ describe('attachCommandHandlers without a cdpBridge', () => {
         seen.push(opts);
         return { commandId, ok: true };
       },
-    } as unknown as CommandExecutor;
+    } as unknown as CommandExecutorApi;
     const results: CommandResult[] = [];
     const bus = createBus();
     attachCommandHandlers(bus.on, targetOf(executor, results, { bridge: false }));

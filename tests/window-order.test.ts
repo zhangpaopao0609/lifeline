@@ -56,7 +56,7 @@ describe('reorderIds', () => {
 
 describe('localStorage helpers', () => {
   it('builds a per-machine per-ide key', () => {
-    assert.equal(storageKey('m1', 'cursor'), `${WINDOW_ORDER_PREFIX}m1:cursor`);
+    assert.equal(storageKey('m1', 'codebuddy'), `${WINDOW_ORDER_PREFIX}m1:codebuddy`);
   });
 
   it('returns null when the user has never dragged', () => {

@@ -1,7 +1,6 @@
 import type { CDPBridge } from './cdp/bridge.js';
 import type { CodingCopilotTargetFields } from './drivers/codebuddy/extractor.js';
 import type { CodeBuddyLiveDump } from './drivers/codebuddy/live.js';
-import type { AgentsWindowDump } from './drivers/cursor/agents-window.js';
 import type { StateManager } from './state-manager.js';
 import type {
   AgentConfig,
@@ -16,40 +15,28 @@ import type {
   ModeInfo,
   ModelInfo,
   Questionnaire,
-  SelectorConfig,
 } from './types.js';
 import { EventEmitter } from 'node:events';
 import { extractWorkspaceIdentity } from './cdp/bridge.js';
-import { CdpClient } from './cdp/client.js';
+import { CdpClient, EVALUATE_TIMEOUT_MS } from './cdp/client.js';
 import {
-
   dumpCodeBuddyLive,
   pickCodingCopilotTarget,
 } from './drivers/codebuddy/extractor.js';
 import { mapCodeBuddyLive } from './drivers/codebuddy/live.js';
-import {
-  AGENTS_DUMP_TIMEOUT_MS,
-
-  dumpAgentsWindow,
-  mapAgentsWindowDump,
-} from './drivers/cursor/agents-window.js';
-import { EVALUATE_TIMEOUT_MS } from './drivers/cursor/extractor.js';
-import { postProcessCursorState } from './drivers/cursor/tab-identity.js';
 import { emptyCursorState } from './types.js';
 
 /**
- * Both IDEs poll other windows without switching the home CDP target.
- *  Cursor evaluates the workbench page; CodeBuddy evaluates that window's
- *  coding-copilot webview (Mini 2026-09-14: tabs survive hide).
+ * CDP slots poll other windows without switching the home CDP target by
+ * evaluating each window's coding-copilot webview (Mini 2026-09-14: tabs survive hide).
  */
 export function shouldParallelExtractLive(_kind: IdeKind): boolean {
   return true;
 }
 
 /**
- * Slots whose windows are polled through the CodeBuddy extension webview: the standalone IDE and the
- * plugin inside VS Code run the same extension, so both read live state the same way. Only Cursor
- * (a workbench with its own extraction function) is different.
+ * Slots whose windows are polled through the CodeBuddy extension webview: the standalone IDE
+ * channels and the plugin inside VS Code run the same extension, so all read live state the same way.
  */
 export function isCodeBuddyHost(kind: IdeKind | undefined): boolean {
   return kind === 'codebuddy' || kind === 'codebuddy-insiders' || kind === 'vscode';
@@ -58,13 +45,11 @@ export function isCodeBuddyHost(kind: IdeKind | undefined): boolean {
 export interface WindowMonitorOptions {
   kind?: IdeKind;
   /**
-   * Whether a non-home window must have a wsUrl to join parallel polling
-   * (driver declaration: cursor true — only workbench windows have wsUrl;
-   * codebuddy false — coding-copilot webview windows have no wsUrl and poll
-   * their own webview). Default true.
+   * Whether a non-home window must have a wsUrl to join parallel polling.
+   * CodeBuddy / VS Code webview windows poll their own coding-copilot webview,
+   * so default is `false`.
    */
   otherWindowsRequireWsUrl?: boolean;
-  extractFromClient?: (client: CdpClient, windowTitle: string) => Promise<CursorState | null>;
   listTargets?: () => Promise<CodingCopilotTargetFields[]>;
   extractCodeBuddyLive?: (wsUrl: string) => Promise<CursorState | null>;
 }
@@ -216,10 +201,8 @@ export class WindowMonitor extends EventEmitter {
   readonly kind: IdeKind;
   private cdpBridge: CDPBridge;
   private stateManager: StateManager;
-  private selectors: SelectorConfig;
   private config: AgentConfig;
   private readonly otherWindowsRequireWsUrl: boolean;
-  private readonly extractFromClientImpl: (client: CdpClient, windowTitle: string) => Promise<CursorState | null>;
   private readonly listTargetsImpl: () => Promise<CodingCopilotTargetFields[]>;
   private readonly extractCodeBuddyLiveImpl: (wsUrl: string) => Promise<CursorState | null>;
 
@@ -242,18 +225,14 @@ export class WindowMonitor extends EventEmitter {
     stateManager: StateManager,
     _extractor: { start: (...args: never[]) => void; stop: () => void },
     config: AgentConfig,
-    selectors?: SelectorConfig,
     options?: WindowMonitorOptions,
   ) {
     super();
     this.cdpBridge = cdpBridge;
     this.stateManager = stateManager;
     this.config = config;
-    this.selectors = selectors ?? {} as SelectorConfig;
-    this.otherWindowsRequireWsUrl = options?.otherWindowsRequireWsUrl ?? true;
-    this.kind = options?.kind ?? 'cursor';
-    this.extractFromClientImpl = options?.extractFromClient
-      ?? ((client, windowTitle) => this.extractFromClient(client, windowTitle));
+    this.otherWindowsRequireWsUrl = options?.otherWindowsRequireWsUrl ?? false;
+    this.kind = options?.kind ?? 'codebuddy';
     this.listTargetsImpl = options?.listTargets
       ?? (() => fetchCdpJsonTargets(this.config.cdpUrl));
     this.extractCodeBuddyLiveImpl = options?.extractCodeBuddyLive
@@ -511,163 +490,8 @@ export class WindowMonitor extends EventEmitter {
   }
 
   private async pollWindowParallel(win: CursorWindow): Promise<void> {
-    // Both CodeBuddy hosts (the standalone IDE and the plugin inside VS Code) read the same extension
-    // webview, one per window. Only the Cursor path needs the workbench `wsUrl` — a VSCode window has
-    // none, so sending the `vscode` slot down that path left every non-home window with zero tabs and
-    // the console hid those groups (measured 2026-11-09: two windows open, one row shown).
     if (isCodeBuddyHost(this.kind)) {
       await this.pollCodeBuddyWindow(win);
-      return;
-    }
-    if (win.kind === 'agents') {
-      await this.pollAgentsWindow(win);
-      return;
-    }
-    if (!win.wsUrl)
-      return;
-
-    const client = new CdpClient();
-    try {
-      await client.connect(win.wsUrl);
-
-      const identity = await extractWorkspaceIdentity(client, this.config.windowTitleQualifier);
-      const windowTitle = identity?.name ?? win.title;
-      if (identity?.name && identity.name !== win.title)
-        win.title = identity.name;
-      if (identity)
-        this.publishWorkspacePath(win.id, identity.localPath ?? null);
-
-      const state = await this.extractFromClientImpl(client, windowTitle);
-      if (!state) {
-        console.warn(`[window-monitor] Poll "${windowTitle}": extraction returned null`);
-      }
-      if (state) {
-        const snapshot: WindowSnapshot = {
-          windowId: win.id,
-          windowTitle,
-          messages: state.messages,
-          chatTabs: state.chatTabs.map(tab => (tab.windowId ? tab : { ...tab, windowId: win.id })),
-          pendingApprovals: state.pendingApprovals,
-          agentStatus: state.agentStatus,
-          agentActivityText: state.agentActivityText,
-          agentActivityLive: state.agentActivityLive,
-          agentActivitySource: state.agentActivitySource,
-          composerQueue: state.composerQueue,
-          mode: state.mode,
-          permission: state.permission ?? null,
-          model: state.model,
-          questionnaire: state.questionnaire,
-          lastUpdated: Date.now(),
-          activeComposerId: state.activeComposerId ?? '',
-        };
-
-        const prev = this.snapshots.get(win.id);
-        const qSig = JSON.stringify(snapshot.composerQueue);
-        const pqSig = prev ? JSON.stringify(prev.composerQueue) : '';
-        const aSig = approvalsFingerprint(snapshot.pendingApprovals);
-        const paSig = prev ? approvalsFingerprint(prev.pendingApprovals) : '';
-        const qnSig = questionnaireFingerprint(snapshot.questionnaire);
-        const pqnSig = prev ? questionnaireFingerprint(prev.questionnaire) : '';
-        const changed = !prev
-          || prev.messages.length !== snapshot.messages.length
-          || (prev.messages.length > 0 && prev.messages[prev.messages.length - 1]?.id !== snapshot.messages[snapshot.messages.length - 1]?.id)
-          || prev.agentStatus !== snapshot.agentStatus
-          || prev.agentActivityText !== snapshot.agentActivityText
-          || prev.agentActivityLive !== snapshot.agentActivityLive
-          || prev.agentActivitySource !== snapshot.agentActivitySource
-          || aSig !== paSig
-          || qnSig !== pqnSig
-          || qSig !== pqSig
-          || prev.mode?.current !== snapshot.mode?.current
-          || prev.permission?.current !== snapshot.permission?.current
-          || (prev.permission == null) !== (snapshot.permission == null)
-          || prev.model?.current !== snapshot.model?.current
-          || prev.model?.currentId !== snapshot.model?.currentId
-          || messageFingerprint(prev.messages) !== messageFingerprint(snapshot.messages)
-          || elementsSignature(prev.messages) !== elementsSignature(snapshot.messages);
-
-        this.snapshots.set(win.id, snapshot);
-        this.stateManager.updateWindowChatTabs(win.id, snapshot.chatTabs);
-
-        if (changed) {
-          this.emit('window:update', win.id, snapshot);
-        }
-      }
-    }
-    catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('WebSocket') && !msg.includes('closed')) {
-        console.warn(`[window-monitor] Poll "${win.title}" failed: ${msg}`);
-      }
-    }
-    finally {
-      client.disconnect();
-    }
-  }
-
-  /**
-   * Cursor's Agents overview window: global agent list + the current agent's
-   * sessions. Read-only parallel poll (it is not home); row ids are aligned by
-   * group and pushed out (see agents-window.ts).
-   */
-  private async pollAgentsWindow(win: CursorWindow): Promise<void> {
-    if (!win.wsUrl)
-      return;
-    const client = new CdpClient();
-    try {
-      await client.connect(win.wsUrl);
-      const dump = await client.callFunctionWithTimeout(
-        dumpAgentsWindow as (...args: never[]) => unknown,
-        [],
-        AGENTS_DUMP_TIMEOUT_MS,
-      ) as AgentsWindowDump | null;
-      if (!dump) {
-        console.warn(`[window-monitor] Agents poll "${win.title}": dump returned null`);
-        return;
-      }
-      const mapped = mapAgentsWindowDump(dump, { windowId: win.id });
-      const chatTabs = mapped.chatTabs ?? [];
-      const current = this.stateManager.getCurrentState();
-      const snapshot: WindowSnapshot = {
-        windowId: win.id,
-        windowTitle: win.title,
-        messages: [],
-        chatTabs,
-        pendingApprovals: mapped.pendingApprovals ?? [],
-        agentStatus: mapped.agentStatus ?? 'idle',
-        agentActivityText: null,
-        agentActivityLive: false,
-        agentActivitySource: 'none',
-        composerQueue: mapped.composerQueue ?? { items: [] },
-        // Agents window has no project-level pickers: keep current values, do not wipe the web's selection
-        mode: current.mode,
-        permission: current.permission ?? null,
-        model: current.model,
-        questionnaire: mapped.questionnaire ?? null,
-        lastUpdated: Date.now(),
-        activeComposerId: mapped.activeComposerId ?? '',
-      };
-
-      const prev = this.snapshots.get(win.id);
-      const changed = !prev
-        || JSON.stringify(prev.chatTabs) !== JSON.stringify(snapshot.chatTabs)
-        || prev.activeComposerId !== snapshot.activeComposerId
-        // Questionnaire appear / change / clear must emit a snapshot, or the web questionnaire card stays on the old state
-        || questionnaireFingerprint(prev.questionnaire) !== questionnaireFingerprint(snapshot.questionnaire);
-
-      this.snapshots.set(win.id, snapshot);
-      this.stateManager.updateWindowChatTabs(win.id, snapshot.chatTabs);
-      if (changed)
-        this.emit('window:update', win.id, snapshot);
-    }
-    catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('WebSocket') && !msg.includes('closed')) {
-        console.warn(`[window-monitor] Agents poll "${win.title}" failed: ${msg}`);
-      }
-    }
-    finally {
-      client.disconnect();
     }
   }
 
@@ -764,39 +588,6 @@ export class WindowMonitor extends EventEmitter {
     this.stateManager.updateWindowChatTabs(win.id, snapshot.chatTabs);
     if (changed)
       this.emit('window:update', win.id, snapshot);
-  }
-
-  private async extractFromClient(client: CdpClient, windowTitle: string): Promise<CursorState | null> {
-    if (isCodeBuddyHost(this.kind)) {
-      throw new Error(`Cursor extractionFunction must not run on a ${this.kind} slot`);
-    }
-    try {
-      const { extractionFunction } = await import('./drivers/cursor/extractor.js');
-
-      const result = await client.callFunctionWithTimeout(
-        extractionFunction as (...args: never[]) => unknown,
-        [
-          this.selectors.chatContainer?.strategies ?? [],
-          this.selectors.approveButton?.strategies ?? [],
-          this.selectors.approveButton?.textMatch ?? [],
-          this.selectors.rejectButton?.strategies ?? [],
-          this.selectors.rejectButton?.textMatch ?? [],
-          this.selectors.chatInput?.strategies ?? [],
-          this.selectors.agentStatus?.strategies ?? [],
-          this.selectors.chatTabList?.strategies ?? [],
-          this.selectors.modeDropdown?.strategies ?? [],
-          this.selectors.modelDropdown?.strategies ?? [],
-          windowTitle,
-        ],
-        EVALUATE_TIMEOUT_MS,
-      );
-
-      const state = result as CursorState | null;
-      return state ? postProcessCursorState(state) : null;
-    }
-    catch {
-      return null;
-    }
   }
 }
 

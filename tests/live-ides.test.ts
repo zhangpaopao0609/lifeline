@@ -33,18 +33,25 @@ describe('canControlIde', () => {
 });
 
 describe('detectLiveIdes', () => {
-  it('darwin sees Cursor.app', () => {
-    const ids = detectLiveIdes(p => p === '/Applications/Cursor.app', '/Users/x', 'darwin');
-    assert.deepEqual(ids, ['cursor']);
+  it('darwin sees Grok Build.app and ignores legacy Cursor.app', () => {
+    assert.deepEqual(
+      detectLiveIdes(p => p === '/Applications/Grok Build.app', '/Users/x', 'darwin'),
+      ['grok-build'],
+    );
+    assert.deepEqual(
+      detectLiveIdes(p => p === '/Applications/Cursor.app', '/Users/x', 'darwin'),
+      [],
+    );
   });
 
   // Expected values must be built with join: a hardcoded `/Users/x/...` assertion fails on
   // Windows (product code is join(home, …), which yields backslashes), which would make the
   // whole suite unrunnable on Windows.
-  it('darwin sees Cursor.app under the user Applications folder', () => {
-    const userApp = join('/Users/x', 'Applications', 'Cursor.app');
-    const ids = detectLiveIdes(p => p === userApp, '/Users/x', 'darwin');
-    assert.deepEqual(ids, ['cursor']);
+  it('darwin sees Grok Build.app and Antigravity.app under the user Applications folder', () => {
+    const userGrok = join('/Users/x', 'Applications', 'Grok Build.app');
+    assert.deepEqual(detectLiveIdes(p => p === userGrok, '/Users/x', 'darwin'), ['grok-build']);
+    const userAntigravity = join('/Users/x', 'Applications', 'Antigravity.app');
+    assert.deepEqual(detectLiveIdes(p => p === userAntigravity, '/Users/x', 'darwin'), ['antigravity']);
   });
 
   it('darwin sees CodeBuddy CN.app and CodeBuddy.app', () => {
@@ -66,10 +73,14 @@ describe('detectLiveIdes', () => {
     );
   });
 
-  it('reports both IDEs when both GUI apps exist', () => {
-    const present = new Set(['/Applications/Cursor.app', '/Applications/CodeBuddy.app']);
+  it('reports all detected GUI apps in IDE_KINDS order', () => {
+    const present = new Set([
+      '/Applications/Grok Build.app',
+      '/Applications/CodeBuddy.app',
+      '/Applications/Antigravity.app',
+    ]);
     const ids = detectLiveIdes(p => present.has(p), '/Users/x', 'darwin');
-    assert.deepEqual(ids, ['cursor', 'codebuddy']);
+    assert.deepEqual(ids, ['grok-build', 'codebuddy', 'antigravity']);
   });
 
   it('returns [] on Linux — that agent only reads data, so the result is unused', () => {
@@ -96,15 +107,19 @@ describe('detectLiveIdes', () => {
     assert.deepEqual(ids, []);
   });
 
-  // Windows: paths come from win-paths.ts (measured: both IDEs install under LOCALAPPDATA\Programs)
+  // Windows: paths come from win-paths.ts (measured: IDEs install under LOCALAPPDATA\Programs)
   describe('win32', () => {
     const ENV = { APPDATA: 'C:\\u\\AppData\\Roaming', LOCALAPPDATA: 'C:\\u\\AppData\\Local' };
     const HOME = 'C:\\u';
-    const perUserCursor = 'C:\\u\\AppData\\Local\\Programs\\cursor\\Cursor.exe';
+    const perUserGrok = 'C:\\u\\AppData\\Local\\Programs\\Grok Build\\Grok Build.exe';
     const perUserCodeBuddy = 'C:\\u\\AppData\\Local\\Programs\\CodeBuddy CN\\CodeBuddy CN.exe';
 
-    it('sees the per-user Cursor install', () => {
-      assert.deepEqual(detectLiveIdes(p => p === perUserCursor, HOME, 'win32', ENV), ['cursor']);
+    it('sees the per-user Grok Build install and ignores legacy Cursor.exe', () => {
+      assert.deepEqual(detectLiveIdes(p => p === perUserGrok, HOME, 'win32', ENV), ['grok-build']);
+      assert.deepEqual(
+        detectLiveIdes(p => p === 'C:\\u\\AppData\\Local\\Programs\\cursor\\Cursor.exe', HOME, 'win32', ENV),
+        [],
+      );
     });
 
     it('sees the per-user CodeBuddy CN install', () => {
@@ -113,21 +128,21 @@ describe('detectLiveIdes', () => {
 
     it('sees a machine-wide install under Program Files', () => {
       assert.deepEqual(
-        detectLiveIdes(p => p === 'C:\\Program Files\\Cursor\\Cursor.exe', HOME, 'win32', ENV),
-        ['cursor'],
+        detectLiveIdes(p => p === 'C:\\Program Files\\CodeBuddy CN\\CodeBuddy CN.exe', HOME, 'win32', ENV),
+        ['codebuddy'],
       );
     });
 
     it('sees a 32-bit-style install under Program Files (x86)', () => {
       assert.deepEqual(
-        detectLiveIdes(p => p === 'C:\\Program Files (x86)\\Cursor\\Cursor.exe', HOME, 'win32', ENV),
-        ['cursor'],
+        detectLiveIdes(p => p === 'C:\\Program Files (x86)\\CodeBuddy CN\\CodeBuddy CN.exe', HOME, 'win32', ENV),
+        ['codebuddy'],
       );
     });
 
     it('reports both when both are installed, and [] when neither is', () => {
-      const present = new Set([perUserCursor, perUserCodeBuddy]);
-      assert.deepEqual(detectLiveIdes(p => present.has(p), HOME, 'win32', ENV), ['cursor', 'codebuddy']);
+      const present = new Set([perUserGrok, perUserCodeBuddy]);
+      assert.deepEqual(detectLiveIdes(p => present.has(p), HOME, 'win32', ENV), ['grok-build', 'codebuddy']);
       assert.deepEqual(detectLiveIdes(() => false, HOME, 'win32', ENV), []);
     });
 

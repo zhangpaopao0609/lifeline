@@ -67,31 +67,20 @@ export function cursorUserDataDir(env: WinEnv = process.env, home: string = home
 }
 
 /**
- * Cursor's session database. This module is the "sole Windows path source":
- * `DEFAULT_CURSOR_VSCDB` in `content-runtime.ts` and the Windows entry of
- * `cursorVscdbCandidates()` in `tab-identity.ts` both take it from here;
- * do not assemble another copy.
+ * Cursor's session database (`state.vscdb`), retained for Grok Build Desktop
+ * default-model resolution (`defaultCursorVscdb()` in `content-runtime.ts`).
  */
 export function cursorVscdbPath(env: WinEnv = process.env, home: string = homedir()): string {
   return win32.join(cursorUserDataDir(env, home), 'User', 'globalStorage', 'state.vscdb');
 }
 
-export function cursorArgvPath(env: WinEnv = process.env, home: string = homedir()): string {
-  return win32.join(cursorUserDataDir(env, home), 'argv.json');
+/** Grok Build Desktop (Molten) live preferences JSON under Cursor's `userDataDir`. */
+export function cursorMoltenPrefsPath(env: WinEnv = process.env, home: string = homedir()): string {
+  return win32.join(cursorUserDataDir(env, home), 'molten', 'prefs.json');
 }
 
-/**
- * Candidate **file paths** for `DevToolsActivePort` (**not the port**).
- *
- * The `File` in the name is deliberate: `cdp-endpoint.ts` has another
- * `cursorActivePortCandidates(home, platform)` with the same meaning but
- * different parameters; the same name would force import aliases at call
- * sites and is easy to misread. Returning an array (even with one entry)
- * matches CodeBuddy's multi-candidate shape so callers uniformly `.some()` /
- * `.find()`.
- */
-export function cursorActivePortFileCandidates(env: WinEnv = process.env, home: string = homedir()): string[] {
-  return [win32.join(cursorUserDataDir(env, home), 'DevToolsActivePort')];
+export function cursorArgvPath(env: WinEnv = process.env, home: string = homedir()): string {
+  return win32.join(cursorUserDataDir(env, home), 'argv.json');
 }
 
 /**
@@ -120,7 +109,7 @@ export function codeBuddyArgvCandidates(env: WinEnv = process.env, home: string 
   return codeBuddyUserDataDirs(env, home).map(d => win32.join(d, 'argv.json'));
 }
 
-/** Same as `cursorActivePortFileCandidates`: return **file-path** candidates, order = userDataDir order. */
+/** Return `DevToolsActivePort` **file-path** candidates in userDataDir order. */
 export function codeBuddyActivePortFileCandidates(env: WinEnv = process.env, home: string = homedir()): string[] {
   return codeBuddyUserDataDirs(env, home).map(d => win32.join(d, 'DevToolsActivePort'));
 }
@@ -157,13 +146,9 @@ export function vscodeExeCandidates(env: WinEnv = process.env, home: string = ho
 }
 
 /**
- * Per-user install (measured) first, then machine-wide.
- *
- * The first two differ only in case: NTFS is case-insensitive so they are
- * equivalent on a real machine, but **different installers really use
- * different directory-name casing** (this machine measured lowercase
- * `cursor`), while the injected `exists` in unit tests is case-sensitive —
- * listing both is the cheapest fix.
+ * Legacy Windows Cursor executable locations — retained strictly for
+ * `drivers/grok-build/discovery.ts` to locate `resources/app/product.json`
+ * inside in-place upgraded Windows installations.
  */
 export function cursorExeCandidates(env: WinEnv = process.env, home: string = homedir()): string[] {
   return [
@@ -228,13 +213,11 @@ export function installedCodeBuddyImageNames(
 }
 
 /** Image name in `tasklist /FI "IMAGENAME eq <name>"`. */
-export const CURSOR_IMAGE_NAME = 'Cursor.exe';
 export const CODEBUDDY_IMAGE_NAMES = ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe'];
 /** VSCode's image name (CodeBuddy plugin host). */
 export const VSCODE_IMAGE_NAME = 'Code.exe';
 
 /** Executable names that may be registered under `App Paths`. */
-export const CURSOR_APP_PATHS_EXES = ['Cursor.exe'];
 export const CODEBUDDY_APP_PATHS_EXES = ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe'];
 export const VSCODE_APP_PATHS_EXES = ['Code.exe'];
 

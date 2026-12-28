@@ -176,7 +176,7 @@ describe('authoritative round cleans the mislabelled ledger rows', () => {
         (this as unknown as { events: Array<[string, unknown[]]> }).events.push([event, args]);
       },
     });
-    d.register(agent, { agentId: 'm2', hostname: 'h', slots: ['cursor', 'codebuddy'] });
+    d.register(agent, { agentId: 'm2', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
 
     d.applySessionsIndex(agent, {
       sessions: [head('codebuddy', 'ghost-1'), head('codebuddy', 'ghost-2')] as never,
@@ -198,7 +198,7 @@ describe('authoritative round cleans the mislabelled ledger rows', () => {
         (this as unknown as { events: Array<[string, unknown[]]> }).events.push([event, args]);
       },
     });
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['cursor', 'codebuddy'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
 
     // Pre-split ledger: the VSCode session is mislabelled `codebuddy`.
     d.applySessionsIndex(agent, {
@@ -215,5 +215,34 @@ describe('authoritative round cleans the mislabelled ledger rows', () => {
     });
 
     assert.deepEqual(d.readSessionIndex('m1').map(row => row.ref.sessionId), ['ide-only']);
+  });
+
+  it('ignores an authoritative round that only names a retired IDE', () => {
+    const agent = {} as AgentSocket;
+    Object.assign(agent, {
+      id: 'agent-retired',
+      connected: true,
+      events: [] as Array<[string, unknown[]]>,
+      emit(event: string, ...args: unknown[]) {
+        (this as unknown as { events: Array<[string, unknown[]]> }).events.push([event, args]);
+      },
+    });
+    d.register(agent, { agentId: 'm3', hostname: 'h', slots: ['codebuddy'] });
+
+    d.applySessionsIndex(agent, {
+      sessions: [head('codebuddy', 'keep-me')] as never,
+      reportedIdes: ['codebuddy'],
+    });
+
+    const emitted: unknown[] = [];
+    d.on('sessions:index', (_id: string, payload: unknown) => emitted.push(payload));
+
+    d.applySessionsIndex(agent, {
+      sessions: [],
+      reportedIdes: ['retired-ide'] as never,
+    });
+
+    assert.equal(emitted.length, 0);
+    assert.deepEqual(d.readSessionIndex('m3').map(row => row.ref.sessionId), ['keep-me']);
   });
 });

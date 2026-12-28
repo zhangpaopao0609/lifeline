@@ -40,7 +40,7 @@ function stateWith(tabs: ChatTab[], overrides: Partial<CursorState> = {}): Curso
 function pending(overrides: Partial<PendingSwitch> = {}): PendingSwitch {
   return {
     commandId: 'cmd-1',
-    ide: 'cursor',
+    ide: 'grok-build',
     composerId: 'c2',
     windowId: 'w1',
     title: '会话二',
@@ -64,8 +64,8 @@ describe('isViewingTab', () => {
     const b = state.chatTabs![1];
     const p = pending({ composerId: 'c2', windowId: 'w1' });
 
-    assert.equal(isViewingTab(b, 'w1', 'cursor', state, p), true);
-    assert.equal(isViewingTab(a, 'w1', 'cursor', state, p), false);
+    assert.equal(isViewingTab(b, 'w1', 'grok-build', state, p), true);
+    assert.equal(isViewingTab(a, 'w1', 'grok-build', state, p), false);
   });
 
   it('切换中跨窗口也只亮目标行，原窗口的活跃行不让位', () => {
@@ -75,8 +75,8 @@ describe('isViewingTab', () => {
     ]);
     const p = pending({ composerId: 'c2', windowId: 'w2' });
 
-    assert.equal(isViewingTab(state.chatTabs![1], 'w2', 'cursor', state, p), true);
-    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'cursor', state, p), false);
+    assert.equal(isViewingTab(state.chatTabs![1], 'w2', 'grok-build', state, p), true);
+    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'grok-build', state, p), false);
   });
 
   it('没有切换中时，本窗口活跃行是当前会话，别的窗口的活跃行不是', () => {
@@ -85,16 +85,16 @@ describe('isViewingTab', () => {
       tab({ composerId: 'c2', isActive: true, windowId: 'w2' }),
     ]);
 
-    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'cursor', state, null), true);
-    assert.equal(isViewingTab(state.chatTabs![1], 'w2', 'cursor', state, null), false);
+    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'grok-build', state, null), true);
+    assert.equal(isViewingTab(state.chatTabs![1], 'w2', 'grok-build', state, null), false);
   });
 
   it('别的 IDE 的切换中不影响本 IDE（高亮照旧按 isActive）', () => {
     const state = midSwitchState();
     const p = pending({ ide: 'codebuddy', composerId: 'c2' });
 
-    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'cursor', state, p), true);
-    assert.equal(isViewingTab(state.chatTabs![1], 'w1', 'cursor', state, p), false);
+    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'grok-build', state, p), true);
+    assert.equal(isViewingTab(state.chatTabs![1], 'w1', 'grok-build', state, p), false);
   });
 
   it('synthetic 目标（tab-N）按窗口内 id 认，不跨窗口误亮', () => {
@@ -104,15 +104,15 @@ describe('isViewingTab', () => {
     ]);
     const p = pending({ composerId: 'tab-1', windowId: 'w2' });
 
-    assert.equal(isViewingTab(state.chatTabs![1], 'w2', 'cursor', state, p), true);
-    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'cursor', state, p), false);
+    assert.equal(isViewingTab(state.chatTabs![1], 'w2', 'grok-build', state, p), true);
+    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'grok-build', state, p), false);
   });
 
   it('目标行的 windowId 缺失时用分组 id 兜底匹配', () => {
     const state = stateWith([tab({ composerId: 'c2', windowId: undefined })]);
     const p = pending({ composerId: 'c2', windowId: 'w1' });
 
-    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'cursor', state, p), true);
+    assert.equal(isViewingTab(state.chatTabs![0], 'w1', 'grok-build', state, p), true);
   });
 
   it('已确认（confirmed）的切换里高亮不乱：等状态追上期间只亮目标行', () => {
@@ -121,8 +121,8 @@ describe('isViewingTab', () => {
     const b = state.chatTabs![1];
     const p = pending({ composerId: 'c2', windowId: 'w1', confirmed: true });
 
-    assert.equal(isViewingTab(b, 'w1', 'cursor', state, p), true);
-    assert.equal(isViewingTab(a, 'w1', 'cursor', state, p), false);
+    assert.equal(isViewingTab(b, 'w1', 'grok-build', state, p), true);
+    assert.equal(isViewingTab(a, 'w1', 'grok-build', state, p), false);
   });
 });
 

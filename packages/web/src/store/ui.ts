@@ -2,6 +2,7 @@ import type { IdeKind } from '../net/protocol';
 import type { ActiveTarget } from './cli';
 import { create } from 'zustand';
 import { currentViewHint } from '../lib/view-state';
+import { IDE_KINDS } from '../net/protocol';
 
 export interface ToastItem {
   id: number;
@@ -132,7 +133,7 @@ function initialActiveTarget(): ActiveTarget {
   const hint = currentViewHint();
   if (hint.cli && hint.agentId)
     return { kind: 'cli-home', agentId: hint.agentId };
-  return { kind: 'ide', ide: hint.ide ?? 'cursor' };
+  return { kind: 'ide', ide: hint.ide ?? IDE_KINDS[0] };
 }
 
 export const useUiStore = create<UiStore>()((set, get) => ({

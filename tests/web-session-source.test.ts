@@ -11,7 +11,7 @@ describe('session source rows', () => {
     assert.deepEqual(sessionSourceIdes(undefined), []);
     assert.deepEqual(sessionSourceIdes([]), []);
     assert.deepEqual(sessionSourceIdes(['codebuddy']), ['codebuddy']);
-    assert.deepEqual(sessionSourceIdes(['codebuddy', 'cursor']), ['cursor', 'codebuddy']);
-    assert.deepEqual(sessionSourceIdes(['cursor', 'not-an-ide']), ['cursor']);
+    assert.deepEqual(sessionSourceIdes(['codebuddy', 'grok-build']), ['grok-build', 'codebuddy']);
+    assert.deepEqual(sessionSourceIdes(['grok-build', 'cursor', 'not-an-ide']), ['grok-build']);
   });
 });

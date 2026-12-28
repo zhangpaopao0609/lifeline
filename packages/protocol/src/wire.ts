@@ -6,7 +6,7 @@ import type { CliPermissionResponse, CliSource, CliTarget, CommandErrorCode } fr
  * the list elsewhere. Lives in wire.ts (with the types) rather than ide.ts, to avoid an ide.ts ↔ wire.ts
  * circular import.
  */
-export const IDE_KINDS = ['cursor', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity'] as const;
+export const IDE_KINDS = ['grok-build', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity'] as const;
 export type IdeKind = (typeof IDE_KINDS)[number];
 
 /**
@@ -327,8 +327,10 @@ export interface ApprovalAction {
 }
 
 /**
- * Antigravity Hub interaction coordinates. Hub is an out-of-process transport, so a command
- * addresses the pending interaction by ids rather than by a DOM selector path.
+ * Local-API (`hub-api`) interaction coordinates. Out-of-process transports address
+ * pending interactions by ids rather than by a DOM selector path:
+ * - `antigravity`: `conversationId = cascadeId`, `trajectoryId = trajectoryId`, `stepIndex = stepIndex`
+ * - `grok-build`:  `conversationId = sessionId`, `trajectoryId = interactionId`, `stepIndex = query.id ?? 0`
  */
 export interface HubInteraction {
   transport: 'hub';

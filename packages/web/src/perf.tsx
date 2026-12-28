@@ -29,7 +29,7 @@ import { useIdesStore } from './store/ides';
 import { useMachinesStore } from './store/machines';
 import { sessionBodyKey, useSessionsStore } from './store/sessions';
 
-const IDE = 'cursor' as const;
+const IDE = 'grok-build' as const;
 const AGENT = 'agent-perf';
 const WINDOWS = [
   { id: 'w-1', title: 'lifeline' },

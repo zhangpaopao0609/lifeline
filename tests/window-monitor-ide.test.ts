@@ -1,5 +1,5 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
-import type { CursorState, CursorWindow, SelectorConfig, ServerConfig } from '../packages/server/src/types.js';
+import type { CursorState, CursorWindow, ServerConfig } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
@@ -11,7 +11,7 @@ import {
 
 function dummyConfig(): ServerConfig {
   return {
-    cdpUrl: 'http://127.0.0.1:9222',
+    cdpUrl: 'http://127.0.0.1:9223',
     codebuddyCdpUrl: 'http://127.0.0.1:9223',
     serverPort: 3000,
     serverHost: '127.0.0.1',
@@ -26,14 +26,6 @@ function dummyConfig(): ServerConfig {
     agentToken: '',
   };
 }
-
-const selectors: SelectorConfig = {
-  chatContainer: { strategies: [] },
-  approveButton: { strategies: [], textMatch: [] },
-  rejectButton: { strategies: [], textMatch: [] },
-  chatInput: { strategies: [] },
-  agentStatus: { strategies: [] },
-};
 
 function mockBridge(windows: CursorWindow[]): CDPBridge & { emitConnected: () => void } {
   const bus = new EventEmitter();
@@ -52,7 +44,7 @@ function mockBridge(windows: CursorWindow[]): CDPBridge & { emitConnected: () =>
 }
 
 describe('WindowMonitor IDE extract guard', () => {
-  it('does not call Cursor DOM extract when kind is codebuddy', async () => {
+  it('skips parallel CodeBuddy extract when no background coding-copilot target exists', async () => {
     assert.equal(shouldParallelExtractLive('codebuddy'), true);
     const windows: CursorWindow[] = [
       { id: 'home', title: 'a', url: 'vscode-file://a/workbench.html', wsUrl: 'ws://home' },
@@ -64,10 +56,9 @@ describe('WindowMonitor IDE extract guard', () => {
       new StateManager(10),
       { start() {}, stop() {} },
       dummyConfig(),
-      selectors,
       {
         kind: 'codebuddy',
-        extractFromClient: async () => {
+        extractCodeBuddyLive: async () => {
           extractCalls += 1;
           return null;
         },
@@ -91,12 +82,8 @@ describe('WindowMonitor IDE extract guard', () => {
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
-      selectors,
       {
         kind: 'codebuddy',
-        extractFromClient: async () => {
-          throw new Error('must not use Cursor extract');
-        },
         listTargets: async () => [
           { id: 'wb-a', url: 'vscode-file://a/workbench.html', webSocketDebuggerUrl: 'ws://wb-a' },
           { id: 'wb-b', url: 'vscode-file://b/workbench.html', webSocketDebuggerUrl: 'ws://wb-b' },
@@ -181,7 +168,6 @@ describe('WindowMonitor IDE extract guard', () => {
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
-      selectors,
       {
         kind: 'codebuddy',
         listTargets: async () => [
@@ -217,7 +203,6 @@ describe('WindowMonitor IDE extract guard', () => {
       new StateManager(10),
       { start() {}, stop() {} },
       dummyConfig(),
-      selectors,
       {
         kind: 'codebuddy',
         listTargets: async () => [
@@ -276,12 +261,8 @@ describe('WindowMonitor IDE extract guard', () => {
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
-      selectors,
       {
         kind: 'vscode',
-        extractFromClient: async () => {
-          throw new Error('must not use Cursor extract on a vscode slot');
-        },
         listTargets: async () => [
           { id: 'wb-a', url: 'vscode-file://a/workbench.html', webSocketDebuggerUrl: 'ws://wb-a' },
           { id: 'wb-b', url: 'vscode-file://b/workbench.html', webSocketDebuggerUrl: 'ws://wb-b' },
@@ -392,7 +373,6 @@ describe('WindowMonitor IDE extract guard', () => {
       new StateManager(10),
       { start() {}, stop() {} },
       dummyConfig(),
-      selectors,
       {
         kind: 'codebuddy',
         listTargets: async () => [

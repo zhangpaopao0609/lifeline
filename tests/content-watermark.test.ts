@@ -70,12 +70,12 @@ describe('content watermark', () => {
     assert.equal(capped.s.headers.length, 5000);
   });
 
-  it('prunes each ide prefix separately so cursor and codebuddy do not evict each other', () => {
+  it('prunes each ide prefix separately so grok-build and codebuddy do not evict each other', () => {
     const all: Record<string, SessionWatermark> = {};
-    for (let i = 0; i < 4; i++) all[`cursor:s${i}`] = wm(i, i);
+    for (let i = 0; i < 4; i++) all[`grok-build:s${i}`] = wm(i, i);
     for (let i = 0; i < 4; i++) all[`codebuddy:s${i}`] = wm(i, i + 10);
     const pruned = pruneWatermarksByIde(all, 4);
-    assert.equal(Object.keys(pruned).filter(k => k.startsWith('cursor:')).length, 4);
+    assert.equal(Object.keys(pruned).filter(k => k.startsWith('grok-build:')).length, 4);
     assert.equal(Object.keys(pruned).filter(k => k.startsWith('codebuddy:')).length, 4);
   });
 
@@ -109,13 +109,13 @@ describe('content watermark', () => {
   });
 
   it('picks and merges one ide without touching the other', () => {
-    const all = mergeIde(mergeIde({}, 'cursor', { s1: wm(1, 1) }), 'codebuddy', { s2: wm(2, 2) });
-    assert.deepEqual(Object.keys(all).sort(), ['codebuddy:s2', 'cursor:s1']);
-    assert.deepEqual(Object.keys(pickIde(all, 'cursor')), ['s1']);
+    const all = mergeIde(mergeIde({}, 'grok-build', { s1: wm(1, 1) }), 'codebuddy', { s2: wm(2, 2) });
+    assert.deepEqual(Object.keys(all).sort(), ['codebuddy:s2', 'grok-build:s1']);
+    assert.deepEqual(Object.keys(pickIde(all, 'grok-build')), ['s1']);
 
     // Writing the same ide again is a replace (trimmed sessions must not linger); the other ide is left as-is
-    const next = mergeIde(all, 'cursor', { s3: wm(3, 3) });
-    assert.deepEqual(Object.keys(next).sort(), ['codebuddy:s2', 'cursor:s3']);
+    const next = mergeIde(all, 'grok-build', { s3: wm(3, 3) });
+    assert.deepEqual(Object.keys(next).sort(), ['codebuddy:s2', 'grok-build:s3']);
   });
 
   it('preserves optional sourceKey and accepts older v2 entries without sourceKey', () => {

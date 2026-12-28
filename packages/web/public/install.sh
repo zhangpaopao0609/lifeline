@@ -206,9 +206,9 @@ echo "Next, sign in (opens a browser; no token to type):"
 echo "  $setup_cmd"
 echo ""
 if [ "$os" = Darwin ]; then
-  echo "If Cursor is already running, fully quit it (Cmd+Q) and reopen after setup."
+  echo "If CodeBuddy is already running, fully quit it (Cmd+Q) and reopen after setup."
 else
-  echo "If Cursor or CodeBuddy is already running, quit it fully and reopen after setup."
+  echo "If CodeBuddy is already running, quit it fully and reopen after setup."
 fi
 
 echo ""

@@ -1,11 +1,10 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
 import type { CdpClient } from '../packages/agent/src/cdp/client.js';
-import type { ChatTab, CursorState, CursorWindow, SelectorConfig, ServerConfig } from '../packages/server/src/types.js';
+import type { AgentConfig, ChatTab, CursorState, CursorWindow } from '../packages/agent/src/types.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import { CodeBuddyExtractor } from '../packages/agent/src/drivers/codebuddy/extractor.js';
-import { DOMExtractor } from '../packages/agent/src/drivers/cursor/extractor.js';
 import { StateManager } from '../packages/agent/src/state-manager.js';
 import { tabsBelongTo, WindowMonitor } from '../packages/agent/src/window-monitor.js';
 import { emptyCursorState } from '../packages/server/src/pages/empty-state.js';
@@ -21,28 +20,20 @@ import { emptyCursorState } from '../packages/server/src/pages/empty-state.js';
  * "after connect"; the first patch is earlier than setHomeWindow.
  */
 
-const selectors = {
-  chatContainer: { strategies: [] },
-  approveButton: { strategies: [], textMatch: [] },
-  rejectButton: { strategies: [], textMatch: [] },
-  chatInput: { strategies: [] },
-  agentStatus: { strategies: [] },
-} as unknown as SelectorConfig;
-
-function dummyConfig(): ServerConfig {
+function dummyConfig(): AgentConfig {
   return {
     cdpUrl: 'http://127.0.0.1:9223',
     codebuddyCdpUrl: 'http://127.0.0.1:9223',
-    serverPort: 3000,
-    serverHost: '127.0.0.1',
+    vscodeCdpUrl: 'http://127.0.0.1:9225',
+    codebuddyInsidersCdpUrl: 'http://127.0.0.1:9226',
     pollIntervalMs: 500,
     debounceMs: 10,
-    selectorsPath: './selectors.json',
     logLevel: 'error',
     windowTitleQualifier: true,
     dataDir: '/tmp',
-    mode: 'local',
+    uploadDir: '/tmp',
     remoteUrl: '',
+    agentsWindow: true,
     agentToken: '',
   };
 }
@@ -125,12 +116,8 @@ function setup(): { bridge: FakeBridge; sm: StateManager; monitor: WindowMonitor
     sm,
     { start() {}, stop() {} },
     dummyConfig(),
-    selectors,
     {
       kind: 'codebuddy',
-      extractFromClient: async () => {
-        throw new Error('must not use Cursor extract');
-      },
       listTargets: async () => [],
     },
   );
@@ -274,30 +261,6 @@ describe('a poll that is in flight when the window switches is dropped', () => {
 
     assert.ok(seen.length > 0, 'expected the new window to be extracted');
     assert.ok(seen.every(s => s === 'state:new-window'), `old window leaked: ${JSON.stringify(seen)}`);
-  });
-
-  it('Cursor: the previous window\'s DOM read never reaches the state', async (t) => {
-    const seen: string[] = [];
-    const extractor = new DOMExtractor(
-      selectors,
-      (state, errorMessage) => {
-        seen.push(state ? `state:${state.chatTabs[0]?.composerId ?? '?'}` : `fail:${errorMessage ?? ''}`);
-      },
-      () => 'win',
-    );
-    t.after(() => extractor.stop());
-
-    const dump = (id: string) => () => ({ ...emptyCursorState(), chatTabs: dumpTabs([id]) });
-    const oldClient = new FakeClient(dump('old-window'), 60);
-    const newClient = new FakeClient(dump('new-window'), 5);
-    extractor.start(oldClient as unknown as CdpClient, 30);
-    await new Promise(r => setTimeout(r, 5));
-    extractor.stop();
-    extractor.start(newClient as unknown as CdpClient, 30);
-    await new Promise(r => setTimeout(r, 250));
-
-    assert.ok(seen.length > 0, 'expected the new window to be extracted');
-    assert.ok(seen.every(s => s === 'state:c-new-window'), `old window leaked: ${JSON.stringify(seen)}`);
   });
 
   it('the previous window\'s failure is not reported as the new window\'s', async (t) => {

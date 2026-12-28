@@ -1,9 +1,11 @@
 import type { ChatTab, CursorState } from '../packages/web/src/net/protocol.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { IDE_KINDS } from '../packages/protocol/src/index.js';
 import {
   findTabByComposerId,
   formatViewQuery,
+  parseIdeParam,
   parseViewQuery,
   readStoredView,
   resolveInitialView,
@@ -38,12 +40,21 @@ describe('view query', () => {
   });
 
   it('escapes ids that would break the query', () => {
-    const query = formatViewQuery({ agentId: 'a b&c', ide: 'cursor', sessionId: 'x=y' });
-    assert.deepEqual(parseViewQuery(query), { agentId: 'a b&c', ide: 'cursor', sessionId: 'x=y' });
+    const query = formatViewQuery({ agentId: 'a b&c', ide: 'grok-build', sessionId: 'x=y' });
+    assert.deepEqual(parseViewQuery(query), { agentId: 'a b&c', ide: 'grok-build', sessionId: 'x=y' });
   });
 
-  it('drops unknown fields and unknown ides', () => {
+  it('drops unknown fields and unknown/retired ides', () => {
+    assert.equal(parseIdeParam('cursor'), null);
+    assert.equal(parseIdeParam('retired-ide'), null);
+    assert.equal(parseIdeParam(''), null);
+    assert.equal(parseIdeParam(null), null);
+    assert.equal(parseIdeParam('grok-build'), 'grok-build');
+    assert.equal(parseIdeParam('codebuddy'), 'codebuddy');
+    assert.equal(parseIdeParam('codebuddy-vscode'), 'vscode');
     assert.deepEqual(parseViewQuery('?m=mac-1&ide=nope&zzz=1'), { agentId: 'mac-1' });
+    assert.deepEqual(parseViewQuery('?m=mac-1&ide=cursor&s=c1'), { agentId: 'mac-1', sessionId: 'c1' });
+    assert.deepEqual(parseViewQuery('?m=mac-1&ide=retired-ide&s=c1'), { agentId: 'mac-1', sessionId: 'c1' });
     assert.deepEqual(parseViewQuery('?m=mac-1&ide=vscode'), { agentId: 'mac-1', ide: 'vscode' });
   });
 
@@ -87,22 +98,30 @@ describe('stored view', () => {
 
   it('round-trips a view', () => {
     const storage = memoryStorage();
-    writeStoredView(storage, { agentId: 'mac-1', ide: 'cursor', sessionId: 'c1' });
-    assert.deepEqual(readStoredView(storage), { agentId: 'mac-1', ide: 'cursor', sessionId: 'c1' });
+    writeStoredView(storage, { agentId: 'mac-1', ide: 'grok-build', sessionId: 'c1' });
+    assert.deepEqual(readStoredView(storage), { agentId: 'mac-1', ide: 'grok-build', sessionId: 'c1' });
     writeStoredView(storage, { agentId: 'mac-1', cli: 'codebuddy-cli', sessionId: 'sess-1' });
     assert.deepEqual(readStoredView(storage), { agentId: 'mac-1', cli: 'codebuddy-cli', sessionId: 'sess-1' });
   });
 
-  it('survives garbage in localStorage', () => {
+  it('survives garbage and retired ides in localStorage', () => {
     assert.deepEqual(readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{not json' })), {});
     assert.deepEqual(readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{"ide":"nope"}' })), {});
+    assert.deepEqual(
+      readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"cursor","sessionId":"c1"}' })),
+      { agentId: 'mac-1', sessionId: 'c1' },
+    );
+    assert.deepEqual(
+      readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"retired-ide","sessionId":"c1"}' })),
+      { agentId: 'mac-1', sessionId: 'c1' },
+    );
   });
 });
 
 describe('resolveInitialView', () => {
   it('prefers the query so a shared /console link wins over this browser history', () => {
     const storage = memoryStorage();
-    writeStoredView(storage, { agentId: 'mac-old', ide: 'cursor', sessionId: 'c-old' });
+    writeStoredView(storage, { agentId: 'mac-old', ide: 'grok-build', sessionId: 'c-old' });
     assert.deepEqual(resolveInitialView('?m=mac-2&ide=codebuddy&s=c2', storage), {
       agentId: 'mac-2',
       ide: 'codebuddy',
@@ -128,8 +147,21 @@ describe('resolveInitialView', () => {
 
   it('does not mix a query machine with a stored session', () => {
     const storage = memoryStorage();
-    writeStoredView(storage, { agentId: 'mac-old', ide: 'cursor', sessionId: 'c-old' });
+    writeStoredView(storage, { agentId: 'mac-old', ide: 'grok-build', sessionId: 'c-old' });
     assert.deepEqual(resolveInitialView('?m=mac-2', storage), { agentId: 'mac-2' });
+  });
+
+  it('drops retired cursor from query and localStorage so initial ide falls back to IDE_KINDS[0]', () => {
+    const cursorStorage = memoryStorage({
+      [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"cursor","sessionId":"c1"}',
+    });
+    const fromStorage = resolveInitialView('', cursorStorage);
+    assert.deepEqual(fromStorage, { agentId: 'mac-1', sessionId: 'c1' });
+    assert.equal(fromStorage.ide ?? IDE_KINDS[0], IDE_KINDS[0]);
+
+    const fromQuery = resolveInitialView('?m=mac-2&ide=cursor&s=c2', cursorStorage);
+    assert.deepEqual(fromQuery, { agentId: 'mac-2', sessionId: 'c2' });
+    assert.equal(fromQuery.ide ?? IDE_KINDS[0], IDE_KINDS[0]);
   });
 });
 

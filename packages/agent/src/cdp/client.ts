@@ -3,7 +3,8 @@ import { WebSocket } from 'ws';
 import { timingLog } from '../timing-log.js';
 
 /** Match DOM extractor: 5s trips backoff; commands must outlast a slow evaluate. */
-const DEFAULT_TIMEOUT_MS = 12000;
+export const EVALUATE_TIMEOUT_MS = 12000;
+const DEFAULT_TIMEOUT_MS = EVALUATE_TIMEOUT_MS;
 
 interface CdpMessage {
   id?: number;

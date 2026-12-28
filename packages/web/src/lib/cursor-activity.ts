@@ -218,10 +218,6 @@ export function formatWorkDuration(ms: number): string | undefined {
   return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
 }
 
-function asMs(value: number): number {
-  return value < 1e12 ? value * 1000 : value;
-}
-
 export interface WorkSegment {
   kind: string;
   key: string;
@@ -241,90 +237,10 @@ export interface WorkMark {
   head?: WorkHead;
 }
 
-function isHuman(seg: WorkSegment): boolean {
-  return seg.kind === 'single' && seg.el?.type === 'human';
-}
-
-function isAssistant(seg: WorkSegment): boolean {
-  return seg.kind === 'single' && seg.el?.type === 'assistant';
-}
-
-function timesOf(seg: WorkSegment): number[] {
-  const out: number[] = [];
-  if (typeof seg.el?.createdAt === 'number' && seg.el.createdAt > 0)
-    out.push(asMs(seg.el.createdAt));
-  for (const item of seg.items ?? []) {
-    if (typeof item.createdAt === 'number' && item.createdAt > 0)
-      out.push(asMs(item.createdAt));
-  }
-  return out;
-}
-
-function turnDuration(turn: WorkSegment[]): number | undefined {
-  const times = turn.flatMap(timesOf);
-  if (times.length < 2)
-    return undefined;
-  const span = Math.max(...times) - Math.min(...times);
-  return span > 0 ? span : undefined;
-}
-
-function turnActive(turn: WorkSegment[]): boolean {
-  for (const seg of turn) {
-    if (seg.kind === 'single' && seg.el?.type === 'loading')
-      return true;
-    if (seg.items?.some(item => item.status === 'loading'))
-      return true;
-  }
-  return false;
-}
-
-/**
- * Fold one agent turn the way Cursor does.
- * The last assistant message stays outside, and so does anything after it.
- * Every earlier reply, thought, and tool in the turn collapses under "Worked for".
- * The clock is that folded span, not the final answer.
- */
-function foldTurn(turn: WorkSegment[], marks: Array<WorkMark | undefined>, offset: number): void {
-  let lastAssistant = -1;
-  for (let i = turn.length - 1; i >= 0; i--) {
-    if (isAssistant(turn[i])) {
-      lastAssistant = i;
-      break;
-    }
-  }
-  if (lastAssistant <= 0)
-    return;
-  const inside = turn.slice(0, lastAssistant);
-  const id = `work:${inside[0].key}`;
-  const durationMs = turnDuration(inside);
-  const active = turnActive(turn);
-  for (let i = 0; i < inside.length; i++) {
-    marks[offset + i] = i === 0
-      ? { groupId: id, head: { id, durationMs, active } }
-      : { groupId: id };
-  }
-}
-
 /**
  * One mark per segment. Undefined = render the segment on its own.
- * The fold is Cursor's: its transcript shows "Worked for 18m". CodeBuddy has no such row, so its
- * turns stay flat — a header there would be invented, not mirrored.
+ * Remaining IDEs render turns flat (no "Worked for" fold row).
  */
-export function markWork(segments: WorkSegment[], ide: IdeKind): Array<WorkMark | undefined> {
-  const marks: Array<WorkMark | undefined> = segments.map(() => undefined);
-  if (ide !== 'cursor')
-    return marks;
-  let i = 0;
-  while (i < segments.length) {
-    if (!isHuman(segments[i])) {
-      i += 1;
-      continue;
-    }
-    i += 1;
-    const start = i;
-    while (i < segments.length && !isHuman(segments[i]))
-      i += 1;
-    foldTurn(segments.slice(start, i), marks, start);
-  }
-  return marks;
+export function markWork(segments: WorkSegment[], _ide: IdeKind): Array<WorkMark | undefined> {
+  return segments.map(() => undefined);
 }

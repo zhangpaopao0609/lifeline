@@ -23,10 +23,8 @@ const ROOT = process.cwd();
  * live under `packages/agent/src/`; old paths make all 4 assertions ENOENT (looks like a
  * glyph regression, but the files were never read).
  */
-const CURSOR_EXTRACTOR = join('packages', 'agent', 'src', 'drivers', 'cursor', 'extractor.ts');
-const CURSOR_AGENTS_WINDOW = join('packages', 'agent', 'src', 'drivers', 'cursor', 'agents-window.ts');
 const CODEBUDDY_EXTRACTOR = join('packages', 'agent', 'src', 'drivers', 'codebuddy', 'extractor.ts');
-const FILES = [CURSOR_EXTRACTOR, CURSOR_AGENTS_WINDOW, CODEBUDDY_EXTRACTOR];
+const FILES = [CODEBUDDY_EXTRACTOR];
 
 describe('shortcut glyph classes in the injected extractors', () => {
   for (const file of FILES) {
@@ -44,10 +42,4 @@ describe('shortcut glyph classes in the injected extractors', () => {
       }
     });
   }
-
-  it('the approval label normaliser strips both glyphs (regression for the ^ bug)', () => {
-    const source = readFileSync(join(ROOT, CURSOR_EXTRACTOR), 'utf-8');
-    // The one used by actionLabelOf: drop it and the mode-switch card can never be extracted
-    assert.match(source, /\[\\s·\]\*\[⌘⌃⌥⇧\^\]\+\\s\*\$/);
-  });
 });

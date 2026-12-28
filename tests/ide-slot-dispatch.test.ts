@@ -1,5 +1,5 @@
 import type { CdpClient } from '../packages/agent/src/cdp/client.js';
-import type { SelectorConfig, ServerConfig } from '../packages/server/src/types.js';
+import type { AgentConfig } from '../packages/agent/src/types.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -8,65 +8,35 @@ import { fileURLToPath } from 'node:url';
 import { hubInstalled } from '../packages/agent/src/drivers/antigravity/driver.js';
 import { CodeBuddyExecutor } from '../packages/agent/src/drivers/codebuddy/executor.js';
 import { CodeBuddyExtractor, pickCodingCopilotTarget } from '../packages/agent/src/drivers/codebuddy/extractor.js';
-import { CommandExecutor } from '../packages/agent/src/drivers/cursor/executor.js';
-import { DOMExtractor } from '../packages/agent/src/drivers/cursor/extractor.js';
 import { DRIVERS } from '../packages/agent/src/drivers/index.js';
 import { createIdeSlot } from '../packages/agent/src/ide-slot.js';
 import { shouldParallelExtractLive } from '../packages/agent/src/window-monitor.js';
 
-function dummyConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
+function dummyConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
     cdpUrl: 'http://127.0.0.1:9222',
     codebuddyCdpUrl: 'http://127.0.0.1:9223',
-    serverPort: 3000,
-    serverHost: '127.0.0.1',
+    vscodeCdpUrl: 'http://127.0.0.1:9225',
+    codebuddyInsidersCdpUrl: 'http://127.0.0.1:9226',
     pollIntervalMs: 300,
     debounceMs: 10,
-    selectorsPath: './selectors.json',
     logLevel: 'error',
     windowTitleQualifier: true,
     dataDir: '/tmp',
-    mode: 'local',
+    uploadDir: '/tmp',
     remoteUrl: '',
+    agentsWindow: true,
     agentToken: '',
     ...overrides,
   };
 }
 
-function dummySelectors(): SelectorConfig {
-  return {
-    chatContainer: { strategies: [] },
-    approveButton: { strategies: [], textMatch: [] },
-    rejectButton: { strategies: [], textMatch: [] },
-    chatInput: { strategies: [] },
-    agentStatus: { strategies: [] },
-  };
-}
-
 describe('createIdeSlot', () => {
-  it('builds a cursor slot with DOM extractor and CommandExecutor', () => {
-    const config = dummyConfig();
-    const slot = createIdeSlot({
-      kind: 'cursor',
-      cdpUrl: config.cdpUrl,
-      selectors: dummySelectors(),
-      config,
-      runtime: null,
-      onPatch: () => {},
-    });
-    assert.equal(slot.kind, 'cursor');
-    assert.equal(slot.cdpUrl, 'http://127.0.0.1:9222');
-    assert.ok(slot.executor instanceof CommandExecutor);
-    assert.ok(slot.extractor instanceof DOMExtractor);
-    assert.equal(slot.executor instanceof CodeBuddyExecutor, false);
-  });
-
   it('builds a codebuddy slot with CodeBuddy extractor and executor on 9223', () => {
     const config = dummyConfig();
     const slot = createIdeSlot({
       kind: 'codebuddy',
       cdpUrl: config.codebuddyCdpUrl,
-      selectors: dummySelectors(),
       config,
       runtime: null,
       onPatch: () => {},
@@ -75,42 +45,54 @@ describe('createIdeSlot', () => {
     assert.equal(slot.cdpUrl, 'http://127.0.0.1:9223');
     assert.ok(slot.executor instanceof CodeBuddyExecutor);
     assert.ok(slot.extractor instanceof CodeBuddyExtractor);
-    assert.equal(slot.executor instanceof CommandExecutor, false);
   });
 
-  it('refuses a hub-api driver (it belongs to createHubSlot)', () => {
-    assert.throws(
-      () => createIdeSlot({
-        kind: 'antigravity',
-        cdpUrl: '',
-        selectors: dummySelectors(),
-        config: dummyConfig(),
-        runtime: null,
-        onPatch: () => {},
-      }),
-      /hub-api driver; cannot use createIdeSlot/,
-    );
+  it('builds a vscode slot with CodeBuddy extractor and executor on 9225', () => {
+    const config = dummyConfig();
+    const slot = createIdeSlot({
+      kind: 'vscode',
+      cdpUrl: config.vscodeCdpUrl,
+      config,
+      runtime: null,
+      onPatch: () => {},
+    });
+    assert.equal(slot.kind, 'vscode');
+    assert.equal(slot.cdpUrl, 'http://127.0.0.1:9225');
+    assert.ok(slot.executor instanceof CodeBuddyExecutor);
+    assert.ok(slot.extractor instanceof CodeBuddyExtractor);
+  });
+
+  it('refuses hub-api drivers (they belong to their own slot factory)', () => {
+    for (const kind of ['antigravity', 'grok-build'] as const) {
+      assert.throws(
+        () => createIdeSlot({
+          kind,
+          cdpUrl: '',
+          config: dummyConfig(),
+          runtime: null,
+          onPatch: () => {},
+        }),
+        /hub-api driver; cannot use createIdeSlot/,
+      );
+    }
   });
 
   it('keeps contentSource patches on the slot that produced them', () => {
     const config = dummyConfig();
-    const selectors = dummySelectors();
-    const cursorPatches: unknown[] = [];
+    const vscodePatches: unknown[] = [];
     const buddyPatches: unknown[] = [];
-    const cursor = createIdeSlot({
-      kind: 'cursor',
-      cdpUrl: config.cdpUrl,
-      selectors,
+    const vscode = createIdeSlot({
+      kind: 'vscode',
+      cdpUrl: config.vscodeCdpUrl,
       config,
       runtime: null,
       onPatch: (patch) => {
-        cursorPatches.push(patch);
+        vscodePatches.push(patch);
       },
     });
     const buddy = createIdeSlot({
       kind: 'codebuddy',
       cdpUrl: config.codebuddyCdpUrl,
-      selectors,
       config,
       runtime: null,
       onPatch: (patch) => {
@@ -118,12 +100,12 @@ describe('createIdeSlot', () => {
       },
     });
 
-    cursor.stateManager.setContentSource('unavailable');
+    vscode.stateManager.setContentSource('unavailable');
     buddy.stateManager.setContentSource('unavailable');
 
-    assert.equal(cursor.stateManager.getCurrentState().contentSource, 'unavailable');
+    assert.equal(vscode.stateManager.getCurrentState().contentSource, 'unavailable');
     assert.equal(buddy.stateManager.getCurrentState().contentSource, 'unavailable');
-    assert.deepEqual(cursorPatches, [{ contentSource: 'unavailable' }]);
+    assert.deepEqual(vscodePatches, [{ contentSource: 'unavailable' }]);
     assert.deepEqual(buddyPatches, [{ contentSource: 'unavailable' }]);
   });
 
@@ -137,7 +119,6 @@ describe('createIdeSlot', () => {
     const slot = createIdeSlot({
       kind: 'vscode',
       cdpUrl: 'http://127.0.0.1:9225',
-      selectors: dummySelectors(),
       config,
       runtime: null,
       onPatch: () => {},
@@ -152,19 +133,18 @@ describe('createIdeSlot', () => {
     await slot.stop();
   });
 
-  it('tags the CodeBuddy slot so WindowMonitor will not run Cursor DOM extract', () => {
+  it('tags the CodeBuddy slot with kind codebuddy and CodeBuddy raise app names', () => {
     const config = dummyConfig();
     const slot = createIdeSlot({
       kind: 'codebuddy',
       cdpUrl: config.codebuddyCdpUrl,
-      selectors: dummySelectors(),
       config,
       runtime: null,
       onPatch: () => {},
     });
     assert.equal(slot.windowMonitor.kind, 'codebuddy');
     assert.equal(shouldParallelExtractLive('codebuddy'), true);
-    assert.equal(shouldParallelExtractLive('cursor'), true);
+    assert.equal(shouldParallelExtractLive('vscode'), true);
     assert.equal(slot.cdp.raiseAppNames.includes('Cursor'), false);
     assert.ok(slot.cdp.raiseAppNames.some(name => name.startsWith('CodeBuddy')));
   });
@@ -189,9 +169,9 @@ describe('index slot dispatch', () => {
     'utf-8',
   );
 
-  it('dispatches hub-api drivers to createHubSlot and CDP drivers to createIdeSlot', () => {
+  it('dispatches hub-api drivers to driver.createSlot and CDP drivers to createIdeSlot', () => {
     assert.match(source, /driver\.transport === 'hub-api'/);
-    assert.match(source, /slots\[kind\] = createHubSlot\(\{/);
+    assert.match(source, /slots\[kind\] = driver\.createSlot\(\{/);
     assert.match(source, /slots\[kind\] = createIdeSlot\(\{/);
   });
 
@@ -230,6 +210,12 @@ describe('index slot dispatch', () => {
     assert.match(source, /const run = previous\.then\(\(\) => handleSessionGet\(payload, ide\)\)/);
     // The queue must survive a rejected request.
     assert.match(source, /run\.catch\(\(err: unknown\) => \{/);
+  });
+
+  it('requires isIdeKind on session:get and never folds missing or retired ide into a default slot', () => {
+    const listener = source.slice(source.indexOf(`'session:get'`));
+    assert.match(listener, /if \(!isIdeKind\(payload\?\.ide\)\)/);
+    assert.doesNotMatch(listener, /parseIde\(/);
   });
 
   // A failed request must not stay on the runtime as its active session: the
@@ -281,7 +267,6 @@ function codebuddyLiveSlot(hooks: {
   const slot = createIdeSlot({
     kind: 'codebuddy',
     cdpUrl: config.codebuddyCdpUrl,
-    selectors: dummySelectors(),
     config,
     runtime: null,
     onPatch: () => {},

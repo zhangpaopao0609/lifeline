@@ -131,6 +131,35 @@ describe('CLI command surface', () => {
     assert.match(body, /!outcome\.ok[\s\S]*process\.exit\(1\)/);
   });
 
+  it('restart forces an in-place restart of the background agent and exits non-zero on failure', () => {
+    const helpStart = cli.indexOf('const HELP = `');
+    const helpEnd = cli.indexOf('`;', helpStart);
+    const help = cli.slice(helpStart, helpEnd);
+    assert.match(help, /lifeline restart[^\n]*[Rr]estart the background agent/);
+    const main = functionBody(cli, 'main');
+    assert.match(main, /case 'restart':[\s\S]*?cmdRestart\(\)/);
+    const body = functionBody(cli, 'cmdRestart');
+    assert.match(body, /ensureDaemon\(\{\s*forceRestart:\s*true\s*\}\)/);
+    assert.match(body, /!outcome\.ok[\s\S]*process\.exit\(1\)/);
+    for (const fn of ['cmdDaemonLaunchd', 'cmdDaemonUnix', 'cmdDaemonWindows']) {
+      assert.match(
+        functionBody(cli, fn),
+        /forceRestart:\s*opts\.forceRestart/,
+        `${fn} must forward opts.forceRestart to decideEnsure`,
+      );
+    }
+    // launchd retry hint should suggest `lifeline restart` when invoked via forceRestart.
+    assert.match(
+      functionBody(cli, 'cmdDaemonLaunchd'),
+      /opts\.forceRestart\s*\?\s*'restart'\s*:\s*'start'/,
+    );
+    // Windows restart-in-place on a Scheduled Task should report Restarted rather than Installed and started.
+    assert.match(
+      functionBody(cli, 'cmdDaemonWindows'),
+      /ensure === 'restart-in-place'[\s\S]*?Restarted:/,
+    );
+  });
+
   /**
    * Stop ≠ uninstall: `stop` only stops the daemon; registration (plist / unit) stays. Removing CDP argv
    * and deleting the plist / unit is `daemon uninstall` — do not turn stop into a call-through to uninstall.
@@ -154,13 +183,14 @@ describe('CLI command surface', () => {
 
   it('status prints a daemon row from daemonProbe after CDP and before remote', () => {
     const body = functionBody(cli, 'cmdStatus');
-    const cursorAt = body.indexOf('logCdpStatus(\'cursor\'');
+    assert.equal(body.includes('logCdpStatus(\'cursor\''), false, 'status no longer probes cursor CDP');
     const codebuddyAt = body.indexOf('logCdpStatus(\'codebuddy\'');
+    const vscodeAt = body.indexOf('logCdpStatus(\'vscode\'');
     const probeAt = body.indexOf('daemonProbe()');
     const remoteAt = body.indexOf('/healthz');
-    assert.ok(cursorAt >= 0, 'status still probes cursor CDP');
-    assert.ok(codebuddyAt > cursorAt, 'codebuddy CDP after cursor');
-    assert.ok(probeAt > codebuddyAt, 'daemon row after cursor and codebuddy CDP');
+    assert.ok(codebuddyAt >= 0, 'status probes codebuddy CDP');
+    assert.ok(vscodeAt > codebuddyAt, 'vscode CDP after codebuddy');
+    assert.ok(probeAt > vscodeAt, 'daemon row after codebuddy and vscode CDP');
     assert.ok(remoteAt > probeAt, 'daemon row before remote health');
     // The probe result is reused for the agent rows below, so the probe and the print are two
     // statements now: what matters is that the row is still built from `daemonProbe()`.
@@ -197,6 +227,45 @@ describe('CLI command surface', () => {
       'uninstall uses the same non-zero exit contract as daemon',
     );
     assert.match(main, /case 'daemon':/);
+  });
+
+  it('does not write or probe Cursor CDP while keeping legacy Cursor argv cleanup on uninstall', () => {
+    const noApplyFiles = [
+      'commands/setup.ts',
+      'commands/start.ts',
+      'daemon/launchd.ts',
+      'daemon/systemd.ts',
+      'daemon/windows.ts',
+    ];
+    for (const file of noApplyFiles) {
+      const src = readFileSync(join(CLI_DIR, file), 'utf-8');
+      assert.doesNotMatch(src, /\bapplyCursorCdpArgv\b/, `${file} must not call applyCursorCdpArgv`);
+    }
+
+    const setupSrc = readFileSync(join(CLI_DIR, 'commands/setup.ts'), 'utf-8');
+    assert.doesNotMatch(setupSrc, /Cursor CDP URL|cdpNotReachable|cdpArgvLines\('Cursor'/);
+    assert.match(setupSrc, /row\('next', 'lifeline status\s+check IDEs \+ server'\)/);
+
+    const startSrc = readFileSync(join(CLI_DIR, 'commands/start.ts'), 'utf-8');
+    assert.doesNotMatch(startSrc, /selectors\.json/);
+
+    const statusSrc = readFileSync(join(CLI_DIR, 'commands/status.ts'), 'utf-8');
+    assert.doesNotMatch(statusSrc, /cursorActivePortCandidates|isCursorCdpDisabled|formatCdpDisabledLine|drivers\/cursor/);
+
+    const daemonFiles: Array<{ file: string; fn: string }> = [
+      { file: 'daemon/launchd.ts', fn: 'cmdDaemonLaunchd' },
+      { file: 'daemon/systemd.ts', fn: 'cmdDaemonUnix' },
+      { file: 'daemon/windows.ts', fn: 'cmdDaemonWindows' },
+    ];
+    for (const { file, fn } of daemonFiles) {
+      const src = readFileSync(join(CLI_DIR, file), 'utf-8');
+      const body = functionBody(src, fn);
+      const uninstallIdx = body.indexOf('action === \'uninstall\'');
+      assert.ok(uninstallIdx >= 0, `${file} must handle uninstall`);
+      const uninstallBranch = body.slice(uninstallIdx);
+      assert.match(uninstallBranch, /revertCursorCdpArgvIfManaged\(\)/, `${file} must retain legacy Cursor argv cleanup on uninstall`);
+      assert.match(uninstallBranch, /revertCodeBuddyCdpArgvIfManaged\(\)/, `${file} must retain CodeBuddy argv cleanup on uninstall`);
+    }
   });
 
   it('interactive setup starts the agent and prints the daemon row', () => {
@@ -366,11 +435,17 @@ describe('platform-aware install/update', () => {
   it('starts the just-installed bundle instead of ensuring in this process', () => {
     const body = functionBody(cli, 'cmdUpdate');
     assert.match(body, /process\.platform === 'win32'/);
+    const preScan = body.indexOf('scanAgentPids()');
+    const stopWin = body.indexOf('stopWindowsDaemon');
+    const installAt = body.indexOf('runInstaller');
+    assert.ok(preScan >= 0 && preScan < stopWin && preScan < installAt, 'capture pre-swap agent pids before stopping or swapping');
     const installed = body.split('log(`Installed:')[1] ?? '';
     // This process's BUILD_VERSION is the one being replaced. An in-process
     // ensure would see the new service-version stamp as a mismatch and write
     // the old version back. The child is the new bundle.
+    assert.match(installed, /choosePostUpdateCommand\(/);
     assert.match(installed, /execFileSync\(nodeBin,\s*\[mjs,\s*'start'\]/);
+    assert.match(installed, /execFileSync\(nodeBin,\s*\[mjs,\s*'restart'\]/);
     assert.match(installed, /delete \w+\.LIFELINE_SUPERVISED/);
     assert.match(installed, /delete \w+\.INVOCATION_ID/);
     assert.doesNotMatch(installed, /cmdDaemon\(/);

@@ -63,9 +63,9 @@ describe('pickerVisibility', () => {
     });
   });
 
-  it('keeps mode and model visible for cursor and codebuddy even with emptyCursorState', () => {
+  it('keeps mode and model visible for CDP IDEs (vscode and codebuddy) even with emptyCursorState', () => {
     const base = emptyCursorState();
-    assert.deepEqual(pickerVisibility('cursor', base), {
+    assert.deepEqual(pickerVisibility('vscode', base), {
       showMode: true,
       showPermission: false,
       showModel: true,

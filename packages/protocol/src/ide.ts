@@ -21,6 +21,17 @@ export function isCodeBuddyIde(ide: IdeKind): ide is 'codebuddy' | 'codebuddy-in
 }
 
 /**
+ * Is this slot driven over a local daemon/hub API (as opposed to CDP/DOM)?
+ *
+ * Antigravity Hub and Grok Build share the same local-API slot contract
+ * (`hub-api` transport, virtual `hub`/`hub:ws:*` windows, queued sends while
+ * running, no file attachments, and data-gated mode/model/permission pickers).
+ */
+export function isLocalApiIde(ide: IdeKind): ide is 'antigravity' | 'grok-build' {
+  return ide === 'antigravity' || ide === 'grok-build';
+}
+
+/**
  * Patch sequencing (2026-09-30). `state:patch` is an incremental diff: the agent only sends a field when
  * its value changes, so ONE lost patch leaves that field wrong on the server until the next reconnect
  * (observed: a stuck window-level `agentStatus: 'generating'` for 8+ minutes while every tab row said idle).
@@ -46,12 +57,12 @@ export interface AgentPatchPayload {
 export const SYNC_REASON_PATCH_GAP = 'patch-gap';
 
 /**
- * Normalization (the sole implementation, P2 convergence point): unknown values fall back to 'cursor'.
- * This is the "lenient" semantics (wire-layer payloads that don't match are treated as cursor);
- * for strict checks (unknown → null) use isIdeKind — URL params and the like decide for themselves.
+ * Normalization (the sole implementation, P2 convergence point): unknown values fall back to `IDE_KINDS[0]`.
+ * This is the "lenient" semantics; for strict checks (unknown → null/rejected) use `isIdeKind` —
+ * URL params, inbound routing, and the like decide for themselves.
  */
 export function parseIde(raw: unknown): IdeKind {
-  return IDE_KINDS.find(k => k === raw) ?? 'cursor';
+  return IDE_KINDS.find(k => k === raw) ?? IDE_KINDS[0];
 }
 
 export function isIdeKind(raw: unknown): raw is IdeKind {
@@ -60,7 +71,7 @@ export function isIdeKind(raw: unknown): raw is IdeKind {
 
 /** Console display name (shared label source of truth for machine rows / ⌘K / top bar, etc.). */
 export const IDE_LABELS: Record<IdeKind, string> = {
-  'cursor': 'Cursor',
+  'grok-build': 'Grok Build',
   'codebuddy': 'CodeBuddy',
   'codebuddy-insiders': 'CodeBuddy Insiders',
   'vscode': 'VS Code',
@@ -76,9 +87,6 @@ export function wrapIncomingFull(payload: unknown): AgentIdesState {
     const rec = payload as Record<string, unknown>;
     if ('ides' in rec && rec.ides && typeof rec.ides === 'object') {
       return { ides: rec.ides as AgentIdesState['ides'] };
-    }
-    if ('agentStatus' in rec) {
-      return { ides: { cursor: payload as CursorState } };
     }
   }
   return emptyIdesState();

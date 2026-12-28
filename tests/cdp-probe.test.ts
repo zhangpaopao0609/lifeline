@@ -56,23 +56,19 @@ const workbench = {
 };
 
 describe('identityOf', () => {
-  it('matches Cursor and CodeBuddy tokens (slashes optional, so a rename still matches)', () => {
-    assert.equal(identityOf(CURSOR_UA, 'cursor'), 'match');
+  it('matches CodeBuddy tokens (slashes optional, so a rename still matches)', () => {
     assert.equal(identityOf(BUDDY_UA, 'codebuddy'), 'match');
-    // Relaxed to not require a slash: renamed products like CursorNext/ and CodeBuddyAI/ still match
-    assert.equal(identityOf('Mozilla/5.0 CursorNext/1.0 Chrome/160', 'cursor'), 'match');
+    assert.equal(identityOf(BUDDY_UA, 'codebuddy-insiders'), 'match');
+    // Relaxed to not require a slash: renamed products like CodeBuddyAI/ still match
     assert.equal(identityOf('Mozilla/5.0 CodeBuddyAI/2.0', 'codebuddy'), 'match');
+    assert.equal(identityOf('Mozilla/5.0 CodeBuddyCNInsiders/1.122.1', 'codebuddy-insiders'), 'match');
     assert.equal(identityOf(CURSOR_UA, 'codebuddy'), 'foreign');
   });
   it('is unknown when UA is missing or unrecognisable', () => {
-    assert.equal(identityOf(undefined, 'cursor'), 'unknown');
-    assert.equal(identityOf('', 'cursor'), 'unknown');
-    assert.equal(identityOf('   ', 'cursor'), 'unknown');
-    assert.equal(identityOf('Mozilla/5.0 SomethingNew/1.0', 'cursor'), 'unknown');
-  });
-  it('flags vanilla Chrome and VS Code as foreign on the cursor slot', () => {
-    assert.equal(identityOf(CHROME_UA, 'cursor'), 'foreign');
-    assert.equal(identityOf(VSCODE_UA, 'cursor'), 'foreign');
+    assert.equal(identityOf(undefined, 'codebuddy'), 'unknown');
+    assert.equal(identityOf('', 'codebuddy'), 'unknown');
+    assert.equal(identityOf('   ', 'codebuddy'), 'unknown');
+    assert.equal(identityOf('Mozilla/5.0 SomethingNew/1.0', 'codebuddy'), 'unknown');
   });
   // Slot split: the VSCode plugin host has its own slot, so a VSCode UA is the
   // `vscode` slot's OWN token and foreign to `codebuddy` (which is the IDE again).
@@ -96,9 +92,9 @@ describe('identityOf', () => {
 });
 
 describe('probeCdpEndpoint', () => {
-  const url = 'http://127.0.0.1:9222';
+  const url = 'http://127.0.0.1:9223';
   it('maps ECONNREFUSED to no-listener', async () => {
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch: fetchMap({}) });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch: fetchMap({}) });
     assert.equal(r.kind, 'no-listener');
   });
   it('maps AbortError / timeout to unknown, not no-listener', async () => {
@@ -107,7 +103,7 @@ describe('probeCdpEndpoint', () => {
       err.name = 'AbortError';
       throw err;
     }) as typeof fetch;
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'unknown');
   });
   it('maps HTTP 404 to not-cdp http and does not call /json/version', async () => {
@@ -116,18 +112,18 @@ describe('probeCdpEndpoint', () => {
       [`${url}/json`]: () => jsonResp(404, { error: 'nope' }),
       [`${url}/json/version`]: () => { versionHits += 1; return jsonResp(200, {}); },
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch, lookupOccupant: () => 'node (pid 1)' });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch, lookupOccupant: () => 'node (pid 1)' });
     assert.equal(r.kind, 'not-cdp');
     assert.equal(r.notCdpCause, 'http');
     assert.equal(r.occupant, 'node (pid 1)');
     assert.equal(versionHits, 0);
   });
-  it('maps empty list + Cursor UA to no-window', async () => {
+  it('maps empty list + CodeBuddy UA to no-window', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, []),
-      [`${url}/json/version`]: () => jsonResp(200, { 'Browser': 'Chrome/148', 'User-Agent': CURSOR_UA }),
+      [`${url}/json/version`]: () => jsonResp(200, { 'Browser': 'Chrome/138', 'User-Agent': BUDDY_UA }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'no-window');
   });
   it('maps empty list + Chrome UA to not-cdp foreign', async () => {
@@ -135,7 +131,7 @@ describe('probeCdpEndpoint', () => {
       [`${url}/json`]: () => jsonResp(200, []),
       [`${url}/json/version`]: () => jsonResp(200, { 'Browser': 'Chrome/148', 'User-Agent': CHROME_UA }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'not-cdp');
     assert.equal(r.notCdpCause, 'foreign');
     assert.equal(r.browser, 'Chrome/148');
@@ -145,24 +141,15 @@ describe('probeCdpEndpoint', () => {
       [`${url}/json`]: () => jsonResp(200, []),
       [`${url}/json/version`]: () => jsonResp(200, { Browser: 'Chrome/148' }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'unknown');
   });
   it('maps empty list + version fetch fail to unknown', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, []),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'unknown');
-  });
-  it('does not treat a VS Code workbench as Cursor ok (rule 2: 安装路径)', async () => {
-    const fetch = fetchMap({
-      [`${url}/json`]: () => jsonResp(200, [{ ...workbench, url: VSCODE_WB }]),
-      [`${url}/json/version`]: () => jsonResp(200, { 'Browser': 'Chrome/148', 'User-Agent': VSCODE_UA }),
-    });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
-    assert.equal(r.kind, 'not-cdp');
-    assert.equal(r.notCdpCause, 'foreign');
   });
   // Slot split: a VS Code workbench belongs to the `vscode` slot. The codebuddy
   // slot rejects it (it is the standalone IDE again), and the split slot accepts
@@ -192,7 +179,7 @@ describe('probeCdpEndpoint', () => {
       [`${url}/json/version`]: () => jsonResp(200, {
         'Browser': 'Chrome/148',
         'User-Agent': VSCODE_UA,
-        'webSocketDebuggerUrl': `ws://127.0.0.1:9222/devtools/browser/${UUID_A}`,
+        'webSocketDebuggerUrl': `ws://127.0.0.1:9225/devtools/browser/${UUID_A}`,
       }),
     });
     const r = await probeCdpEndpoint(url, 'vscode', { fetch, expect: { browserUuid: UUID_A } });
@@ -223,40 +210,52 @@ describe('probeCdpEndpoint', () => {
     assert.equal(r.kind, 'not-cdp');
     assert.equal(r.notCdpCause, 'foreign');
   });
+  it('rejects a Cursor.app workbench as foreign on both codebuddy and vscode slots (rule 2)', async () => {
+    const CURSOR_WB = 'vscode-file://vscode-app/Applications/Cursor.app/Contents/Resources/app/out/vs/code/electron-sandbox/workbench/workbench.html';
+    for (const ide of ['codebuddy', 'vscode'] as const) {
+      const fetch = fetchMap({
+        [`${url}/json`]: () => jsonResp(200, [{ ...workbench, url: CURSOR_WB }]),
+        [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': CURSOR_UA }),
+      });
+      const r = await probeCdpEndpoint(url, ide, { fetch });
+      assert.equal(r.kind, 'not-cdp');
+      assert.equal(r.notCdpCause, 'foreign');
+      assert.match(r.detail, /Cursor\.app/);
+    }
+  });
   it('returns ok for a workbench even when the UA is unrecognisable (a rename must not block everyone)', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
       [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': 'Mozilla/5.0 SomethingNew/2.0' }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'ok');
   });
   it('returns ok for a workbench when /json/version is unreachable', async () => {
     const fetch = fetchMap({ [`${url}/json`]: () => jsonResp(200, [workbench]) });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'ok');
   });
   it('accepts a renamed UA that keeps Chrome/ when the app path is not a known other app', async () => {
-    // This is leftover from R2: a real product-rename UA usually still carries Chrome/, just not Cursor.
-    // With a connectable workbench we now only trust the **install path**; UA is no longer the "can we connect" criterion.
+    // With a connectable workbench we only trust the **install path**; UA is no longer the "can we connect" criterion.
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
       [`${url}/json/version`]: () => jsonResp(200, {
-        'User-Agent': 'Mozilla/5.0 Anysphere/1.0 Chrome/160.0.0.0 Safari/537.36',
+        'User-Agent': 'Mozilla/5.0 RenamedIde/1.0 Chrome/160.0.0.0 Safari/537.36',
       }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'ok');
   });
   it('accepts the endpoint when the browser uuid matches, whatever the UA says', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
       [`${url}/json/version`]: () => jsonResp(200, {
-        'User-Agent': 'Mozilla/5.0 Anysphere/1.0 Chrome/160.0.0.0 Safari/537.36',
-        'webSocketDebuggerUrl': `ws://127.0.0.1:9222/devtools/browser/${UUID_A}`,
+        'User-Agent': 'Mozilla/5.0 RenamedIde/1.0 Chrome/160.0.0.0 Safari/537.36',
+        'webSocketDebuggerUrl': `ws://127.0.0.1:9223/devtools/browser/${UUID_A}`,
       }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch, expect: { browserUuid: UUID_A } });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch, expect: { browserUuid: UUID_A } });
     assert.equal(r.kind, 'ok');
     assert.equal(r.browserUuid, UUID_A);
   });
@@ -264,11 +263,11 @@ describe('probeCdpEndpoint', () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
       [`${url}/json/version`]: () => jsonResp(200, {
-        'User-Agent': CURSOR_UA,
-        'webSocketDebuggerUrl': `ws://127.0.0.1:9222/devtools/browser/${UUID_B}`,
+        'User-Agent': BUDDY_UA,
+        'webSocketDebuggerUrl': `ws://127.0.0.1:9223/devtools/browser/${UUID_B}`,
       }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch, expect: { browserUuid: UUID_A } });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch, expect: { browserUuid: UUID_A } });
     assert.equal(r.kind, 'not-cdp');
     assert.equal(r.notCdpCause, 'foreign');
     assert.equal(r.browserUuid, UUID_B);
@@ -277,52 +276,52 @@ describe('probeCdpEndpoint', () => {
     // No uuid in the file (or /json/version gave no ws url) → this layer does not apply and must not block
     const noVersionUuid = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
-      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': CURSOR_UA }),
+      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': BUDDY_UA }),
     });
     assert.equal(
-      (await probeCdpEndpoint(url, 'cursor', { fetch: noVersionUuid, expect: { browserUuid: UUID_A } })).kind,
+      (await probeCdpEndpoint(url, 'codebuddy', { fetch: noVersionUuid, expect: { browserUuid: UUID_A } })).kind,
       'ok',
     );
     const noExpectedUuid = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
       [`${url}/json/version`]: () => jsonResp(200, {
-        'User-Agent': CURSOR_UA,
-        'webSocketDebuggerUrl': `ws://127.0.0.1:9222/devtools/browser/${UUID_A}`,
+        'User-Agent': BUDDY_UA,
+        'webSocketDebuggerUrl': `ws://127.0.0.1:9223/devtools/browser/${UUID_A}`,
       }),
     });
-    assert.equal((await probeCdpEndpoint(url, 'cursor', { fetch: noExpectedUuid })).kind, 'ok');
+    assert.equal((await probeCdpEndpoint(url, 'codebuddy', { fetch: noExpectedUuid })).kind, 'ok');
   });
   it('maps empty list + unrecognisable UA to unknown, not not-cdp', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, []),
       [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': 'Mozilla/5.0 SomethingNew/2.0' }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'unknown');
   });
-  it('returns ok when workbench has ws url and Cursor UA', async () => {
+  it('returns ok when workbench has ws url and CodeBuddy UA', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [workbench]),
-      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': CURSOR_UA }),
+      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': BUDDY_UA }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'ok');
     assert.equal(r.target?.id, 't1');
   });
   it('maps iframe-only + matching UA to no-workbench', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [{ type: 'iframe', title: 'x', url: 'vscode-webview://x' }]),
-      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': CURSOR_UA }),
+      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': BUDDY_UA }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'no-workbench');
   });
   it('maps workbench page without ws url + matching UA to no-workbench', async () => {
     const fetch = fetchMap({
       [`${url}/json`]: () => jsonResp(200, [{ id: 't', type: 'page', title: 'a', url: WB }]),
-      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': CURSOR_UA }),
+      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': BUDDY_UA }),
     });
-    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { fetch });
     assert.equal(r.kind, 'no-workbench');
   });
 });

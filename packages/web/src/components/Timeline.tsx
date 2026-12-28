@@ -4,6 +4,7 @@ import { useLiveSessionKey } from '../hooks/useLiveSessionKey';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { ideSubject } from '../lib/ide-label';
 import { draftPaneBody } from '../lib/new-chat';
+import { isLocalApiIde } from '../net/protocol';
 import { socket } from '../net/socket';
 import { draftSessionKeyOf, isDraftTab, useIdesStore, viewedTabOf } from '../store/ides';
 import { useMachinesStore } from '../store/machines';
@@ -15,7 +16,8 @@ import { TIMELINE_PROBE_ON, TimelineProbe } from './TimelineProbe';
 import { TimelineVirtuoso } from './TimelineVirtuoso';
 
 function HubDisconnected({ ideLabel, error }: { ideLabel: string; error: string | null }) {
-  const fixText = `${ideLabel} 未连接：在本地打开 Antigravity（或启动 Antigravity Hub）后，lifeline 会自动发现本地 Hub 服务并连接，无需配置调试端口。`;
+  const hint = `在本地打开 ${ideLabel} 后，lifeline 会自动发现本地服务并连接，无需配置调试端口。`;
+  const fixText = `${ideLabel} 未连接：${hint}`;
   return (
     <div className="tl-hint">
       <Plug size={28} color="var(--text-weak)" />
@@ -25,7 +27,7 @@ function HubDisconnected({ ideLabel, error }: { ideLabel: string; error: string 
         未连接
       </div>
       <div className="max-w-[420px] leading-[1.6]">
-        在本地打开 Antigravity（或启动 Antigravity Hub）后，lifeline 会自动发现本地 Hub 服务并连接，无需配置调试端口。
+        {hint}
         {error && (
           <div className="mono mt-1.5 text-[11px]">
             最近错误：
@@ -38,16 +40,13 @@ function HubDisconnected({ ideLabel, error }: { ideLabel: string; error: string 
   );
 }
 
-function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; argvHonoured: boolean; error: string | null }) {
-  // Both hosts read argv.json as of the 2026-11-13 measurement: VSCode applies
-  // `remote-debugging-port` through `app.commandLine.appendSwitch`, and so do
-  // CodeBuddy CN / CodeBuddy CN Insiders — but only for a **string** value (a JSON
-  // number is dropped silently). Cursor is the one IDE that ignores it. On
-  // Windows this is also the only manual step that works: the plugin-only quit
-  // path cannot self-heal (`quitProcessWin` never sees the exit).
-  const manual = argvHonoured
-    ? '手动完全退出再打开也有效：这个版本会读 argv.json。'
-    : '手动「退出再打开」没有用：这个版本不读 argv.json。';
+function IdeDisconnected({ ideLabel, error }: { ideLabel: string; error: string | null }) {
+  // All remaining CDP hosts (VSCode, CodeBuddy CN, CodeBuddy CN Insiders) apply
+  // `remote-debugging-port` from argv.json when written as a JSON string (a JSON
+  // number is dropped silently). On Windows this is also the only manual step
+  // that works: the plugin-only quit path cannot self-heal (`quitProcessWin`
+  // never sees the exit).
+  const manual = '手动完全退出再打开也有效：这个版本会读 argv.json。';
   const fixText = `${ideLabel} 未连接：先确认它开着 —— lifeline 会自动退出并用调试参数重新打开它（约 2 秒），不需要手动操作。${manual}`;
   return (
     <div className="tl-hint">
@@ -64,23 +63,10 @@ function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; 
         {' '}
         已经打开 —— lifeline 会自动退出并用调试参数重新打开它（约 2 秒），不需要手动操作。
         <div className="text-[var(--text-weak)]">
-          {argvHonoured
-            ? (
-                <>
-                  手动完全退出再打开也有效：这个版本会读
-                  {' '}
-                  <span className="mono">argv.json</span>
-                  。
-                </>
-              )
-            : (
-                <>
-                  手动「退出再打开」没有用：这个版本不读
-                  {' '}
-                  <span className="mono">argv.json</span>
-                  。
-                </>
-              )}
+          手动完全退出再打开也有效：这个版本会读
+          {' '}
+          <span className="mono">argv.json</span>
+          。
         </div>
         {error && (
           <div className="mono mt-1.5 text-[11px]">
@@ -103,11 +89,13 @@ function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; 
  */
 function SessionMissingNotice({
   isHub,
+  ideLabel,
   reason,
   message,
   onRetry,
 }: {
   isHub: boolean;
+  ideLabel: string;
   reason?: 'missing' | 'too_large' | 'unavailable';
   message?: string;
   onRetry: () => void;
@@ -117,7 +105,7 @@ function SessionMissingNotice({
     : reason === 'unavailable'
       ? '会话内容暂时不可用'
       : isHub
-        ? '找不到这个 Antigravity Hub 会话'
+        ? `找不到这个 ${ideLabel} 会话`
         : '这台电脑上还没有这个会话的内容';
   const detail = message
     ?? (reason === 'too_large'
@@ -125,7 +113,7 @@ function SessionMissingNotice({
       : reason === 'unavailable'
         ? '暂时无法读取该会话，请稍后重试。'
         : isHub
-          ? '该会话可能已在本地删除，或 Antigravity Hub 尚未就绪。'
+          ? `该会话可能已在本地删除，或 ${ideLabel} 尚未就绪。`
           : '如果这是远程（SSH）窗口的会话：需要远程机器和本机都安装并运行 lifeline 才能看到。');
   return (
     <div className="tl-hint">
@@ -281,7 +269,7 @@ export function Timeline() {
   );
 
   if (state && state.connected === false && !machineContentOnly) {
-    if (selectedIde === 'antigravity') {
+    if (isLocalApiIde(selectedIde)) {
       return (
         <HubDisconnected
           ideLabel={ideSubject(selectedIde, state.host)}
@@ -293,9 +281,6 @@ export function Timeline() {
     return (
       <IdeDisconnected
         ideLabel={ideSubject(selectedIde, state.host)}
-        // Every CodeBuddy host + the VSCode plugin host read argv.json; only
-        // Cursor ignores it. (See `IdeDisconnected`.)
-        argvHonoured={selectedIde !== 'cursor'}
         error={state.lastExtractionError ?? null}
       />
     );
@@ -346,7 +331,8 @@ export function Timeline() {
     if (sessionMissing) {
       return (
         <SessionMissingNotice
-          isHub={selectedIde === 'antigravity'}
+          isHub={isLocalApiIde(selectedIde)}
+          ideLabel={ideSubject(selectedIde, state?.host)}
           reason={sessionMissingReason?.reason}
           message={sessionMissingReason?.message}
           onRetry={retrySource}

@@ -6,18 +6,18 @@ Keep this document to what you need on every turn (what it is, how to run it, ho
 
 ## Project
 
-Lifeline: remote-control Cursor / CodeBuddy on a local machine — watch the IDE sessions, approve actions, and send tasks from a phone or browser. External name is always **Lifeline** / `lifeline`. Default branch `master`. TypeScript `strict`. Shared wire types come from `@lifeline/protocol` (`packages/protocol`); agent/server `types.ts` files re-export those plus process-local config.
+Lifeline: remote-control Grok Build / CodeBuddy on a local machine — watch IDE sessions (and CLI ACP sessions including `cursor-cli`), approve actions, and send tasks from a phone or browser. External name is always **Lifeline** / `lifeline`. Default branch `master`. TypeScript `strict`. Shared wire types come from `@lifeline/protocol` (`packages/protocol`); agent/server `types.ts` files re-export those plus process-local config.
 
 Internal protocol identifiers (`AGENT_TOKEN`, socket event names, …) are not the product name — do not rename them for branding. Web path literals live in exactly one file: `packages/web/src/lib/routes.ts` (`/` landing, `/console` console).
 
 ## Architecture
 
 ```
-browser  --HTTP/WS-->  packages/server  <--outbound WS /agent-io + per-machine token--  packages/agent  --CDP(loopback)-->  Cursor / CodeBuddy
+browser  --HTTP/WS-->  packages/server  <--outbound WS /agent-io + per-machine token--  packages/agent  --Connect-RPC / Hub API / CDP(loopback)-->  Grok Build / Antigravity / CodeBuddy / VS Code
 ```
 
 - **server** (`packages/server`): cloud Fastify + socket.io. **No CDP.**
-- **agent** (`packages/agent`): on-machine thin client. DOM is live state only (status / tabs / approvals / input / queue) — do not scrape the transcript. Disk adapters project the session. One slot per IDE (`cursor` and `codebuddy`).
+- **agent** (`packages/agent`): on-machine thin client. Grok Build uses local Connect-RPC (`grok-agents`) and Antigravity uses its local HTTPS Hub API; CodeBuddy / CodeBuddy Insiders / VS Code use loopback CDP where DOM is live state only (status / tabs / approvals / input / queue) — do not scrape the transcript — and disk adapters project the session. One slot per IDE (`grok-build`, `codebuddy`, `codebuddy-insiders`, `vscode`, `antigravity`), plus stdio CLI ACP (`cursor-cli`, `codebuddy-cli`, `codex-cli`).
 - **web** (`packages/web`): Vite + React landing + console.
 - **cli** (`packages/cli`): the only distribution entry (Unix `install.sh`, Windows `install.ps1`). No VS Code extension. No requirement that Node is preinstalled on the machine.
 - **protocol** (`packages/protocol`): shared types, `IDE_KINDS`, and `COMMAND_EVENTS`.
@@ -42,7 +42,7 @@ browser  --HTTP/WS-->  packages/server  <--outbound WS /agent-io + per-machine t
 pnpm install            # workspace source of truth = pnpm-workspace.yaml; do not bring back package-lock.json
 pnpm run dev            # Vite :5173; data source is VITE_RELAY_URL (dev default http://127.0.0.1:3000; production uses page origin)
 pnpm run dev:server     # this repo's Fastify (CDP needs a separate `pnpm run agent`)
-pnpm run agent          # local agent (CDP + disk projection)
+pnpm run agent          # local agent (local API / CDP + disk projection)
 npx tsc --noEmit
 pnpm lint               # ESLint (@antfu/eslint-config); also the formatter — no prettier
 pnpm test

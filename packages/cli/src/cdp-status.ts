@@ -1,4 +1,5 @@
 import type { probeCdpEndpoint, ProbeResult } from '../../agent/src/cdp/probe.js';
+import type { GrokBuildDaemon } from '../../agent/src/drivers/grok-build/discovery.js';
 import type { CdpEndpointSource, IdeKind } from '../../protocol/src/index.js';
 import { resolveEndpoint } from '../../agent/src/cdp/endpoint.js';
 import { hubEndpointOf } from '../../agent/src/drivers/antigravity/discovery.js';
@@ -66,6 +67,25 @@ export function formatAntigravityHubStatus(
 }
 
 /**
+ * Value column for the `grok-build` row in `lifeline status`.
+ *
+ * Grok Build talks over a local Unix socket / named pipe (`grok-agents`), not
+ * CDP. Only outputs process pid, cursorVersion, and status — never file paths,
+ * socket locations, or local secret files.
+ */
+export function formatGrokBuildStatus(
+  installed: boolean,
+  daemon: Pick<GrokBuildDaemon, 'pid' | 'cursorVersion'> | null,
+): string {
+  if (!installed)
+    return 'not installed';
+  if (!daemon)
+    return 'installed — daemon not running';
+  const version = daemon.cursorVersion ? ` v${daemon.cursorVersion}` : '';
+  return `daemon up — pid ${daemon.pid}${version} (not probed)`;
+}
+
+/**
  * This machine is content-source only (current criterion is **platform**: Linux); do not probe CDP.
  *
  * Don't call it "no GUI": that was the old "not found in the app inventory" wording, which would label a non-standard install path as having no GUI,
@@ -99,8 +119,8 @@ const QUIT_AND_REOPEN_HINT
     + 'Do NOT restart it by hand — lifeline already does it with the right flags.';
 
 const CDP_DISABLED_HINT
-  = 'This Cursor build disables remote debugging (Electron fuse off); '
-    + 'lifeline will NOT restart it and will keep session history read-only (use Cursor CLI / ACP for remote control).';
+  = 'This IDE build disables remote debugging (Electron fuse off); '
+    + 'lifeline will NOT restart it and will keep session history read-only (use CLI / ACP for remote control).';
 
 /** Setup/daemon hint: reopen only when the port itself is dead, blocked, or unknown. */
 export function cdpQuitAndReopenHint(

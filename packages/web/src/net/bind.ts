@@ -28,7 +28,7 @@ import { useMachinesStore } from '../store/machines';
 import { sessionBodyKey, useSessionsStore } from '../store/sessions';
 import { useUiStore } from '../store/ui';
 import { useUserStore } from '../store/user';
-import { parseIde } from './protocol';
+import { isIdeKind } from './protocol';
 import { resolveAwaitedCommand, socket } from './socket';
 
 function currentLiveKey(): string {
@@ -108,9 +108,9 @@ function ensureLiveBody(opts?: { verify?: boolean }): void {
 /** Incremental gap (append skipped a seq): refill from the local reconcile point, starting at the first missing packet. */
 function resyncBody(payload: SessionBodyPayload): void {
   const sessionId = payload?.sessionId;
-  if (!sessionId)
+  if (!sessionId || !isIdeKind(payload.ide))
     return;
-  const ide: IdeKind = parseIde(payload.ide);
+  const ide: IdeKind = payload.ide;
   const seq = useSessionsStore.getState().bodySeq[sessionBodyKey(sessionId, ide)];
   socket.emit('session:get', {
     sessionId,
@@ -265,7 +265,10 @@ export function bindSocket(): void {
       socket.connect();
   });
 
-  socket.on('user:info', (data: UserInfo) => useUserStore.getState().setUser(data ?? { userId: '', avatar: '' }));
+  socket.on('user:info', (data: UserInfo) => {
+    const info = data ?? { userId: '', avatar: '' };
+    useUserStore.getState().setUser(info);
+  });
 
   socket.on('machines:list', (data: MachinesListPayload) => {
     machines().applyMachinesList(data?.machines ?? [], data?.cliLatest);

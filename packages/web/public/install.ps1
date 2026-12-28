@@ -336,7 +336,7 @@ function Install-Lifeline {
     Write-Host ''
     Write-Host 'Run that in PowerShell (not cmd).'
     Write-Host ''
-    Write-Host 'If Cursor or CodeBuddy is running, lifeline restarts it with a debug port.'
+    Write-Host 'If CodeBuddy is running, lifeline restarts it with a debug port.'
     Write-Host ''
     Write-Host 'To uninstall later:'
     Write-Host ('  irm ' + $base + '/public/uninstall.ps1 | iex')

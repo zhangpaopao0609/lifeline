@@ -5,7 +5,7 @@ import { SessionIndexMerger } from '../packages/agent/src/sources/merge-index.js
 
 function meta(extra: Partial<SessionMeta> = {}): SessionMeta {
   return {
-    ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's1' },
+    ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's1' },
     title: 'T',
     createdAt: 1,
     lastUpdatedAt: 2,
@@ -20,21 +20,21 @@ function meta(extra: Partial<SessionMeta> = {}): SessionMeta {
 describe('SessionIndexMerger', () => {
   it('merges ticked ides by lastUpdatedAt and omits unticked ones', () => {
     const m = new SessionIndexMerger();
-    m.set('cursor', [meta({ ref: { ide: 'cursor', workspaceId: 'w', sessionId: 'c' }, lastUpdatedAt: 2 })]);
+    m.set('grok-build', [meta({ ref: { ide: 'grok-build', workspaceId: 'w', sessionId: 'g' }, lastUpdatedAt: 2 })]);
     const once = m.set('codebuddy', [meta({ ref: { ide: 'codebuddy', workspaceId: 'w', sessionId: 'b' }, lastUpdatedAt: 9, title: 'B' })]);
     assert.equal(once[0].title, 'B');
     assert.equal(once.length, 2);
-    m.set('cursor', []); // cursor is now empty; codebuddy remains
+    m.set('grok-build', []); // grok-build is now empty; codebuddy remains
     assert.equal(m.get().some(s => s.ref.ide === 'codebuddy'), true);
-    assert.equal(m.get().some(s => s.ref.ide === 'cursor'), false);
+    assert.equal(m.get().some(s => s.ref.ide === 'grok-build'), false);
   });
 
   it('keeps an empty set() ide in the reported set', () => {
     const m = new SessionIndexMerger();
-    m.set('cursor', []);
+    m.set('grok-build', []);
     m.set('codebuddy', [meta({ ref: { ide: 'codebuddy', workspaceId: 'w', sessionId: 'b' }, lastUpdatedAt: 9 })]);
     const reported = m.reportedIdes();
-    assert.equal(reported.includes('cursor'), true);
+    assert.equal(reported.includes('grok-build'), true);
     assert.equal(reported.includes('codebuddy'), true);
   });
 });

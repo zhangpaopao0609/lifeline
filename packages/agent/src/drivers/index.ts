@@ -3,7 +3,7 @@ import type { CdpIdeDriver, IdeDriver } from './types.js';
 import { IDE_KINDS } from '../../../protocol/src/index.js';
 import { antigravityDriver } from './antigravity/driver.js';
 import { codebuddyDriver, codebuddyInsidersDriver } from './codebuddy/driver.js';
-import { cursorDriver } from './cursor/driver.js';
+import { grokBuildDriver } from './grok-build/driver.js';
 import { vscodeDriver } from './vscode/driver.js';
 
 /**
@@ -19,7 +19,7 @@ import { vscodeDriver } from './vscode/driver.js';
  * plugin-less machines see zero change.
  */
 export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
-  'cursor': cursorDriver,
+  'grok-build': grokBuildDriver,
   'codebuddy': codebuddyDriver,
   'codebuddy-insiders': codebuddyInsidersDriver,
   'vscode': vscodeDriver,
@@ -29,9 +29,9 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
 /**
  * Surface registry (agent-internal; **not on the wire this phase**).
  *
- * A surface is "a chat face inside a slot", not a plugin: `cursor-composer` is the
- * editor's built-in composer (no install gate, cannot be opened twice in one
- * window), `coding-copilot` is the extension that runs in two different hosts.
+ * A surface is "a chat face inside a slot": `coding-copilot` is the extension
+ * that runs across CodeBuddy and VS Code hosts; local-API hosts use their own
+ * built-in daemon/hub surface.
  *
  * Why it exists now even though only one surface per slot is live: it is the
  * dimension that a second chat product will be added on (a new `SurfaceDef` +
@@ -39,16 +39,16 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
  * `SurfaceDef` / `SurfaceBinding` split described in the design doc, §2.2.
  */
 export const SURFACES = {
-  'cursor-composer': { kind: 'builtin', label: 'Cursor', hosts: ['cursor'] },
   'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'codebuddy-insiders', 'vscode'] },
   'antigravity-hub': { kind: 'builtin', label: 'Antigravity Hub', hosts: ['antigravity'] },
+  'grok-build-daemon': { kind: 'builtin', label: 'Grok Build', hosts: ['grok-build'] },
 } as const;
 
 export type SurfaceId = keyof typeof SURFACES;
 
 /** Which surface each slot hosts **today** (one per slot; Stage B makes it a set). */
 export const SURFACE_OF: Record<IdeKind, SurfaceId> = {
-  'cursor': 'cursor-composer',
+  'grok-build': 'grok-build-daemon',
   'codebuddy': 'coding-copilot',
   'codebuddy-insiders': 'coding-copilot',
   'vscode': 'coding-copilot',

@@ -1,39 +1,59 @@
-import type { HubInteraction } from '../../protocol/src/index.js';
+import type { HubInteraction, QuestionAnswer } from '../../protocol/src/index.js';
+import type { PasteFile } from './attach-files.js';
 import type { MaterializedAttachment } from './attachments.js';
 import type { CDPBridge } from './cdp/bridge.js';
-import type { CommandExecutor } from './drivers/cursor/executor.js';
-import type { CommandPayload, CommandResult, IdeKind } from './types.js';
+import type { CdpClient } from './cdp/client.js';
+import type { CommandPayload, CommandResult, IdeKind, SendMessageOptions, StopOptions, SwitchTabTarget } from './types.js';
 import { COMMAND_EVENTS, IDE_LABELS, isPermissionCommandId, withAttachmentPaths } from '../../protocol/src/index.js';
 import { mimeOfFile, NATIVE_ATTACH_MAX_BYTES } from './attach-files.js';
 import { defaultUploadDir, materializeAttachments, totalAttachmentBytes } from './attachments.js';
-import { readPlanFile } from './drivers/cursor/plan-files.js';
-import { DRIVERS } from './drivers/index.js';
 import { timingLog, timingPreview } from './timing-log.js';
-import { parseIde } from './types.js';
+import { isIdeKind, parseIde } from './types.js';
 
 export { COMMAND_EVENTS };
 
-/** Structural command API so CodeBuddyExecutor can be a CommandTarget without a cast. */
-export type CommandExecutorApi = Pick<
-  CommandExecutor,
-  | 'sendMessage'
-  | 'attachFiles'
-  | 'clickApproval'
-  | 'approveAll'
-  | 'reject'
-  | 'stop'
-  | 'switchTab'
-  | 'activateCurrentTab'
-  | 'newChat'
-  | 'setMode'
-  | 'setPermissionMode'
-  | 'setModel'
-  | 'getModelOptions'
-  | 'getPlanModelOptions'
-  | 'setPlanModel'
-  | 'clickAction'
-  | 'setClient'
->;
+/** Structural command API implemented by CDP and local-API executors. */
+export interface CommandExecutorApi {
+  sendMessage: (commandId: string, text: string, options?: SendMessageOptions) => Promise<CommandResult>;
+  attachFiles: (commandId: string, files: PasteFile[]) => Promise<CommandResult>;
+  clickApproval: (
+    commandId: string,
+    selectorPath: string,
+    opts?: { approvalId?: string; interaction?: HubInteraction },
+  ) => Promise<CommandResult>;
+  approveAll: (
+    commandId: string,
+    selectorPath?: string,
+    opts?: { approvalId?: string; interaction?: HubInteraction },
+  ) => Promise<CommandResult>;
+  reject: (
+    commandId: string,
+    selectorPath: string,
+    opts?: { approvalId?: string; interaction?: HubInteraction },
+  ) => Promise<CommandResult>;
+  stop: (commandId: string, options?: StopOptions) => Promise<CommandResult>;
+  switchTab: (
+    commandId: string,
+    tabTitle: string,
+    selectorPath?: string,
+    target?: SwitchTabTarget,
+  ) => Promise<CommandResult>;
+  activateCurrentTab: (commandId: string) => Promise<CommandResult>;
+  newChat: (commandId: string, opts?: { section?: string; windowId?: string }) => Promise<CommandResult>;
+  setMode: (commandId: string, modeId: string) => Promise<CommandResult>;
+  setPermissionMode: (commandId: string, permissionId: string) => Promise<CommandResult>;
+  setModel: (commandId: string, modelId: string) => Promise<CommandResult>;
+  getModelOptions: (commandId: string) => Promise<CommandResult>;
+  getPlanModelOptions: (commandId: string, selectorPath: string) => Promise<CommandResult>;
+  setPlanModel: (commandId: string, selectorPath: string, planModelId: string) => Promise<CommandResult>;
+  clickAction: (
+    commandId: string,
+    selectorPath: string,
+    expectedLabel?: string,
+    opts?: { interaction?: HubInteraction; answers?: QuestionAnswer[] },
+  ) => Promise<CommandResult>;
+  setClient: (client: CdpClient | null) => void;
+}
 
 export interface CommandTarget {
   commandExecutor: CommandExecutorApi;
@@ -83,6 +103,7 @@ const HUB_REFRESH_AFTER_EVENTS = new Set([
   'command:reject',
   'command:click_action',
   'command:set_model',
+  'command:set_mode',
 ]);
 
 /**
@@ -330,30 +351,10 @@ async function dispatchCommand(
       return;
     }
     case 'command:get_plan_full': {
-      // Capability table (P4): CodeBuddy has no Cursor-style plan-card DOM —
-      // declared by the driver, not a hard-coded kind check in the router.
-      if (!DRIVERS[parseIde(payload.ide)]?.capabilities.getPlanFull) {
-        done({
-          commandId: payload.commandId ?? 'unknown',
-          ok: false,
-          error: 'unsupported',
-        } satisfies CommandResult);
-        return;
-      }
-      if (!payload.commandId || !payload.planLabel)
-        return fail(payload.commandId, 'Missing commandId or planLabel');
-      const planFile = readPlanFile(payload.planLabel);
-      if (!planFile) {
-        done({ commandId: payload.commandId, ok: false, error: 'Plan file not found' } satisfies CommandResult);
-        return;
-      }
       done({
-        commandId: payload.commandId,
-        ok: true,
-        data: {
-          todos: planFile.todos,
-          body: planFile.body,
-        },
+        commandId: payload.commandId ?? 'unknown',
+        ok: false,
+        error: 'unsupported',
       } satisfies CommandResult);
       return;
     }
@@ -490,8 +491,8 @@ export function attachCommandHandlers(on: OnEvent, target: CommandTarget): void 
 }
 
 /**
- * Dispatch each command to the IDE slot named by payload.ide (default cursor).
- * A missing slot fails in place — never falls back to another IDE.
+ * Dispatch each command to the IDE slot named by `payload.ide`.
+ * Missing, retired, or unknown `ide` values fail in place — never fall back to another IDE.
  */
 export function attachIdeCommandHandlers(
   on: OnEvent,
@@ -506,7 +507,23 @@ export function attachIdeCommandHandlers(
           rejectCliTarget(event, payload, emit);
         return;
       }
-      const ide = parseIde(payload.ide);
+      if (!isIdeKind(payload.ide)) {
+        const label = payload.ide ? String(payload.ide) : 'unknown';
+        timingLog('router:fail', {
+          event,
+          commandId: payload.commandId ?? 'unknown',
+          ide: label,
+          error: `IDE unavailable: ${label}`,
+        });
+        const emit = Object.values(slots).find(slot => slot)?.emitResult;
+        emit?.({
+          commandId: payload.commandId ?? 'unknown',
+          ok: false,
+          error: `IDE unavailable: ${label}`,
+        });
+        return;
+      }
+      const ide = payload.ide;
       const target = slots[ide];
       if (!target) {
         timingLog('router:fail', {

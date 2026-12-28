@@ -7,7 +7,10 @@ import {
   emptyCursorState,
   exchangeBodySchema,
   HUB_PERMISSION_MODES,
+  IDE_KINDS,
+  IDE_LABELS,
   isHubPermissionModeId,
+  isIdeKind,
   isPermissionCommandId,
   isPermissionModeId,
   parseIde,
@@ -30,11 +33,22 @@ describe('protocol package', () => {
     assert.equal(s.questionnaire, null);
   });
 
-  it('parseIde / wrapIncomingFull keep legacy single-IDE payloads', () => {
+  it('IDE_KINDS / IDE_LABELS / parseIde / isIdeKind / wrapIncomingFull reflect the 5 active slots', () => {
+    assert.deepEqual(IDE_KINDS, ['grok-build', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity']);
+    assert.deepEqual(IDE_LABELS, {
+      'grok-build': 'Grok Build',
+      'codebuddy': 'CodeBuddy',
+      'codebuddy-insiders': 'CodeBuddy Insiders',
+      'vscode': 'VS Code',
+      'antigravity': 'Antigravity Hub',
+    });
     assert.equal(parseIde('codebuddy'), 'codebuddy');
-    assert.equal(parseIde('nope'), 'cursor');
+    assert.equal(parseIde('nope'), 'grok-build');
+    assert.equal(parseIde('cursor'), 'grok-build');
+    assert.equal(isIdeKind('cursor'), false);
+    assert.equal(isIdeKind('grok-build'), true);
     const wrapped = wrapIncomingFull({ agentStatus: 'idle', messages: [] });
-    assert.ok(wrapped.ides.cursor);
+    assert.deepEqual(wrapped, { ides: {} });
   });
 
   it('commandPayloadSchema requires commandId and restricts permissionId to canonical permission modes', () => {

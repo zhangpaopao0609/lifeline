@@ -9,21 +9,22 @@ import {
   raiseWindowCommand,
 } from '../packages/agent/src/cdp/bridge.js';
 
-const workbench = 'vscode-file://vscode-app/Applications/Cursor.app/workbench.html';
+const workbench = 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/workbench.html';
+const agentManager = 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/agentManager.html';
 
 describe('pickWorkbenchTarget', () => {
-  it('prefers a workspace page over Cursor Agents when reconnecting without an id', () => {
+  it('prefers a workspace page over agentManager.html when reconnecting without an id', () => {
     const target = pickWorkbenchTarget([
-      { id: 'agents', type: 'page', title: 'Cursor Agents', url: workbench, webSocketDebuggerUrl: 'ws://agents' },
+      { id: 'agents', type: 'page', title: 'Agent Manager', url: agentManager, webSocketDebuggerUrl: 'ws://agents' },
       { id: 'ws', type: 'page', title: 'demo-repo', url: workbench, webSocketDebuggerUrl: 'ws://ws' },
     ]);
     assert.equal(target?.id, 'ws');
   });
 
-  it('keeps an explicit preferred target even if it is Cursor Agents', () => {
+  it('keeps an explicit preferred target even if it is agentManager.html', () => {
     const target = pickWorkbenchTarget(
       [
-        { id: 'agents', type: 'page', title: 'Cursor Agents', url: workbench, webSocketDebuggerUrl: 'ws://agents' },
+        { id: 'agents', type: 'page', title: 'Agent Manager', url: agentManager, webSocketDebuggerUrl: 'ws://agents' },
         { id: 'ws', type: 'page', title: 'demo-repo', url: workbench, webSocketDebuggerUrl: 'ws://ws' },
       ],
       'agents',
@@ -36,7 +37,7 @@ describe('pickWorkbenchTarget', () => {
       {
         id: 'raw',
         type: 'page',
-        title: 'vscode-file://vscode-app/Applications/Cursor.app/workbench.html',
+        title: workbench,
         url: workbench,
         webSocketDebuggerUrl: 'ws://raw',
       },
@@ -49,26 +50,17 @@ describe('pickWorkbenchTarget', () => {
 describe('isProjectWindowPage', () => {
   const page = (title: string, url = workbench) => ({ id: title || 'x', type: 'page', title, url });
 
-  it('treats the Cursor Agents dashboard as not-a-window (any casing)', () => {
-    assert.equal(isAgentsDashboardPage(page('Cursor Agents')), true);
-    assert.equal(isProjectWindowPage(page('Cursor Agents')), false);
-    assert.equal(isProjectWindowPage(page('  cursor agents  ')), false);
-  });
-
-  it('treats CodeBuddy agentManager.html as not-a-window even when untitled', () => {
-    const url = 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/agentManager.html';
-    assert.equal(isAgentsDashboardPage(page(url, url)), true);
-    assert.equal(isProjectWindowPage(page(url, url)), false);
+  it('treats CodeBuddy agentManager.html as not-a-window even when untitled or in different casing', () => {
+    assert.equal(isAgentsDashboardPage(page(agentManager, agentManager)), true);
+    assert.equal(isAgentsDashboardPage(page('Agent Manager', agentManager.replace('agentManager', 'AgentManager'))), true);
+    assert.equal(isProjectWindowPage(page(agentManager, agentManager)), false);
     // A project window in the same app is still a window
-    assert.equal(
-      isProjectWindowPage(page('demo-repo', 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/workbench.html')),
-      true,
-    );
+    assert.equal(isProjectWindowPage(page('demo-repo', workbench)), true);
   });
 
   it('keeps real project windows and drops non-workbench pages', () => {
     assert.equal(isProjectWindowPage(page('demo-repo')), true);
-    assert.equal(isProjectWindowPage(page('Cursor Agents', 'file:///tmp/index.html')), false);
+    assert.equal(isProjectWindowPage(page('demo-repo', 'file:///tmp/index.html')), false);
     assert.equal(
       isProjectWindowPage({ id: 'w', type: 'webview', title: 'demo-repo', url: workbench }),
       false,
@@ -77,40 +69,38 @@ describe('isProjectWindowPage', () => {
 });
 
 describe('raiseWindowAppleScript', () => {
-  it('activates Cursor by default and never mentions CodeBuddy', () => {
-    const script = raiseWindowAppleScript('demo-repo', ['Cursor']);
-    assert.match(script, /tell application "Cursor" to activate/);
-    assert.match(script, /tell process "Cursor"/);
+  it('activates the requested app and never mentions unrelated apps', () => {
+    const script = raiseWindowAppleScript('demo-repo', ['Visual Studio Code']);
+    assert.match(script, /tell application "Visual Studio Code" to activate/);
+    assert.match(script, /tell process "Visual Studio Code"/);
     assert.equal(/CodeBuddy/.test(script), false);
   });
 
-  it('raises CodeBuddy without invoking Cursor', () => {
+  it('raises CodeBuddy without invoking unrelated apps', () => {
     const script = raiseWindowAppleScript('demo-repo', ['CodeBuddy CN', 'CodeBuddy']);
     assert.match(script, /"CodeBuddy CN"/);
     assert.match(script, /"CodeBuddy"/);
-    assert.equal(/"Cursor"/.test(script), false);
-    assert.equal(/tell application "Cursor"/.test(script), false);
-    assert.equal(/tell process "Cursor"/.test(script), false);
+    assert.equal(/"Visual Studio Code"/.test(script), false);
   });
 });
 
 // Platform dispatch is a pure function so the win32 branch can be tested on macOS (otherwise the only conclusion is "never reached")
 describe('raiseWindowCommand', () => {
   it('uses osascript with the AppleScript on darwin (equivalent to the old inline call)', () => {
-    const cmd = raiseWindowCommand('darwin', 'demo-repo', ['Cursor']);
+    const cmd = raiseWindowCommand('darwin', 'demo-repo', ['CodeBuddy CN']);
     assert.ok(cmd);
     assert.equal(cmd.cmd, 'osascript');
     // One line pins argument count, argument positions, and equivalence with the old inline call
-    assert.deepEqual(cmd.args, ['-e', raiseWindowAppleScript('demo-repo', ['Cursor'])]);
+    assert.deepEqual(cmd.args, ['-e', raiseWindowAppleScript('demo-repo', ['CodeBuddy CN'])]);
   });
 
   it('uses PowerShell AppActivate on win32', () => {
-    const cmd = raiseWindowCommand('win32', 'lifeline - Cursor', ['Cursor']);
+    const cmd = raiseWindowCommand('win32', 'lifeline - CodeBuddy', ['CodeBuddy']);
     assert.ok(cmd);
     assert.equal(cmd.cmd, 'powershell.exe');
     const script = cmd.args[cmd.args.length - 1]!;
     assert.match(script, /WScript\.Shell/);
-    assert.match(script, /AppActivate\('lifeline - Cursor'\)/);
+    assert.match(script, /AppActivate\('lifeline - CodeBuddy'\)/);
   });
 
   // Unescaped single quotes in the title are a PowerShell syntax error
@@ -120,10 +110,11 @@ describe('raiseWindowCommand', () => {
     assert.match(cmd.args[cmd.args.length - 1]!, /AppActivate\('it''s a window'\)/);
   });
 
-  it('does nothing on unsupported platforms or with an empty title', () => {
+  it('does nothing on unsupported platforms, with an empty title, or with no appNames on darwin', () => {
     assert.equal(raiseWindowCommand('linux', 'x', []), null);
     assert.equal(raiseWindowCommand('win32', '', []), null);
     assert.equal(raiseWindowCommand('darwin', '', []), null);
+    assert.equal(raiseWindowCommand('darwin', 'demo-repo', []), null);
   });
 });
 

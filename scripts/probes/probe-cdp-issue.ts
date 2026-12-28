@@ -177,7 +177,7 @@ async function runAuto(): Promise<void> {
   // P1 bind then close → no-listener
   {
     const port = await freePort();
-    const r = await probeCdpEndpoint(cdpUrl(port), 'cursor');
+    const r = await probeCdpEndpoint(cdpUrl(port), 'codebuddy');
     record('P1 bind 后 close', 'no-listener', r);
   }
 
@@ -189,7 +189,7 @@ async function runAuto(): Promise<void> {
     });
     const port = await listen(srv);
     const url = cdpUrl(port);
-    const r = await probeCdpEndpoint(url, 'cursor', { lookupOccupant: describePortOccupant });
+    const r = await probeCdpEndpoint(url, 'codebuddy', { lookupOccupant: describePortOccupant });
     const occ = r.occupant ?? '';
     const occOk = /node/i.test(occ);
     const pass = r.kind === 'not-cdp' && r.notCdpCause === 'http' && occOk;
@@ -224,7 +224,7 @@ async function runAuto(): Promise<void> {
     );
     const port = await listen(srv);
     const url = cdpUrl(port);
-    const r = await probeCdpEndpoint(url, 'cursor');
+    const r = await probeCdpEndpoint(url, 'codebuddy');
     const probePass = record('P3 探针层（假 workbench + Cursor UA）', 'ok', r);
     const deadClosed = !(await portOpen(deadPort));
     console.log(`        dead ws 端口 ${deadPort} 不可连: ${deadClosed ? 'OK' : 'FAIL（构造有误）'}`);
@@ -264,7 +264,7 @@ async function runAuto(): Promise<void> {
       }),
     );
     const port = await listen(srv);
-    const r = await probeCdpEndpoint(cdpUrl(port), 'cursor');
+    const r = await probeCdpEndpoint(cdpUrl(port), 'codebuddy');
     const pass = r.kind === 'not-cdp' && r.notCdpCause === 'foreign';
     rows.push({
       label: 'P7 假 [] + Chrome UA',
@@ -293,7 +293,7 @@ async function runAuto(): Promise<void> {
       }),
     );
     const port = await listen(srv);
-    const r = await probeCdpEndpoint(cdpUrl(port), 'cursor');
+    const r = await probeCdpEndpoint(cdpUrl(port), 'codebuddy');
     const pass = r.kind === 'not-cdp' && r.notCdpCause === 'foreign';
     rows.push({
       label: 'P8 VS Code workbench 无 Cursor/',
@@ -319,12 +319,12 @@ async function runInteractive(): Promise<void> {
 
   await waitEnter('P4：关掉 Cursor 的全部窗口（进程可仍在 Dock）');
   const p4Raw = await fetchRawJson(cursorUrl);
-  const p4 = await probeCdpEndpoint(cursorUrl, 'cursor', { lookupOccupant: describePortOccupant });
+  const p4 = await probeCdpEndpoint(cursorUrl, 'codebuddy', { lookupOccupant: describePortOccupant });
   record('P4 真机关窗', 'no-window', p4);
 
   await waitEnter('P5：打开至少一个 Cursor 窗口（建议含 Agents 或项目窗）');
   const p5Raw = await fetchRawJson(cursorUrl);
-  const p5 = await probeCdpEndpoint(cursorUrl, 'cursor', { lookupOccupant: describePortOccupant });
+  const p5 = await probeCdpEndpoint(cursorUrl, 'codebuddy', { lookupOccupant: describePortOccupant });
 
   console.log('\n--- P4 / P5 原始 /json 并列 ---');
   console.log('[P4 no-window 轮]');

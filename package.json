@@ -2,10 +2,10 @@
   "name": "lifeline",
   "displayName": "Lifeline",
   "type": "module",
-  "version": "0.6.1",
-  "cliVersion": "0.6.9",
+  "version": "0.8.0",
+  "cliVersion": "0.8.0",
   "packageManager": "pnpm@11.2.2",
-  "description": "Remote-control Cursor / CodeBuddy on your machine — watch sessions, approve actions, and send tasks from your phone.",
+  "description": "Remote-control Grok Build / CodeBuddy on your machine — watch sessions, approve actions, and send tasks from your phone.",
   "license": "MIT",
   "bin": {
     "lifeline": "./dist/cli/lifeline.mjs"
@@ -27,7 +27,6 @@
     "build:runtime": "tsx scripts/pack-runtime.ts",
     "build:docker": "docker build -t lifeline:local .",
     "discover": "tsx scripts/discover-dom.ts",
-    "record": "mkdir -p data && tsx scripts/record-cdp.ts",
     "test": "node --import tsx --test tests/*.test.ts",
     "check:version": "tsx scripts/check-version-bump.ts",
     "lint": "eslint .",

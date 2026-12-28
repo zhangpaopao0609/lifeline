@@ -638,7 +638,7 @@ describe('HubContext', () => {
 
   it('returns the same context per IDE kind', () => {
     assert.equal(getHubContext('antigravity'), getHubContext('antigravity'));
-    assert.notEqual(getHubContext('antigravity'), getHubContext('cursor'));
+    assert.notEqual(getHubContext('antigravity'), getHubContext('grok-build'));
   });
 
   it('accepts fresh heads and steps when HubClient rediscovers a restarted daemon mid-call', async () => {

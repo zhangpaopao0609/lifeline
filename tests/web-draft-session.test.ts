@@ -54,7 +54,7 @@ describe('liveSessionKeyOf（草稿不顶上一条会话的正文）', () => {
       [tab({ composerId: 'tab-2', title: '谢谢', status: 'draft', isActive: true })],
       { activeComposerId: 'c-old' },
     );
-    assert.equal(liveSessionKeyOf('cursor', state), '');
+    assert.equal(liveSessionKeyOf('codebuddy', state), '');
   });
 
   it('有真 id 的草稿：键也为空——它还没落盘，正文请求必然石沉大海（2026-09-20）', () => {
@@ -62,12 +62,12 @@ describe('liveSessionKeyOf（草稿不顶上一条会话的正文）', () => {
       tab({ composerId: 'c-draft', title: 'New Agent', isDraft: true, isActive: true }),
     ]);
     // The draft UI is expressed by Timeline's draft hint; after the first message is persisted, liveKey naturally switches to the real session
-    assert.equal(liveSessionKeyOf('cursor', state), '');
+    assert.equal(liveSessionKeyOf('codebuddy', state), '');
   });
 
   it('普通会话照旧', () => {
     const normal = stateWith([tab({ composerId: 'c1', isActive: true })]);
-    assert.equal(liveSessionKeyOf('cursor', normal), 'cursor:c1');
+    assert.equal(liveSessionKeyOf('codebuddy', normal), 'codebuddy:c1');
   });
 
   it('点草稿行（占位 id）的乐观切换中：先按位置键认出这条草稿，别闪一下上一条的正文', () => {
@@ -79,9 +79,9 @@ describe('liveSessionKeyOf（草稿不顶上一条会话的正文）', () => {
       { activeComposerId: 'c1' },
     );
     assert.equal(
-      liveSessionKeyOf('cursor', switching, {
+      liveSessionKeyOf('codebuddy', switching, {
         commandId: 'cmd-1',
-        ide: 'cursor',
+        ide: 'codebuddy',
         composerId: 'tab-3',
         windowId: 'w1',
         title: 'New Agent',
@@ -101,9 +101,9 @@ describe('liveSessionKeyOf（草稿不顶上一条会话的正文）', () => {
       { activeComposerId: 'c1' },
     );
     assert.equal(
-      liveSessionKeyOf('cursor', switching, {
+      liveSessionKeyOf('codebuddy', switching, {
         commandId: 'cmd-1',
-        ide: 'cursor',
+        ide: 'codebuddy',
         composerId: 'tab-3',
         windowId: 'w1',
         title: 'New Agent',
@@ -123,16 +123,16 @@ describe('liveSessionKeyOf（草稿不顶上一条会话的正文）', () => {
       { activeComposerId: 'c1' },
     );
     assert.equal(
-      liveSessionKeyOf('cursor', switching, {
+      liveSessionKeyOf('codebuddy', switching, {
         commandId: 'cmd-1',
-        ide: 'cursor',
+        ide: 'codebuddy',
         composerId: 'tab-9',
         windowId: 'w1',
         title: 'New Agent',
         sameTitleIndex: 0,
         startedAt: 0,
       }),
-      'cursor:c1',
+      'codebuddy:c1',
     );
   });
 
@@ -145,15 +145,15 @@ describe('liveSessionKeyOf（草稿不顶上一条会话的正文）', () => {
       { activeComposerId: 'c1' },
     );
     assert.equal(
-      liveSessionKeyOf('cursor', switching, {
+      liveSessionKeyOf('codebuddy', switching, {
         commandId: 'cmd-1',
-        ide: 'cursor',
+        ide: 'codebuddy',
         composerId: 'tab-9',
         windowId: 'w1',
         title: '别的会话',
         startedAt: 0,
       }),
-      'cursor:c1',
+      'codebuddy:c1',
     );
   });
 });

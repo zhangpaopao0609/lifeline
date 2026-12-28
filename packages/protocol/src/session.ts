@@ -128,14 +128,15 @@ export interface AgentRegisterPayload {
   owner?: string;
   /**
    * GUI-bearing IDEs detected on this machine. **Quiet-policy only** (whether to report a connect failure),
-   * not used in "can we connect" decisions. Default (old agent) = previous-version criteria.
+   * not used in "can we connect" decisions. Free-form strings on the wire so older agents reporting a
+   * retired IDE are still accepted and filtered against `IDE_KINDS` on the server.
    */
-  liveIdes?: IdeKind[];
+  liveIdes?: string[];
   /**
    * Routing capability: slots this process can actually serve (started disk adapters ∪
-   * created CDP slots). Free-form strings so a future slot does not need another wire
-   * change; the server intersects with its own kinds. Absent = old agent (the pre-split
-   * `cursor + codebuddy` set). **Not** the same as `liveIdes` (that one is "installed").
+   * created CDP slots). Free-form strings so a future or retired slot does not need another wire
+   * change; the server intersects with its own kinds. Absent = old agent (legacy `codebuddy`
+   * routable set). **Not** the same as `liveIdes` (that one is "installed").
    */
   slots?: string[];
   /**

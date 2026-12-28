@@ -24,7 +24,7 @@ import { useMachinesStore } from './store/machines';
 import { sessionBodyKey, useSessionsStore } from './store/sessions';
 
 const SESSION_ID = 'harness-session';
-const IDE = 'cursor' as const;
+const IDE = 'grok-build' as const;
 const KEY = sessionBodyKey(SESSION_ID, IDE);
 
 /** Bumped by `__harness.setBody` so `Timeline` remounts = a true "open session" (fresh-mount) measurement. */

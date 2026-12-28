@@ -210,12 +210,12 @@ export const agentRegisterSchema = z.object({
   hostname: z.string().optional(),
   version: z.string().optional(),
   owner: z.string().optional(),
-  liveIdes: z.array(ideKindSchema).optional(),
+  liveIdes: z.array(z.string()).optional(),
   /**
-   * Routing capability: the slots this process can actually serve. Free-form
-   * strings on purpose — a future slot must not force another wire change here
-   * (the server intersects with its own `IDE_KINDS`); `liveIdes` stays the enum
-   * "what is installed", used for the quiet strategy.
+   * Routing capability: the slots this process can actually serve. Both `slots`
+   * and `liveIdes` are free-form strings on purpose — unknown or retired IDE
+   * kinds must not reject registration during mixed-version rollouts (the server
+   * intersects both with its own `IDE_KINDS`).
    */
   slots: z.array(z.string()).optional(),
   contentSource: z.boolean().optional(),

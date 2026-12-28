@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { cdpIssueCopy } from '../lib/cdp-issue-copy';
 import { ideSubject } from '../lib/ide-label';
-import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL_BYTES } from '../net/protocol';
+import { isLocalApiIde, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL_BYTES } from '../net/protocol';
 import { selectCliModel, selectCliThinking, sendCliMessage, sendUserMessage, stopCliSession, stopSession } from '../net/send';
 import {
   canSendForTarget,
@@ -135,7 +135,7 @@ function IdeComposer() {
    * (usually a few hundred ms; the row/pane are already painted optimistically, see store/ui PendingNewChat).
    */
   const pendingNewHere = usePendingNewChat();
-  const isHub = selectedIde === 'antigravity';
+  const isHub = isLocalApiIde(selectedIde);
   const visibleFiles = isHub ? [] : files;
 
   // Session in progress (thinking/generating/running tools): lock input so we don't send into a half-done session.

@@ -7,11 +7,13 @@ function a(id: string, flatIndex: number, text = id): ChatElement {
   return { type: 'assistant', id, flatIndex, text };
 }
 
+const IDE = 'codebuddy' as const;
+
 function page(messages: ChatElement[], extra: Partial<SessionBodyPayload> = {}): SessionBodyPayload {
-  return { sessionId: 's1', messages, ...extra };
+  return { sessionId: 's1', ide: IDE, messages, ...extra };
 }
 
-const KEY = sessionBodyKey('s1', 'cursor');
+const KEY = sessionBodyKey('s1', IDE);
 
 describe('sessions store paging', () => {
   beforeEach(() => {
@@ -77,8 +79,7 @@ describe('sessions store paging', () => {
   it('merges a patch by id and jumps the checkpoint', () => {
     useSessionsStore.getState().applySessionFull(page([a('a1', 0)], { seq: 0 }), '');
     useSessionsStore.getState().applySessionPatch(
-      { sessionId: 's1', seq: 5, messages: [a('a2', 1), a('a1', 0, 'A1new')] },
-      '',
+      { sessionId: 's1', ide: IDE, seq: 5, messages: [a('a2', 1), a('a1', 0, 'A1new')] },
     );
     const body = useSessionsStore.getState().bodies[KEY];
     assert.deepEqual(body.map(m => m.id), ['a1', 'a2']);
@@ -103,7 +104,7 @@ describe('sessions store paging', () => {
   it('beginEarlier stays quiet when there is nothing earlier', () => {
     useSessionsStore.getState().applySessionFull(page([a('a1', 0)], { isPage: true, hasMore: false }), '');
     assert.equal(useSessionsStore.getState().beginEarlier(KEY), null);
-    assert.equal(useSessionsStore.getState().beginEarlier('cursor:nope'), null);
+    assert.equal(useSessionsStore.getState().beginEarlier(`${IDE}:nope`), null);
   });
 
   it('preserves existing pageMeta cursor when a tail refresh keeps the earlier prefix', () => {
@@ -190,7 +191,7 @@ describe('sessions store pending send reconcile', () => {
     const s = useSessionsStore.getState();
     s.applySessionFull(page([a('a1', 0)], { seq: 0 }), '');
     s.echoPendingSend('继续', 'c2', KEY);
-    useSessionsStore.getState().applySessionPatch({ sessionId: 's1', seq: 1, messages: [h('h1', 1, '继续')] });
+    useSessionsStore.getState().applySessionPatch({ sessionId: 's1', ide: IDE, seq: 1, messages: [h('h1', 1, '继续')] });
     assert.deepEqual(useSessionsStore.getState().bodies[KEY].map(m => m.id), ['a1', 'h1']);
   });
 
@@ -241,5 +242,39 @@ describe('sessions store pending send reconcile', () => {
     assert.ok(useSessionsStore.getState().pendingSends.q2);
     assert.ok(useSessionsStore.getState().pendingSends.q3);
     assert.ok(useSessionsStore.getState().pendingSends.q4);
+  });
+});
+
+describe('sessions store strict inbound IDE guards', () => {
+  beforeEach(() => {
+    useSessionsStore.getState().clearBodies();
+  });
+
+  it('ignores applySessionFull, applySessionAppend, applySessionPatch, applySessionSync, and applySessionUnavailable when ide is absent, cursor, or unrecognized', () => {
+    const store = useSessionsStore.getState();
+    const grokKey = sessionBodyKey('s1', 'grok-build');
+    // Seed both grok-build and codebuddy slots to verify invalid payloads never mutate either or create folded keys.
+    store.applySessionFull({ sessionId: 's1', ide: 'grok-build', messages: [a('g1', 0)], seq: 2 }, '');
+    store.applySessionFull(page([a('a1', 0)], { seq: 1 }), '');
+
+    for (const badIde of [undefined, 'cursor' as never, 'retired-ide' as never]) {
+      // Test append FIRST on an unseen sessionId so `'stale'` comes from the IDE guard, not a prior seq.
+      assert.equal(
+        store.applySessionAppend({ sessionId: 's-unseen', ide: badIde, messages: [a('bad-append', 0)], seq: 1 }),
+        'stale',
+      );
+      store.applySessionFull({ sessionId: 's1', ide: badIde, messages: [a('bad-full', 0)], seq: 9 }, '');
+      store.applySessionPatch({ sessionId: 's1', ide: badIde, messages: [a('bad-patch', 1)], seq: 10 });
+      store.applySessionSync({ sessionId: 's1', ide: badIde, seq: 11 });
+      store.applySessionUnavailable({ sessionId: 's1', ide: badIde, reason: 'missing' });
+    }
+
+    const after = useSessionsStore.getState();
+    assert.deepEqual(Object.keys(after.bodies).sort(), [KEY, grokKey].sort());
+    assert.deepEqual(after.bodies[grokKey].map(m => m.id), ['g1']);
+    assert.deepEqual(after.bodies[KEY].map(m => m.id), ['a1']);
+    assert.deepEqual(after.bodySeq, { [grokKey]: 2, [KEY]: 1 });
+    assert.deepEqual(after.unavailable, {});
+    assert.deepEqual(after.unavailableReason, {});
   });
 });

@@ -44,12 +44,9 @@ import {
   validateInbound,
 } from '../../protocol/src/index.js';
 import {
-
   applyIdePatch,
   emptyIdesState,
   IDE_KINDS,
-
-  parseIde,
   wrapIncomingFull,
 } from './ide.js';
 import { IdentityStore } from './identity-store.js';
@@ -384,7 +381,8 @@ export class AgentDirectory extends EventEmitter {
       return;
     try {
       for (const meta of this.sessionStore.readIndex(conn.agentId)) {
-        conn.contentIdes.add(parseIde(meta.ref?.ide));
+        if (isIdeKind(meta.ref?.ide))
+          conn.contentIdes.add(meta.ref.ide);
       }
     }
     catch (err) {
@@ -569,7 +567,14 @@ export class AgentDirectory extends EventEmitter {
   }
 
   getCursorState(agentId: string): CursorState {
-    return this.getState(agentId)?.ides.cursor ?? emptyCursorState();
+    const state = this.getState(agentId);
+    if (!state)
+      return emptyCursorState();
+    for (const ide of IDE_KINDS) {
+      if (state.ides[ide])
+        return state.ides[ide]!;
+    }
+    return emptyCursorState();
   }
 
   /**
@@ -707,7 +712,7 @@ export class AgentDirectory extends EventEmitter {
     // Ownership follows the handshake token; reaching here means either the same person, or this machine has no owner yet.
     // A registration with different ownership was already rejected at the gate; re-sign also does not cross people (see the ownership gate above).
     conn.owner = owner;
-    conn.liveIdes = Array.isArray(info.liveIdes) ? info.liveIdes : undefined;
+    conn.liveIdes = Array.isArray(info.liveIdes) ? info.liveIdes.filter(isIdeKind) : undefined;
     // Routing capability. Keep only kinds this server understands: a newer agent's
     // unknown value must not become a routable slot (and must not be mistaken for
     // `cursor` either — the intersection is explicit).
@@ -908,11 +913,15 @@ export class AgentDirectory extends EventEmitter {
     // The producer declares in reportedIdes which IDEs this round covers — deletions outside that
     // declaration are ignored, so old machines need not upgrade; a server bump keeps the mirror.
     // Payloads without a declaration keep original behavior (neither widen nor shrink).
-    if (delta && removed.length > 0 && reportedIdes) {
-      const declared = new Set<IdeKind>(reportedIdes);
-      if (declared.size > 0)
-        removed = removed.filter(row => declared.has(row.ide));
+    if (delta && removed.length > 0 && Array.isArray(payload.reportedIdes) && payload.reportedIdes.length > 0) {
+      const declared = new Set<IdeKind>(reportedIdes ?? []);
+      removed = removed.filter(row => declared.has(row.ide));
     }
+    const hadIncoming = incoming.length > 0
+      || (Array.isArray(payload.reportedIdes) && payload.reportedIdes.length > 0)
+      || (Array.isArray(payload.removed) && payload.removed.length > 0);
+    if (hadIncoming && rows.length === 0 && (reportedIdes?.length ?? 0) === 0 && removed.length === 0)
+      return;
     // writeIndex may legitimately be handed an **empty** list: an authoritative round
     // from a slot that truly has no rows (a plugin-only machine has no `CodeBuddyIDE/`)
     // is exactly the payload that prunes the rows a pre-split agent mislabelled. The
@@ -1348,8 +1357,7 @@ export class AgentDirectory extends EventEmitter {
   ): void {
     const sessionId = payload?.sessionId;
     const tabTitle = payload?.tabTitle;
-    // A request, not a report: absent still means cursor (the browser may omit it),
-    // but an unknown value is dropped instead of being retargeted at Cursor.
+    // Strict check: both absent and unknown/retired values are dropped rather than folded.
     const ide = readInboundIde(undefined, payload?.ide, 'session:get');
     if (ide === null)
       return;
@@ -1700,13 +1708,12 @@ export class AgentDirectory extends EventEmitter {
   }
 
   readSessionIndex(agentId: string): SessionMeta[] {
-    return this.sessionStore?.readIndex(agentId) ?? [];
+    return (this.sessionStore?.readIndex(agentId) ?? []).filter(meta => isIdeKind(meta.ref?.ide));
   }
 
   /**
-   * connection:status (agent → server). payload carries optional `ide` (P4):
-   * new agents report per-ide by driver; old machines (≤0.1.72) omit it → fall back to the cursor slot,
-   * byte-for-byte with old production behavior (deploy is atomic on the same train; no mixed-run window before the agent updates).
+   * connection:status (agent → server). Requires an explicit known `ide`; absent or unknown/retired
+   * values are dropped by `readInboundIde`.
    */
   applyConnection(socket: AgentSocket, payload: { ide?: IdeKind; connected: boolean }): void {
     if (!this.isActiveSocket(socket))
@@ -1923,21 +1930,18 @@ export class AgentDirectory extends EventEmitter {
       } satisfies CommandResult);
       return;
     }
-    // IDE command: the target slot must be one this agent declared, and the forwarded
-    // payload must name it **explicitly**. An absent `ide` means cursor on the wire, and
-    // an agent folds an unknown value into cursor — so an ide-less command that was
-    // meant for another slot would be typed into Cursor. Filling it here keeps the
-    // agent's `parseIde` default from ever deciding the target.
+    // IDE command: require an explicit known `ide` that this agent can serve.
+    // Missing or retired/unknown slots are rejected rather than folded into another slot.
     let forwarded = payload;
     if (cliSource === null) {
-      const ide: IdeKind = isIdeKind(payload.ide) ? payload.ide : 'cursor';
-      if (!canRouteTo(conn, ide)) {
-        timingLog('hub:ide-agent-incompatible', { agentId, event, ide, commandId: payload.commandId });
+      const ide = isIdeKind(payload.ide) ? payload.ide : null;
+      if (!ide || !canRouteTo(conn, ide)) {
+        timingLog('hub:ide-agent-incompatible', { agentId, event, ide: ide ?? payload.ide, commandId: payload.commandId });
         replyTo.emit('command:result', {
           commandId: payload.commandId,
           ok: false,
           errorCode: 'ide-agent-incompatible',
-          error: `Agent does not report the ${ide} slot`,
+          error: ide ? `Agent does not report the ${ide} slot` : 'Missing or unsupported IDE slot',
         } satisfies CommandResult);
         return;
       }
@@ -2442,8 +2446,7 @@ export class AgentHub extends EventEmitter {
       socket.on('connection:status', (payload: { ide?: IdeKind; connected: boolean }) => {
         if (!this.directory.isActiveSocket(socket))
           return;
-        // The raw value goes in: `applyConnection` drops an unknown ide and only falls
-        // back to cursor for a connection that never declared its slots (see readInboundIde).
+        // The raw value goes in: `applyConnection` drops absent or unknown/retired ide values via `readInboundIde`.
         this.directory.applyConnection(socket, {
           ide: payload?.ide,
           connected: payload.connected === true,
@@ -2713,11 +2716,11 @@ function isContentOnlyConn(conn: AgentConn): boolean {
  * connection bit or the approval count happens to move.
  */
 /**
- * Slots an agent that predates the capability declaration can route to: the
- * pre-split set. Never derived from `liveIdes` — that field means "installed"
- * (and a content-only machine need not populate it), while this means "answerable".
+ * Slots an agent that predates the capability declaration can route to. Never
+ * derived from `liveIdes` — that field means "installed" (and a content-only
+ * machine need not populate it), while this means "answerable".
  */
-const LEGACY_ROUTABLE_SLOTS: readonly IdeKind[] = ['cursor', 'codebuddy'];
+const LEGACY_ROUTABLE_SLOTS: readonly IdeKind[] = ['codebuddy'];
 
 /** Can this connection answer for `ide`? Gate for commands and every `session:get` emit. */
 function canRouteTo(conn: AgentConn | undefined, ide: IdeKind): boolean {
@@ -2733,32 +2736,23 @@ function ideStatusSignature(state: AgentIdesState): string {
 }
 
 /**
- * Inbound `ide` parsing for agent → server events. Stricter than `parseIde`, which
- * stays as-is on purpose: its "absent → cursor" is the old-agent compatibility
- * contract used elsewhere (the browser URL parser has its own strict version).
+ * Inbound `ide` parsing for agent → server and browser → server events.
  *
- * Two rules:
- *  - **present but unknown** (a newer agent's kind this server does not know) → drop.
- *    Folding it into cursor would write another product's state and ledger into the
- *    cursor slot, silently.
- *  - **absent** → cursor **only for a connection that declared no `slots`**. An agent
- *    that reported its slots always knows which slot it is reporting for, so a
- *    missing `ide` there is a bug: drop it rather than guess.
+ * Strict on purpose: returns `raw` only when `isIdeKind(raw)`; both absent values
+ * and unknown/retired IDE strings are dropped (with a rate-limited warning) so
+ * mixed-version or retired-slot traffic can never fold into another IDE slot.
  */
 export function readInboundIde(
-  conn: Pick<AgentConn, 'slots'> | undefined,
+  _conn: Pick<AgentConn, 'slots'> | undefined,
   raw: unknown,
   what: string,
 ): IdeKind | null {
   if (raw === undefined || raw === null || raw === '') {
-    if ((conn?.slots?.length ?? 0) > 1) {
-      warnOnce(`${what}\0(absent)`, `[agent-hub] Dropping ${what} without an ide from a multi-slot agent`);
-      return null;
-    }
-    return 'cursor';
+    warnOnce(`${what}\0(absent)`, `[agent-hub] Dropping ${what} without an ide`);
+    return null;
   }
   if (!isIdeKind(raw)) {
-    warnOnce(`${what}\0${String(raw)}`, `[agent-hub] Dropping ${what} with unknown ide "${String(raw)}" (agent newer than server?)`);
+    warnOnce(`${what}\0${String(raw)}`, `[agent-hub] Dropping ${what} with unknown ide "${String(raw)}"`);
     return null;
   }
   return raw;

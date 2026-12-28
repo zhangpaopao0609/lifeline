@@ -7,6 +7,7 @@ import { machineLabel } from '../lib/machine-name';
 import { noteUserSwitch } from '../lib/useViewState';
 import { visibleSlots } from '../lib/visible-slots';
 import { installCommand, setupCommand } from '../net/enroll';
+import { isLocalApiIde } from '../net/protocol';
 import { sendCommand, sendCommandAwaitResult } from '../net/socket';
 import { cliSourceLabel, cliStatusLabel, paletteCliEntries, sessionsOf, useCliStore } from '../store/cli';
 import { activeTabOf, isSyntheticComposerId, useIdesStore } from '../store/ides';
@@ -41,24 +42,36 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [modelTargetKey, setModelTargetKey] = useState(`${selectedAgentId}:${selectedIde}`);
   const [modelOptions, setModelOptions] = useState<ModelOption[] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  const currentModelTargetKey = `${selectedAgentId}:${selectedIde}`;
+  if (modelTargetKey !== currentModelTargetKey) {
+    setModelTargetKey(currentModelTargetKey);
+    setModelOptions(null);
+  }
+
   const state = ides[selectedIde];
+  const canPickModel = !isLocalApiIde(selectedIde) || Boolean(state?.model?.currentId);
   const finish = (fn: () => void) => () => { fn(); onClose(); };
 
   useEffect(() => {
-    if (selectedIde === 'antigravity')
+    if (!canPickModel)
       return;
+    let cancelled = false;
     void sendCommandAwaitResult('command:get_model_options', { ide: selectedIde })
       .then((r) => {
+        if (cancelled)
+          return;
         const data = r.data as { options?: ModelOption[] } | undefined;
         if (r.ok && Array.isArray(data?.options))
           setModelOptions(data.options);
       })
       .catch(() => { /* Silent inside the palette; the model group is not shown. */ });
-  }, [selectedIde]);
+    return () => { cancelled = true; };
+  }, [selectedAgentId, selectedIde, canPickModel]);
 
   useEffect(() => { inputRef.current?.focus(); }, []);
 
@@ -105,7 +118,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       });
     }
 
-    if (selectedIde !== 'antigravity') {
+    if (!isLocalApiIde(selectedIde)) {
       for (const w of state?.windows ?? []) {
         out.push({
           id: `win:${w.id}`,
@@ -151,7 +164,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       });
     }
 
-    for (const opt of (selectedIde === 'antigravity' ? [] : modelOptions ?? [])) {
+    for (const opt of (canPickModel ? modelOptions ?? [] : [])) {
       out.push({
         id: `model:${opt.id}`,
         group: 'Model',

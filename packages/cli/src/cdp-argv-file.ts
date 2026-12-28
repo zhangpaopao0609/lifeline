@@ -1,5 +1,5 @@
 import type { CdpPortValueForm } from './cdp-argv.js';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, win32 } from 'node:path';
 import { vscodeCodeBuddyPluginInstalled } from '../../agent/src/codebuddy-vscode.js';
@@ -13,6 +13,9 @@ import {
 } from './cdp-argv.js';
 
 /**
+ * Uninstall-only: locates the legacy Cursor `argv.json` so uninstall can strip
+ * any `remote-debugging-port` entry left by older Lifeline releases.
+ *
  * macOS uses `~/.cursor`, Linux uses the XDG userDataDir, **Windows uses Electron's userDataDir**
  * (`%APPDATA%\Cursor` — measured: argv.json and DevToolsActivePort both land there).
  *
@@ -33,24 +36,13 @@ export function cursorArgvPath(
 
 export type EnsureCdpArgvResult = 'added' | 'already' | 'created';
 
-export function ensureCursorCdpArgv(port = 0): EnsureCdpArgvResult {
-  const path = cursorArgvPath();
-  mkdirSync(dirname(path), { recursive: true });
-  if (!existsSync(path)) {
-    const { text } = setManagedRemoteDebuggingPort('{\n}\n', port);
-    writeFileSync(path, text, 'utf-8');
-    return 'created';
-  }
-  const raw = readFileSync(path, 'utf-8');
-  const { text, changed } = setManagedRemoteDebuggingPort(raw, port);
-  if (!changed)
-    return 'already';
-  writeFileSync(path, text, 'utf-8');
-  return 'added';
-}
-
-export function removeCursorCdpArgv(): boolean {
-  const path = cursorArgvPath();
+/** Uninstall-only: strips a legacy Lifeline-managed `remote-debugging-port` from Cursor's `argv.json`. */
+export function removeCursorCdpArgv(
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const path = cursorArgvPath(home, platform, env);
   if (!existsSync(path))
     return false;
   const raw = readFileSync(path, 'utf-8');

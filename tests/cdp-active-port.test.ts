@@ -8,7 +8,6 @@ import {
   clearEndpointCache,
   codeBuddyActivePortCandidates,
   codeBuddyInsidersActivePortCandidates,
-  cursorActivePortCandidates,
   parseDevToolsActivePort,
   parseDevToolsActivePortUuid,
   resolveEndpoint,
@@ -21,8 +20,8 @@ const VSCODE_UA = 'Mozilla/5.0 Electron/37.0.0 Code/1.96.0';
 const WB = 'vscode-file://vscode-app/x/out/vs/code/electron-sandbox/workbench/workbench.html';
 const FILE_PORT = 52464;
 const FILE_URL = `http://127.0.0.1:${FILE_PORT}`;
-const CONFIG_URL = 'http://127.0.0.1:9222';
-const FILE_PATH = '/tmp/Cursor/DevToolsActivePort';
+const CONFIG_URL = 'http://127.0.0.1:9223';
+const FILE_PATH = '/tmp/CodeBuddy CN/DevToolsActivePort';
 
 const workbench = {
   id: 't1',
@@ -106,48 +105,16 @@ describe('parseDevToolsActivePort', () => {
   });
 });
 
-describe('cursorActivePortCandidates', () => {
+describe('parseDevToolsActivePortUuid', () => {
   it('reads the browser uuid from the second line, or undefined', () => {
     const UUID = 'f5011f9f-cd9e-4a7b-a191-3373499fcd6a';
-    assert.equal(parseDevToolsActivePortUuid(`9222\n/devtools/browser/${UUID}\n`), UUID);
-    assert.equal(parseDevToolsActivePortUuid('9222\n'), undefined);
-    assert.equal(parseDevToolsActivePortUuid('9222\n/devtools/browser/abc'), undefined, '太短不算 uuid');
+    assert.equal(parseDevToolsActivePortUuid(`9223\n/devtools/browser/${UUID}\n`), UUID);
+    assert.equal(parseDevToolsActivePortUuid('9223\n'), undefined);
+    assert.equal(parseDevToolsActivePortUuid('9223\n/devtools/browser/abc'), undefined, '太短不算 uuid');
     // A non-canonical token must count as "unparseable" (this layer is N/A), else it is compared → blocking a healthy IDE
-    assert.equal(parseDevToolsActivePortUuid('9222\n/devtools/browser/restored'), undefined);
-    assert.equal(parseDevToolsActivePortUuid('9222\n/devtools/browser/poisoned'), undefined);
-    assert.equal(parseDevToolsActivePortUuid('9222'), undefined);
-  });
-
-  // Always build expected values with join: production code is join(home, …) and yields backslashes on Windows,
-  // so a hard-coded `/Users/me/...` in the assertion would fail the whole suite on Windows.
-  it('points darwin at Application Support, never ~/.cursor', () => {
-    const paths = cursorActivePortCandidates('/Users/me', 'darwin');
-    assert.deepEqual(paths, [
-      join('/Users/me', 'Library', 'Application Support', 'Cursor', 'DevToolsActivePort'),
-    ]);
-    assert.equal(paths.some(p => p.split(/[\\/]/).includes('.cursor')), false);
-  });
-
-  it('points linux at ~/.config/Cursor', () => {
-    assert.deepEqual(cursorActivePortCandidates('/home/me', 'linux'), [
-      join('/home/me', '.config', 'Cursor', 'DevToolsActivePort'),
-    ]);
-  });
-
-  // Windows: measured Cursor DevToolsActivePort lives in userDataDir (%APPDATA%\Cursor)
-  it('points win32 at %APPDATA%\\Cursor', () => {
-    const env = { APPDATA: 'C:\\u\\AppData\\Roaming' };
-    assert.deepEqual(cursorActivePortCandidates('C:\\u', 'win32', env), [
-      'C:\\u\\AppData\\Roaming\\Cursor\\DevToolsActivePort',
-    ]);
-  });
-
-  it('never returns a POSIX path on win32', () => {
-    const env = { APPDATA: 'C:\\u\\AppData\\Roaming' };
-    for (const p of cursorActivePortCandidates('C:\\u', 'win32', env)) {
-      assert.equal(p.startsWith('.config') || p.includes('/.config/'), false, p);
-      assert.equal(p.includes('/'), false, `win32 候选不该混进正斜杠: ${p}`);
-    }
+    assert.equal(parseDevToolsActivePortUuid('9223\n/devtools/browser/restored'), undefined);
+    assert.equal(parseDevToolsActivePortUuid('9223\n/devtools/browser/poisoned'), undefined);
+    assert.equal(parseDevToolsActivePortUuid('9223'), undefined);
   });
 });
 
@@ -245,7 +212,7 @@ describe('resolveEndpoint', () => {
       return { kind: 'ok', cdpUrl: url, port: FILE_PORT, detail: 'ok', at: 1 };
     };
     const result = await resolveEndpoint({
-      ide: 'cursor',
+      ide: 'codebuddy',
       configuredUrl: CONFIG_URL,
       probe,
       readFile: p => (p === FILE_PATH ? `${FILE_PORT}\n/devtools/browser/${UUID}\n` : undefined),
@@ -262,7 +229,7 @@ describe('resolveEndpoint', () => {
     // directory → back in the kill loop (review must-fix 2); same for a stale uuid, which would then block the new instance on the configured port.
     const { probe } = recordingProbe(stubProbe('no-listener'));
     const result = await resolveEndpoint({
-      ide: 'cursor',
+      ide: 'codebuddy',
       configuredUrl: CONFIG_URL,
       probe,
       readFile: p => (p === FILE_PATH
@@ -277,7 +244,7 @@ describe('resolveEndpoint', () => {
 
   it('returns no uuid when the file has no browser line', async () => {
     const result = await resolveEndpoint({
-      ide: 'cursor',
+      ide: 'codebuddy',
       configuredUrl: CONFIG_URL,
       probe: stubProbe('ok'),
       readFile: p => (p === FILE_PATH ? `${FILE_PORT}\n` : undefined),
@@ -290,11 +257,11 @@ describe('resolveEndpoint', () => {
     let reads = 0;
     let probes = 0;
     const result = await resolveEndpoint({
-      ide: 'cursor',
-      configuredUrl: 'http://10.0.0.5:9222',
+      ide: 'codebuddy',
+      configuredUrl: 'http://10.0.0.5:9223',
       probe: async (url) => {
         probes += 1;
-        return { kind: 'ok', cdpUrl: url, port: 9222, detail: 'ok', at: 1 };
+        return { kind: 'ok', cdpUrl: url, port: 9223, detail: 'ok', at: 1 };
       },
       readFile: () => {
         reads += 1;
@@ -303,18 +270,18 @@ describe('resolveEndpoint', () => {
       candidates: [FILE_PATH],
     });
     assert.equal(result.source, 'config');
-    assert.equal(result.cdpUrl, 'http://10.0.0.5:9222');
+    assert.equal(result.cdpUrl, 'http://10.0.0.5:9223');
     assert.equal(reads, 0);
     assert.equal(probes, 0);
   });
 
   it('treats [::1] as loopback (URL.hostname keeps the brackets)', async () => {
-    // `new URL('http://[::1]:9222').hostname` is `'[::1]'` (**with brackets**), not `'::1'` —
+    // `new URL('http://[::1]:9223').hostname` is `'[::1]'` (**with brackets**), not `'::1'` —
     // comparing only `'::1'` would call a machine configured with `[::1]` "non-loopback" and silently skip local discovery (review R7).
     let reads = 0;
     const result = await resolveEndpoint({
-      ide: 'cursor',
-      configuredUrl: 'http://[::1]:9222',
+      ide: 'codebuddy',
+      configuredUrl: 'http://[::1]:9223',
       probe: stubProbe('ok'),
       readFile: (p) => {
         reads += 1;
@@ -330,7 +297,7 @@ describe('resolveEndpoint', () => {
   it('adopts a matching active-port-file (ok / no-window / no-workbench)', async () => {
     const { probe, calls } = recordingProbe(stubProbe('no-window'));
     const result = await resolveEndpoint({
-      ide: 'cursor',
+      ide: 'codebuddy',
       configuredUrl: CONFIG_URL,
       probe,
       readFile: p => (p === FILE_PATH ? `${FILE_PORT}\n/devtools/browser/abc\n` : undefined),
@@ -354,7 +321,7 @@ describe('resolveEndpoint', () => {
     });
     const { probe, calls } = recordingProbe(probeWithFetch(fetch));
     const result = await resolveEndpoint({
-      ide: 'cursor',
+      ide: 'codebuddy',
       configuredUrl: CONFIG_URL,
       probe,
       readFile: p => (p === FILE_PATH ? `${FILE_PORT}\n/devtools/browser/abc\n` : undefined),
@@ -371,7 +338,7 @@ describe('resolveEndpoint', () => {
   it('falls back to the configured url when the file cannot be read at all', async () => {
     const { probe, calls } = recordingProbe(stubProbe('unknown'));
     const result = await resolveEndpoint({
-      ide: 'cursor',
+      ide: 'codebuddy',
       configuredUrl: CONFIG_URL,
       probe,
       readFile: () => undefined,
@@ -391,7 +358,7 @@ describe('resolveEndpoint', () => {
     };
     let mtime = 100;
     const opts = {
-      ide: 'cursor' as const,
+      ide: 'codebuddy' as const,
       configuredUrl: CONFIG_URL,
       probe,
       readFile: (p: string) => (p === FILE_PATH ? `${FILE_PORT}` : undefined),
@@ -415,10 +382,10 @@ describe('resolveEndpoint', () => {
     let probes = 0;
     const probe: typeof probeCdpEndpoint = async (url) => {
       probes += 1;
-      return { kind: 'no-listener', cdpUrl: url, port: 9222, detail: 'down', at: 1 };
+      return { kind: 'no-listener', cdpUrl: url, port: 9223, detail: 'down', at: 1 };
     };
     const opts = {
-      ide: 'cursor' as const,
+      ide: 'codebuddy' as const,
       configuredUrl: CONFIG_URL,
       probe,
       readFile: () => undefined,
@@ -439,7 +406,7 @@ describe('resolveEndpoint', () => {
       return { kind, cdpUrl: url, port: 1, detail: kind, at: 1 };
     };
     const opts = {
-      ide: 'cursor' as const,
+      ide: 'codebuddy' as const,
       configuredUrl: CONFIG_URL,
       probe,
       readFile: (p: string) => (p === FILE_PATH ? `${FILE_PORT}` : undefined),
@@ -467,7 +434,7 @@ describe('resolveEndpoint', () => {
       at: 1,
     });
     const opts = {
-      ide: 'cursor' as const,
+      ide: 'codebuddy' as const,
       configuredUrl: CONFIG_URL,
       probe,
       readFile: (p: string) => (p === FILE_PATH ? `${port}` : undefined),
@@ -481,7 +448,7 @@ describe('resolveEndpoint', () => {
     const pinned = await resolveEndpoint(opts);
     assert.equal(pinned.cdpUrl, FILE_URL);
 
-    clearEndpointCache('cursor');
+    clearEndpointCache('codebuddy');
     const rediscovered = await resolveEndpoint(opts);
     assert.equal(rediscovered.cdpUrl, 'http://127.0.0.1:9333');
     assert.equal(rediscovered.source, 'active-port-file');
@@ -493,12 +460,14 @@ describe('CDPBridge.setCdpUrl', () => {
     const config: AgentConfig = {
       cdpUrl: CONFIG_URL,
       codebuddyCdpUrl: 'http://127.0.0.1:9223',
+      vscodeCdpUrl: 'http://127.0.0.1:9225',
+      codebuddyInsidersCdpUrl: 'http://127.0.0.1:9226',
       pollIntervalMs: 300,
       debounceMs: 10,
-      selectorsPath: './selectors.json',
       logLevel: 'error',
       windowTitleQualifier: true,
       dataDir: '/tmp',
+      uploadDir: '/tmp',
       remoteUrl: '',
       agentsWindow: true,
       agentToken: '',

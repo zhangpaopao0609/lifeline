@@ -10,11 +10,8 @@ import type { SessionPage } from './pages/session-page.js';
 import type { ChatElement } from './types.js';
 import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import {
-
   isIdeKind,
-  parseIde,
   SESSION_PAGE_ITEMS,
-
 } from '../../protocol/src/index.js';
 import { openDrizzle } from './db/open.js';
 import { messages, sessions, sessionSeq } from './db/schema.js';
@@ -101,11 +98,11 @@ export function resolveFlatIndices(
   return { messages, moved };
 }
 
-function sessionIde(session: SessionMeta): IdeKind {
-  return parseIde(session.ref?.ide);
+function sessionIde(session: SessionMeta): IdeKind | null {
+  return isIdeKind(session.ref?.ide) ? session.ref.ide : null;
 }
 
-function reportedIdeSet(sessionList: SessionMeta[], reportedIdes?: Iterable<string>): Set<IdeKind> {
+function reportedIdeSet(valid: ReadonlyArray<{ ide: IdeKind }>, reportedIdes?: Iterable<string>): Set<IdeKind> {
   if (reportedIdes) {
     const out = new Set<IdeKind>();
     for (const ide of reportedIdes) {
@@ -115,7 +112,7 @@ function reportedIdeSet(sessionList: SessionMeta[], reportedIdes?: Iterable<stri
     if (out.size > 0)
       return out;
   }
-  return new Set(sessionList.map(s => sessionIde(s)));
+  return new Set(valid.map(entry => entry.ide));
 }
 
 /** Cursor composerHeaders.lastUpdatedAt is often NULL. The server column is NOT NULL. */
@@ -157,8 +154,14 @@ export class SessionStore {
   }
 
   writeIndex(agentId: string, sessionList: SessionMeta[], reportedIdes?: Iterable<string>): void {
-    const reported = reportedIdeSet(sessionList, reportedIdes);
-    const keep = new Set(sessionList.map(s => `${sessionIde(s)}\0${s.ref.sessionId}`));
+    const valid: Array<{ session: SessionMeta; ide: IdeKind }> = [];
+    for (const session of sessionList) {
+      const ide = sessionIde(session);
+      if (ide !== null)
+        valid.push({ session, ide });
+    }
+    const reported = reportedIdeSet(valid, reportedIdes);
+    const keep = new Set(valid.map(entry => `${entry.ide}\0${entry.session.ref.sessionId}`));
     const existing = this.orm
       .select({ ide: sessions.ide, sessionId: sessions.sessionId })
       .from(sessions)
@@ -193,8 +196,7 @@ export class SessionStore {
           )
           .run();
       }
-      for (const session of sessionList) {
-        const ide = sessionIde(session);
+      for (const { session, ide } of valid) {
         this.orm
           .insert(sessions)
           .values({
@@ -246,11 +248,14 @@ export class SessionStore {
           .run();
       }
       for (const session of sessionList) {
+        const ide = sessionIde(session);
+        if (ide === null)
+          continue;
         this.orm
           .insert(sessions)
           .values({
             agentId,
-            ide: sessionIde(session),
+            ide,
             sessionId: session.ref.sessionId,
             metaJson: JSON.stringify(session),
             lastUpdatedAt: sessionIndexTimestamp(session),
@@ -308,28 +313,37 @@ export class SessionStore {
 
   /**
    * Atomically remove all rows for `agentId` whose `ide` is not in `keepIdes` across
-   * `sessions`, `messages`, and `session_seq`. Returns the deduplicated list of pruned slots.
+   * `sessions`, `messages`, and `session_seq` (including retired/unknown IDE strings).
+   * Returns the deduplicated list of pruned known slots.
    */
   pruneSlotsNotIn(agentId: string, keepIdes: ReadonlySet<IdeKind>): IdeKind[] {
-    const pruned = new Set<IdeKind>();
+    const prunedAll = new Set<string>();
+    const prunedKnown = new Set<IdeKind>();
     const apply = this.sqlite.transaction(() => {
       const collect = (rows: Array<{ ide: string }>): void => {
         for (const row of rows) {
-          if (isIdeKind(row.ide) && !keepIdes.has(row.ide))
-            pruned.add(row.ide);
+          if (isIdeKind(row.ide)) {
+            if (!keepIdes.has(row.ide)) {
+              prunedAll.add(row.ide);
+              prunedKnown.add(row.ide);
+            }
+          }
+          else {
+            prunedAll.add(row.ide);
+          }
         }
       };
       collect(this.orm.selectDistinct({ ide: sessions.ide }).from(sessions).where(eq(sessions.agentId, agentId)).all());
       collect(this.orm.selectDistinct({ ide: messages.ide }).from(messages).where(eq(messages.agentId, agentId)).all());
       collect(this.orm.selectDistinct({ ide: sessionSeq.ide }).from(sessionSeq).where(eq(sessionSeq.agentId, agentId)).all());
-      for (const ide of pruned) {
+      for (const ide of prunedAll) {
         this.orm.delete(messages).where(and(eq(messages.agentId, agentId), eq(messages.ide, ide))).run();
         this.orm.delete(sessions).where(and(eq(sessions.agentId, agentId), eq(sessions.ide, ide))).run();
         this.orm.delete(sessionSeq).where(and(eq(sessionSeq.agentId, agentId), eq(sessionSeq.ide, ide))).run();
       }
     });
     apply();
-    return [...pruned];
+    return [...prunedKnown];
   }
 
   writeSession(

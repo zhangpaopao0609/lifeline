@@ -32,7 +32,7 @@ describe('draft optimistic bubble key', () => {
       activeComposerId: 'draft-1',
       chatTabs: [tab({ composerId: 'draft-1', isActive: true, isDraft: true, status: 'active' })],
     });
-    assert.equal(draftSessionKeyOf('cursor', next), 'cursor:draft-1');
+    assert.equal(draftSessionKeyOf('codebuddy', next), 'codebuddy:draft-1');
   });
 
   it('gives no key when the draft row is still a placeholder — never borrow the previous session', () => {
@@ -43,11 +43,11 @@ describe('draft optimistic bubble key', () => {
       activeComposerId: 'c-old',
       chatTabs: [tab({ composerId: 'tab-3', isActive: true, isDraft: true, status: 'draft' })],
     });
-    assert.equal(draftSessionKeyOf('cursor', next), '');
+    assert.equal(draftSessionKeyOf('codebuddy', next), '');
   });
 
   it('gives no key without state', () => {
-    assert.equal(draftSessionKeyOf('cursor', undefined), '');
+    assert.equal(draftSessionKeyOf('codebuddy', undefined), '');
   });
 
   it('prefers the draft being switched to over the still-active previous session', () => {
@@ -60,13 +60,13 @@ describe('draft optimistic bubble key', () => {
     });
     const pending: PendingSwitch = {
       commandId: 'cmd-1',
-      ide: 'cursor',
+      ide: 'codebuddy',
       composerId: 'draft-2',
       windowId: 'w-1',
       title: '新会话',
       startedAt: 0,
     };
-    assert.equal(draftSessionKeyOf('cursor', next, pending), 'cursor:draft-2');
+    assert.equal(draftSessionKeyOf('codebuddy', next, pending), 'codebuddy:draft-2');
   });
 
   it('gives no key when switching to a placeholder-id draft row', () => {
@@ -79,13 +79,13 @@ describe('draft optimistic bubble key', () => {
     });
     const pending: PendingSwitch = {
       commandId: 'cmd-2',
-      ide: 'cursor',
+      ide: 'codebuddy',
       composerId: 'tab-3',
       windowId: 'w-1',
       title: 'New Agent',
       sameTitleIndex: 0,
       startedAt: 0,
     };
-    assert.equal(draftSessionKeyOf('cursor', next, pending), '');
+    assert.equal(draftSessionKeyOf('codebuddy', next, pending), '');
   });
 });

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { formatAntigravityHubStatus } from '../packages/cli/src/cdp-status.js';
+import { formatAntigravityHubStatus, formatGrokBuildStatus } from '../packages/cli/src/cdp-status.js';
 
 const STATUS_SOURCE = readFileSync(
   join(dirname(fileURLToPath(import.meta.url)), '..', 'packages/cli/src/commands/status.ts'),
@@ -56,5 +56,54 @@ describe('cmdStatus antigravity row (source guard)', () => {
     assert.match(STATUS_SOURCE, /hubInstalled\(\)\s*\|\|\s*hub !== null/);
     // The Hub has no debug port: no CDP status/probe call may name it.
     assert.doesNotMatch(STATUS_SOURCE, /logCdpStatus\('antigravity'/);
+  });
+});
+
+describe('formatGrokBuildStatus', () => {
+  it('says not installed when neither app nor daemon is present', () => {
+    assert.equal(formatGrokBuildStatus(false, null), 'not installed');
+  });
+
+  it('says installed but daemon not running when daemon is offline', () => {
+    assert.equal(formatGrokBuildStatus(true, null), 'installed — daemon not running');
+  });
+
+  it('reports pid and cursorVersion when online without leaking paths or secrets', () => {
+    const line = formatGrokBuildStatus(true, {
+      pid: 58919,
+      cursorVersion: '3.35.11',
+      commit: '5f33098fd15d430a926ed47b4670d4ee2d1ee805',
+      startTime: 'Tue Dec 22 02:37:30 2026',
+      endpoint: { kind: 'unix', path: '/Users/alice/.grok/agent-host-daemon/daemon.sock' },
+      rootPath: '/Users/alice/.grok/agent-host-daemon',
+    });
+    assert.match(line, /daemon up/);
+    assert.match(line, /pid 58919/);
+    assert.match(line, /3\.35\.11/);
+    assert.match(line, /\(not probed\)/);
+    assert.doesNotMatch(line, /daemon\.sock/);
+    assert.doesNotMatch(line, /\/Users\/alice/);
+    assert.doesNotMatch(line, /5f33098fd/);
+  });
+
+  it('omits version suffix cleanly when cursorVersion is empty', () => {
+    const line = formatGrokBuildStatus(true, {
+      pid: 4242,
+      cursorVersion: '',
+      endpoint: { kind: 'unix', path: '/tmp/daemon.sock' },
+      rootPath: '/tmp',
+    });
+    assert.match(line, /daemon up/);
+    assert.match(line, /pid 4242/);
+    assert.doesNotMatch(line, /v\s/);
+  });
+});
+
+describe('cmdStatus grok-build row (source guard)', () => {
+  it('discovers the daemon, formats status without probing CDP, and preserves platform gate', () => {
+    assert.match(STATUS_SOURCE, /discoverGrokBuildDaemon\(\)/);
+    assert.match(STATUS_SOURCE, /formatGrokBuildStatus\(/);
+    assert.match(STATUS_SOURCE, /grokBuildInstalled\(\)/);
+    assert.doesNotMatch(STATUS_SOURCE, /logCdpStatus\('grok-build'/);
   });
 });

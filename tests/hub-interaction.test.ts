@@ -87,8 +87,8 @@ describe('approvalCommand', () => {
 
   it('keeps the caller-supplied selector path for CDP-backed IDEs', () => {
     assert.deepEqual(
-      approvalCommand(cdpApproval(), 'cursor', '.action-accept'),
-      { ide: 'cursor', approvalId: 'approval-2', selectorPath: '.action-accept' },
+      approvalCommand(cdpApproval(), 'codebuddy', '.action-accept'),
+      { ide: 'codebuddy', approvalId: 'approval-2', selectorPath: '.action-accept' },
     );
   });
 });

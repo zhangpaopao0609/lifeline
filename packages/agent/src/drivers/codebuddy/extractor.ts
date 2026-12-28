@@ -1,11 +1,11 @@
 import type { CdpClient } from '../../cdp/client.js';
 import type { AgentStatus, CursorState } from '../../types.js';
 import type { CodeBuddyLiveDump } from './live.js';
+import { EVALUATE_TIMEOUT_MS } from '../../cdp/client.js';
 import { timingLog } from '../../timing-log.js';
 import { emptyCursorState } from '../../types.js';
 import { mapCodeBuddyLive } from './live.js';
 
-const EVALUATE_TIMEOUT_MS = 12000;
 const MAX_POLL_BACKOFF_MS = 5000;
 
 /** Enter the inner agent iframe when evaluating on the coding-copilot webview. */

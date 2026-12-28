@@ -12,7 +12,7 @@ import type {
 import { create } from 'zustand';
 import { splitAttachmentMentions } from '../lib/attachment-mentions';
 import { mergeById, mergeEarlierPage, mergeTailPage } from '../lib/session-page';
-import { parseIde, stripAttachmentBlock } from '../net/protocol';
+import { isIdeKind, stripAttachmentBlock } from '../net/protocol';
 
 /**
  * sessionBodies cache + pendingSend reconcile.
@@ -41,10 +41,6 @@ function gcPendingSends(
     else changed = true;
   }
   return changed ? next : pendingSends;
-}
-
-function payloadIde(payload: { ide?: IdeKind }): IdeKind {
-  return parseIde(payload.ide);
 }
 
 export function sessionBodyKey(sessionId: string, ide: IdeKind): string {
@@ -233,9 +229,10 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
 
   applySessionUnavailable: (payload) => {
     const sessionId = payload?.sessionId;
-    if (!sessionId)
+    const ide = isIdeKind(payload?.ide) ? payload.ide : null;
+    if (!sessionId || !ide)
       return;
-    const key = sessionBodyKey(sessionId, payloadIde(payload));
+    const key = sessionBodyKey(sessionId, ide);
     const detail = payload.reason || payload.message
       ? { ...(payload.reason ? { reason: payload.reason } : {}), ...(payload.message ? { message: payload.message } : {}) }
       : undefined;
@@ -258,10 +255,11 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
 
   applySessionFull: (payload, liveKey) => {
     const sessionId = payload?.sessionId;
+    const ide = isIdeKind(payload?.ide) ? payload.ide : null;
     const messages = Array.isArray(payload?.messages) ? payload.messages : [];
-    if (!sessionId)
+    if (!sessionId || !ide)
       return;
-    const key = sessionBodyKey(sessionId, payloadIde(payload));
+    const key = sessionBodyKey(sessionId, ide);
     // An empty packet must not wipe an existing body (last line of the same defense as the server); a first-confirmed empty session still lands as usual,
     // bodies[key] = [] makes Timeline take the "session is empty" branch instead of hanging on a skeleton screen.
     if (messages.length === 0 && (get().bodies[key]?.length ?? 0) > 0)
@@ -370,10 +368,11 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
 
   applySessionAppend: (payload) => {
     const sessionId = payload?.sessionId;
+    const ide = isIdeKind(payload?.ide) ? payload.ide : null;
     const incoming = Array.isArray(payload?.messages) ? payload.messages : [];
-    if (!sessionId)
+    if (!sessionId || !ide)
       return 'stale';
-    const key = sessionBodyKey(sessionId, payloadIde(payload));
+    const key = sessionBodyKey(sessionId, ide);
     const seq = typeof payload?.seq === 'number' ? payload.seq : undefined;
     const last = get().bodySeq[key];
     if (seq !== undefined && last !== undefined) {
@@ -401,11 +400,12 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
 
   applySessionPatch: (payload) => {
     const sessionId = payload?.sessionId;
+    const ide = isIdeKind(payload?.ide) ? payload.ide : null;
     const incoming = Array.isArray(payload?.messages) ? payload.messages : [];
     const seq = typeof payload?.seq === 'number' ? payload.seq : undefined;
-    if (!sessionId || seq === undefined)
+    if (!sessionId || !ide || seq === undefined)
       return;
-    const key = sessionBodyKey(sessionId, payloadIde(payload));
+    const key = sessionBodyKey(sessionId, ide);
     const cached = get().bodies[key] ?? [];
     // Unconditional (not `key === liveKey`): the twin may land before the IDE state reports this session as live,
     // and a skipped pop is never retried — see pruneResolvedPending.
@@ -433,10 +433,11 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
 
   applySessionSync: (payload) => {
     const sessionId = payload?.sessionId;
+    const ide = isIdeKind(payload?.ide) ? payload.ide : null;
     const seq = payload?.seq;
-    if (!sessionId || typeof seq !== 'number')
+    if (!sessionId || !ide || typeof seq !== 'number')
       return;
-    const key = sessionBodyKey(sessionId, payloadIde(payload));
+    const key = sessionBodyKey(sessionId, ide);
     set(s => ({ bodySeq: nextBodySeq(s.bodySeq, key, seq) }));
   },
 

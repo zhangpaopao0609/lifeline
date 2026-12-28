@@ -1,5 +1,5 @@
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
-import type { CommandExecutor } from '../packages/agent/src/drivers/cursor/executor.js';
+import type { CommandExecutorApi } from '../packages/agent/src/command-router.js';
 import type { CommandPayload, CommandResult, CursorState } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -43,7 +43,7 @@ function mockBridge(): CDPBridge {
 
 function targetWith(refreshed: { count: number }, executor: unknown) {
   return {
-    commandExecutor: executor as CommandExecutor,
+    commandExecutor: executor as CommandExecutorApi,
     cdpBridge: mockBridge(),
     emitResult: () => {},
     refreshState: async () => {

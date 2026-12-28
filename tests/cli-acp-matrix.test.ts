@@ -1,8 +1,7 @@
 import type { CliAcpCapability, CliPermissionResponse, CliSource, CommandPayload, CommandResult } from '@lifeline/protocol';
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
-import type { CommandTarget } from '../packages/agent/src/command-router.js';
+import type { CommandExecutorApi, CommandTarget } from '../packages/agent/src/command-router.js';
 import type { AcpClientEvent, AcpPermissionRespondResult } from '../packages/agent/src/drivers/acp/types.js';
-import type { CommandExecutor } from '../packages/agent/src/drivers/cursor/executor.js';
 import type { AgentSocket } from '../packages/server/src/agent-hub.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -757,12 +756,12 @@ describe('ACP matrix subscription and IDE regression', { concurrency: 1, timeout
     directory.sendCommand('agent-a', 'command:approve', {
       commandId: 'c-approve',
       selectorPath: 'approval/0',
-      ide: 'cursor',
+      ide: 'codebuddy',
     }, requester);
     directory.sendCommand('agent-a', 'command:switch_tab', {
       commandId: 'c-tab',
       tabTitle: 'Chat',
-      ide: 'cursor',
+      ide: 'codebuddy',
     }, requester);
     assert.equal(named(aliceNext.events, 'command:send_message').length, 1);
     assert.equal(named(aliceNext.events, 'command:stop').length, 1);
@@ -781,7 +780,7 @@ describe('ACP matrix subscription and IDE regression', { concurrency: 1, timeout
 
 describe('ACP matrix IDE regression', { concurrency: 1, timeout: 10_000 }, () => {
   it('keeps IDE approve, switch_tab, paging, and census off the CLI path', async () => {
-    assert.equal(parseIde('cursor-cli'), 'cursor');
+    assert.equal(parseIde('cursor-cli'), 'grok-build');
     assert.equal(SESSION_PAGE_ITEMS, 200);
     const reporter = readFileSync(new URL('../packages/agent/src/session-index-reporter.ts', import.meta.url), 'utf8');
     assert.equal(reporter.includes('cursor-cli'), false);
@@ -790,7 +789,7 @@ describe('ACP matrix IDE regression', { concurrency: 1, timeout: 10_000 }, () =>
 
     const results: CommandResult[] = [];
     const calls: string[] = [];
-    const executor = new Proxy({} as CommandExecutor, {
+    const executor = new Proxy({} as CommandExecutorApi, {
       get(_target, prop) {
         if (prop === 'then')
           return undefined;
@@ -832,13 +831,13 @@ describe('ACP matrix IDE regression', { concurrency: 1, timeout: 10_000 }, () =>
     await emit('command:approve', {
       commandId: 'cli-approve',
       selectorPath: 'approval/0',
-      ide: 'cursor',
+      ide: 'codebuddy',
       target: cliTarget,
     });
     await emit('command:switch_tab', {
       commandId: 'cli-tab',
       tabTitle: 'Chat',
-      ide: 'cursor',
+      ide: 'codebuddy',
       target: cliTarget,
     });
     assert.deepEqual(calls, []);
@@ -848,12 +847,12 @@ describe('ACP matrix IDE regression', { concurrency: 1, timeout: 10_000 }, () =>
     await emit('command:approve', {
       commandId: 'ide-approve',
       selectorPath: 'approval/0',
-      ide: 'cursor',
+      ide: 'codebuddy',
     });
     await emit('command:switch_tab', {
       commandId: 'ide-tab',
       tabTitle: 'Chat',
-      ide: 'cursor',
+      ide: 'codebuddy',
     });
     assert.deepEqual(calls, ['clickApproval', 'switchTab']);
     assert.equal(results[2]?.ok, true);

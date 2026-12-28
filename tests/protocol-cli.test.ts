@@ -13,8 +13,7 @@ import type {
   CommandResult,
 } from '@lifeline/protocol';
 import type { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
-import type { CommandTarget } from '../packages/agent/src/command-router.js';
-import type { CommandExecutor } from '../packages/agent/src/drivers/cursor/executor.js';
+import type { CommandExecutorApi, CommandTarget } from '../packages/agent/src/command-router.js';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
@@ -414,7 +413,7 @@ describe('cli:snapshot', () => {
 
 describe('parseIde regression', () => {
   it('still falls back when the raw value is a CLI source', () => {
-    assert.equal(parseIde('cursor-cli'), 'cursor');
+    assert.equal(parseIde('cursor-cli'), 'grok-build');
   });
 });
 
@@ -440,9 +439,9 @@ function createBus(): {
   };
 }
 
-function countingExecutor(): { calls: string[]; executor: CommandExecutor } {
+function countingExecutor(): { calls: string[]; executor: CommandExecutorApi } {
   const calls: string[] = [];
-  const executor = new Proxy({} as CommandExecutor, {
+  const executor = new Proxy({} as CommandExecutorApi, {
     get(_target, prop) {
       if (prop === 'then')
         return undefined;
@@ -455,7 +454,7 @@ function countingExecutor(): { calls: string[]; executor: CommandExecutor } {
   return { calls, executor };
 }
 
-function guardedTarget(results: CommandResult[], executor: CommandExecutor): {
+function guardedTarget(results: CommandResult[], executor: CommandExecutorApi): {
   target: CommandTarget;
   bridgeTouches: () => number;
   pauses: () => number;
@@ -514,7 +513,7 @@ describe('IDE command router CLI guard', () => {
     assert.deepEqual(single.events, [...COMMAND_EVENTS]);
 
     const multi = createBus();
-    attachIdeCommandHandlers(multi.on, { cursor: target });
+    attachIdeCommandHandlers(multi.on, { codebuddy: target });
     assert.deepEqual(multi.events, [...COMMAND_EVENTS]);
   });
 
@@ -526,7 +525,7 @@ describe('IDE command router CLI guard', () => {
       attachCommandHandlers(on, target);
     }],
     ['attachIdeCommandHandlers', (on, target) => {
-      attachIdeCommandHandlers(on, { cursor: target });
+      attachIdeCommandHandlers(on, { codebuddy: target });
     }],
   ];
   for (const [name, attachTo] of attachments) {
@@ -555,14 +554,14 @@ describe('IDE command router CLI guard', () => {
 
   it('rejects a cli target before choosing an IDE slot', async () => {
     const results: CommandResult[] = [];
-    const cursor = countingExecutor();
-    const guard = guardedTarget(results, cursor.executor);
+    const grok = countingExecutor();
+    const guard = guardedTarget(results, grok.executor);
     const bus = createBus();
-    attachIdeCommandHandlers(bus.on, { cursor: guard.target });
+    attachIdeCommandHandlers(bus.on, { 'grok-build': guard.target });
 
     await bus.emit('command:send_message', cliPayload('send_message', { ide: 'codebuddy' }));
 
-    assert.equal(cursor.calls.length, 0);
+    assert.equal(grok.calls.length, 0);
     assert.equal(guard.bridgeTouches(), 0);
     assert.equal(results[0]?.errorCode, 'wrong-target');
     assert.notEqual(results[0]?.error, 'IDE unavailable: codebuddy');

@@ -5,7 +5,6 @@ import type { RelaunchResult } from './relaunch-engine.js';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { isAbsolute } from 'node:path';
-import { createCursorCdpRelauncher, defaultCursorCdpRelaunchDeps } from '../drivers/cursor/relaunch.js';
 import { timingLog } from '../timing-log.js';
 import { CdpClient } from './client.js';
 import { clearEndpointCache } from './endpoint.js';
@@ -47,31 +46,16 @@ export function isWorkbenchPage(t: CdpPageTarget): boolean {
   return t.type === 'page' && t.url.includes('workbench');
 }
 
-/** CDP title Cursor's Agents overview window uses (a name it chose; does not follow the project) */
-const AGENTS_DASHBOARD_TITLE = 'cursor agents';
-
 /**
- * Agents overview page (not a project window). Each IDE has one; recognition differs:
+ * Agents overview page (not a project window): CodeBuddy's
+ * `workbench/agentManager.html` (title empty / a raw vscode-file string); only
+ * the `workbench` path segment lets `isWorkbenchPage` pick it up.
  *
- * - Cursor: the global agent list in the top-left; the page is still
- *   `workbench.html`, recognized by the title `Cursor Agents`.
- *   Its sidebar is a global rail mixed across repos, rows have no
- *   data-composer-id, the list is paginated (More rows in the middle) and
- *   regroups with the "current agent" — measured: clicking a row grew the
- *   list from 42 to 49 rows and the clicked row itself vanished.
- * - CodeBuddy: `workbench/agentManager.html` (title empty / a raw vscode-file
- *   string); only the workbench in the path lets isWorkbenchPage pick it up.
- *
- * Treating it as a project window in windows[]: the web session bar gets a
- * self-jittering extra list, and clicking it is always Tab not found
- * (`command:switch_tab` looks up by title in the currently connected window,
- * and that list re-pages / re-scopes itself). "Browse global agents" is a
- * different feature; see the spec: do not reuse the window model.
+ * Treating it as a project window in `windows[]` adds a non-project group to
+ * the web session bar that cannot be targeted with `switch_tab`.
  */
 export function isAgentsDashboardPage(t: CdpPageTarget): boolean {
-  if (/agentmanager\.html/i.test(t.url))
-    return true;
-  return t.title.trim().toLowerCase() === AGENTS_DASHBOARD_TITLE;
+  return /agentmanager\.html/i.test(t.url);
 }
 
 /** A page that can be "a window": workbench and not the Agents overview */
@@ -79,23 +63,13 @@ export function isProjectWindowPage(t: CdpPageTarget): boolean {
   return isWorkbenchPage(t) && !isAgentsDashboardPage(t);
 }
 
-/** Display name of the Agents window in our UI (its own CDP title is `Cursor Agents`). */
-export const AGENTS_WINDOW_TITLE = 'Agents';
-
 /** CodeBuddy's Agents overview (`workbench/agentManager.html`): not attached this round; still treated as a non-window. */
 export function isCodeBuddyAgentsManagerPage(t: CdpPageTarget): boolean {
   return /agentmanager\.html/i.test(t.url);
 }
 
-/** Cursor's Agents overview window (= the one we attach). */
-export function isCursorAgentsWindow(t: CdpPageTarget): boolean {
-  return isAgentsDashboardPage(t) && !isCodeBuddyAgentsManagerPage(t);
-}
-
 /**
- * Window kind. The Agents overview is a real window (CDP target, its own
- * current agent), but it has no project workspace and the sidebar is a
- * cross-repo global list, so extract/commands take a separate branch.
+ * Window kind. Project workbenches vs the Agents overview page.
  */
 export function windowKindOf(t: CdpPageTarget): 'project' | 'agents' {
   return isAgentsDashboardPage(t) ? 'agents' : 'project';
@@ -176,7 +150,6 @@ export async function extractWorkspaceName(client: CdpClient, includeQualifier =
   return identity?.name ?? null;
 }
 
-export const DEFAULT_TITLE_SUFFIXES = [' - Cursor'];
 /**
  * CodeBuddy family window-title suffixes. macOS VSCode separates with an em
  * dash before the app name, Windows/Linux with a hyphen — list both;
@@ -194,6 +167,8 @@ export const CODEBUDDY_TITLE_SUFFIXES = [
   ' — Visual Studio Code',
   ' - Visual Studio Code',
 ];
+
+export const DEFAULT_TITLE_SUFFIXES = CODEBUDDY_TITLE_SUFFIXES;
 
 export interface CdpRelauncher {
   maybeRelaunch: (port: number) => Promise<RelaunchResult>;
@@ -225,9 +200,9 @@ export const QUIET_WAKE_POLL_MS = 2_000;
 export interface CDPBridgeOptions {
   titleSuffixes?: string[];
   relauncher?: CdpRelauncher;
-  /** macOS app/process names for AXRaise. Default `['Cursor']`. */
+  /** macOS app/process names for AXRaise. Default `[]`. */
   appNames?: string[];
-  /** Which IDE this bridge attaches to. Default `'cursor'`. */
+  /** Which IDE this bridge attaches to. Default `'codebuddy'`. */
   ide?: IdeKind;
   /** Quiet-wake process watcher (rising edge → immediate CDP probe). Absent = today's behavior. */
   quietWake?: QuietWake;
@@ -317,6 +292,8 @@ export function raiseWindowCommand(
   if (!title)
     return null;
   if (platform === 'darwin') {
+    if (appNames.length === 0)
+      return null;
     return { cmd: 'osascript', args: ['-e', raiseWindowAppleScript(title, appNames)] };
   }
   if (platform === 'win32')
@@ -462,11 +439,11 @@ export class CDPBridge extends EventEmitter {
     this.titleSuffixes = options.titleSuffixes ?? [...DEFAULT_TITLE_SUFFIXES];
     this.appNames = options.appNames && options.appNames.length > 0
       ? [...options.appNames]
-      : ['Cursor'];
-    this.relauncher = options.relauncher ?? createCursorCdpRelauncher({
-      deps: defaultCursorCdpRelaunchDeps(),
-    });
-    this.ideKind = options.ide ?? 'cursor';
+      : [];
+    this.relauncher = options.relauncher ?? {
+      maybeRelaunch: async () => 'skipped-not-running',
+    };
+    this.ideKind = options.ide ?? 'codebuddy';
     this.fetchTargetsOverride = options.fetchTargets;
     this.probeOverride = options.probe;
     this.createClient = options.createClient ?? (() => new CdpClient());
@@ -989,20 +966,9 @@ export class CDPBridge extends EventEmitter {
   }
 
   private targetsToWindows(targets: CDPTarget[]): CursorWindow[] {
-    const includeAgents = this.config.agentsWindow !== false;
     const windows = targets
-      .filter(t => isProjectWindowPage(t) || (includeAgents && isCursorAgentsWindow(t)))
+      .filter(t => isProjectWindowPage(t))
       .map((t) => {
-        // Agents overview window: no project workspace; title is our display name; behavior branches on kind
-        if (isCursorAgentsWindow(t)) {
-          return {
-            id: t.id,
-            title: AGENTS_WINDOW_TITLE,
-            url: t.url,
-            wsUrl: t.webSocketDebuggerUrl,
-            kind: 'agents' as const,
-          };
-        }
         // For the connected window, prefer the workspace name extracted via Runtime.evaluate
         if (t.id === this._activeTargetId && this._activeWorkspaceName) {
           return { id: t.id, title: this._activeWorkspaceName, url: t.url, wsUrl: t.webSocketDebuggerUrl };

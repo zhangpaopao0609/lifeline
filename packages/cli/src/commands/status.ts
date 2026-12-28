@@ -1,13 +1,12 @@
-import type { IdeKind } from '../../../agent/src/sources/types.js';
-import { codeBuddyActivePortCandidates, cursorActivePortCandidates, vscodeActivePortCandidates } from '../../../agent/src/cdp/endpoint.js';
+import { codeBuddyActivePortCandidates, vscodeActivePortCandidates } from '../../../agent/src/cdp/endpoint.js';
 import { describePortOccupant, probeCdpEndpoint } from '../../../agent/src/cdp/probe.js';
 import { discoverAntigravityHub } from '../../../agent/src/drivers/antigravity/discovery.js';
 import { hubInstalled } from '../../../agent/src/drivers/antigravity/driver.js';
-import { isCursorCdpDisabled } from '../../../agent/src/drivers/cursor/relaunch.js';
+import { discoverGrokBuildDaemon, grokBuildInstalled } from '../../../agent/src/drivers/grok-build/discovery.js';
 import { canControlIde } from '../../../agent/src/live-ides.js';
 import { agentLockPath, readAgentLock } from '../../../agent/src/single-instance.js';
 import { BUILD_VERSION as VERSION } from '../build-version.js';
-import { formatAntigravityHubStatus, formatCdpDisabledLine, formatCdpStatusLine, formatContentSourceLine, probeStatusCdp } from '../cdp-status.js';
+import { formatAntigravityHubStatus, formatCdpStatusLine, formatContentSourceLine, formatGrokBuildStatus, probeStatusCdp } from '../cdp-status.js';
 import { cliConfigPath } from '../config.js';
 import { pidAlive, processCommandLine, scanAgentPids } from '../daemon/agent-processes.js';
 import { agentStatusLines } from '../daemon/agent-status-lines.js';
@@ -32,14 +31,14 @@ export async function cmdStatus(): Promise<void> {
   const codebuddyCdpUrl = process.env.CODEBUDDY_CDP_URL ?? 'http://127.0.0.1:9223';
   const vscodeCdpUrl = process.env.VSCODE_CDP_URL ?? 'http://127.0.0.1:9225';
 
-  async function logCdpStatus(ide: IdeKind, cdpUrl: string): Promise<void> {
+  async function logCdpStatus(ide: 'codebuddy' | 'vscode', cdpUrl: string): Promise<void> {
     // Slot = host, so every host gets its own line: the VSCode slot used to be invisible
     // here while the CodeBuddy line (which no longer claims VSCode's port file) could
     // never go green for a plugin-only user.
-    const label = ide === 'cursor' ? 'cursor   ' : ide === 'codebuddy' ? 'codebuddy ' : 'vscode   ';
-    const candidates = ide === 'cursor'
-      ? cursorActivePortCandidates()
-      : ide === 'codebuddy' ? codeBuddyActivePortCandidates() : vscodeActivePortCandidates();
+    const label = ide === 'codebuddy' ? 'codebuddy ' : 'vscode   ';
+    const candidates = ide === 'codebuddy'
+      ? codeBuddyActivePortCandidates()
+      : vscodeActivePortCandidates();
     // Skip the probe only when "this machine does not control the IDE" (Linux = content source).
     // Do **not** skip based on "is it in the app inventory": that would label machines with a non-standard
     // install path as "no GUI", while the agent still probes — CLI and the web page would contradict each other (review Q8).
@@ -54,14 +53,9 @@ export async function cmdStatus(): Promise<void> {
       candidates,
       lookupOccupant: describePortOccupant,
     });
-    if (ide === 'cursor' && probed.kind === 'no-listener' && isCursorCdpDisabled()) {
-      log(`${label}${formatCdpDisabledLine('Cursor')}`);
-      return;
-    }
     log(`${label}${formatCdpStatusLine(probed, source)}`);
   }
 
-  await logCdpStatus('cursor', config.cdpUrl);
   await logCdpStatus('codebuddy', codebuddyCdpUrl);
   await logCdpStatus('vscode', vscodeCdpUrl);
 
@@ -71,6 +65,11 @@ export async function cmdStatus(): Promise<void> {
   // macOS default paths, while Homebrew / Windows / Linux installs still run.
   const hub = discoverAntigravityHub();
   log(`antigravity ${formatAntigravityHubStatus(hubInstalled() || hub !== null, hub)}`);
+
+  // Grok Build speaks Connect-RPC over a local Unix socket / named pipe (no CDP
+  // port) and is gated on controllable desktop platforms (`canControlIde()`).
+  const grokBuild = control ? discoverGrokBuildDaemon() : null;
+  log(`grok-build  ${formatGrokBuildStatus(grokBuild !== null || grokBuildInstalled(), grokBuild)}`);
 
   const daemon = daemonProbe();
   logDaemonStatus(daemon);

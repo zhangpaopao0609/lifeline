@@ -15,7 +15,7 @@ import { draftPaneBody, newChatLanded } from '../packages/web/src/lib/new-chat.t
 function pending(overrides: Partial<PendingNewChat> = {}): PendingNewChat {
   return {
     commandId: 'cmd-1',
-    ide: 'cursor',
+    ide: 'codebuddy',
     agentId: 'machine-1',
     windowId: 'w-1',
     baseComposerIds: ['old-id'],
@@ -148,14 +148,14 @@ describe('optimistic new chat', () => {
 
 describe('draft pane body', () => {
   it('paints nothing before a message was sent from the draft', () => {
-    assert.equal(draftPaneBody('cursor:draft-1', undefined), undefined);
-    assert.equal(draftPaneBody('cursor:draft-1', []), undefined);
+    assert.equal(draftPaneBody('codebuddy:draft-1', undefined), undefined);
+    assert.equal(draftPaneBody('codebuddy:draft-1', []), undefined);
     assert.equal(draftPaneBody('', [{ id: 'pending-send:c1' }]), undefined, '没有 key 就没有可挂的正文');
   });
 
   it('paints the optimistic bubble as soon as it is echoed', () => {
     const bubble = [{ id: 'pending-send:c1' }];
-    assert.equal(draftPaneBody('cursor:draft-1', bubble), bubble);
+    assert.equal(draftPaneBody('codebuddy:draft-1', bubble), bubble);
   });
 
   /**
@@ -165,6 +165,6 @@ describe('draft pane body', () => {
    */
   it('keeps painting after reconcile swapped the bubble for the landed twin', () => {
     const landed = [{ id: 'h1' }];
-    assert.equal(draftPaneBody('cursor:draft-1', landed), landed);
+    assert.equal(draftPaneBody('codebuddy:draft-1', landed), landed);
   });
 });

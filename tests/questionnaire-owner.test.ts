@@ -41,7 +41,7 @@ function state(overrides: Partial<CursorState> = {}): CursorState {
 function pending(overrides: Partial<PendingSwitch> = {}): PendingSwitch {
   return {
     commandId: 'cmd-1',
-    ide: 'cursor',
+    ide: 'codebuddy',
     composerId: 'c2',
     windowId: 'w1',
     title: '会话二',

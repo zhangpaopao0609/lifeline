@@ -23,7 +23,7 @@ export function OnboardingPage() {
           Lifeline
         </div>
         <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className="text-[var(--text-secondary)]">把你的 CodeBuddy / Cursor 装进口袋</span>
+          <span className="text-[var(--text-secondary)]">把你的 Grok Build / CodeBuddy 装进口袋</span>
           <Link
             to={LANDING_PATH}
             className="border-0 bg-transparent p-0 text-[length:var(--text-chrome)] text-[var(--accent)]"

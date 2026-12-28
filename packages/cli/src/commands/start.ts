@@ -1,8 +1,5 @@
 import type { CliConfig } from '../config.js';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { applyCodeBuddyCdpArgv, applyCursorCdpArgv } from '../cdp-argv-state.js';
+import { applyCodeBuddyCdpArgv } from '../cdp-argv-state.js';
 import { acceptedCliPath, ensureAgentId, saveCliConfig } from '../config.js';
 import { detectServiceInvocation } from '../daemon/service-context.js';
 import { log, requireConfig } from '../ui.js';
@@ -28,11 +25,17 @@ export async function cmdStart(): Promise<void> {
     process.exit(1);
 }
 
+export function cmdRestart(): void {
+  const outcome = ensureDaemon({ forceRestart: true });
+  if (outcome && !outcome.ok)
+    process.exit(1);
+}
+
 export async function runAgent(): Promise<void> {
   const config = ensureAgentId(requireConfig());
 
   try {
-    saveCliConfig(applyCodeBuddyCdpArgv(applyCursorCdpArgv(config).config).config);
+    saveCliConfig(applyCodeBuddyCdpArgv(config).config);
   }
   catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -47,28 +50,6 @@ export async function runAgent(): Promise<void> {
   Object.assign(process.env, runtime);
   delete process.env.CODEBUDDY_API_KEY;
   delete process.env.CODEBUDDY_INTERNET_ENVIRONMENT;
-
-  // Selectors: explicit config wins; otherwise use the packages/agent/selectors.json
-  // shipped inside the package (launchd's cwd is "/", so the agent's cwd-relative
-  // default would miss and fall back to weaker built-ins).
-  // NOTE: relative depth is computed by **bundle semantics** (dist/cli/lifeline.mjs → two levels up = repo root),
-  // identical to the old algorithm in index.ts; after esbuild inlines this file into the bundle,
-  // import.meta.url points at the bundle itself.
-  if (config.selectorsPath) {
-    process.env.SELECTORS_PATH = config.selectorsPath;
-  }
-  else {
-    const bundled = join(
-      dirname(fileURLToPath(import.meta.url)),
-      '..',
-      '..',
-      'packages',
-      'agent',
-      'selectors.json',
-    );
-    if (existsSync(bundled))
-      process.env.SELECTORS_PATH = bundled;
-  }
 
   await import('../../../agent/src/index.js');
 }

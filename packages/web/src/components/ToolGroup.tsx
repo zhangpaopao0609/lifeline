@@ -2,6 +2,7 @@ import type { IdeKind, ToolCallElement } from '../net/protocol';
 import { CaretDown, CaretRight } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { activitySummary } from '../lib/cursor-activity';
+import { isLocalApiIde } from '../net/protocol';
 import { sendCommand } from '../net/socket';
 import { useIdesStore } from '../store/ides';
 
@@ -96,12 +97,12 @@ function ToolRow({ t }: { t: ToolCallElement }) {
 }
 
 /**
- * Consecutive tools. Cursor and Antigravity Hub fold them into one activity sentence
- * ("Explored 14 files, 15 searches") that expands to the rows; CodeBuddy's transcript
- * lists every call on its own, so there it stays flat. Groups with pending action buttons stay open.
+ * Consecutive tools. Local-API IDEs (Antigravity Hub, Grok Build) fold them into one
+ * activity sentence ("Explored 14 files, 15 searches") that expands to the rows; CodeBuddy's
+ * transcript lists every call on its own, so there it stays flat. Groups with pending action buttons stay open.
  */
 export function ToolGroup({ items, ide }: { items: ToolCallElement[]; ide: IdeKind }) {
-  const folded = ide === 'cursor' || ide === 'antigravity';
+  const folded = isLocalApiIde(ide);
   const hasActions = items.some(t => (t.actions?.length ?? 0) > 0);
   const hasLoading = items.some(t => t.status === 'loading');
   const [open, setOpen] = useState(hasActions);

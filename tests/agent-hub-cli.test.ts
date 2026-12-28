@@ -458,7 +458,7 @@ describe('AgentDirectory CLI forwarding', () => {
     d.sendCommand('agent-a', 'command:send_message', {
       commandId: 'c-src',
       text: 'hi',
-      ide: 'cursor',
+      ide: 'codebuddy',
       target: { kind: 'cli', source: 'codebuddy-cli', sessionId: SESSION_ID },
     }, browser);
     assert.deepEqual(named(agent.events, 'command:send_message'), []);
@@ -475,14 +475,14 @@ describe('AgentDirectory CLI forwarding', () => {
     const payload = {
       commandId: 'c-ide',
       type: 'new_chat',
-      ide: 'cursor',
+      ide: 'codebuddy',
     } satisfies CommandPayload;
     d.ingestBrowserCommand('agent-a', 'command:new_chat', payload, browser);
     assert.equal(agent.events.some(entry => entry[0] === 'command:new_chat'), true);
     d.sendCommand('agent-a', 'command:send_message', {
       commandId: 'c-text',
       text: 'hi',
-      ide: 'cursor',
+      ide: 'codebuddy',
     }, browser);
     assert.equal(named(agent.events, 'command:send_message').length, 1);
   });
@@ -670,8 +670,8 @@ describe('AgentDirectory CLI forwarding', () => {
     const first = fakeSocket('br1');
     const second = fakeSocket('br2');
     d.register(agent, { agentId: 'agent-a', hostname: 'A' });
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat' }, first);
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat' }, second);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat', ide: 'codebuddy' }, first);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat', ide: 'codebuddy' }, second);
     assert.equal(named(agent.events, 'command:new_chat').length, 1);
     assert.equal((second.events[0]?.[1][0] as CommandResult).ok, false);
     d.routeResult({ commandId: 'c1', ok: true }, 'agent-a');
@@ -685,7 +685,7 @@ describe('AgentDirectory CLI forwarding', () => {
     now = 0;
     d = directory({ pendingTtlMs: 1000 });
     d.register(agent, { agentId: 'agent-a', hostname: 'A' });
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-ttl', type: 'new_chat' }, browser);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-ttl', type: 'new_chat', ide: 'codebuddy' }, browser);
     now = 1000;
     d.routeResult({ commandId: 'c-ttl', ok: true }, 'agent-a');
     assert.deepEqual(browser.events, [[
@@ -701,8 +701,8 @@ describe('AgentDirectory CLI forwarding', () => {
     const kept = fakeSocket('kept');
     d.register(agent, { agentId: 'agent-a', hostname: 'A' });
     d.register(other, { agentId: 'agent-b', hostname: 'B' });
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-drop', type: 'new_chat' }, browser);
-    d.sendCommand('agent-b', 'command:new_chat', { commandId: 'c-keep', type: 'new_chat' }, kept);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-drop', type: 'new_chat', ide: 'codebuddy' }, browser);
+    d.sendCommand('agent-b', 'command:new_chat', { commandId: 'c-keep', type: 'new_chat', ide: 'codebuddy' }, kept);
     d.releaseRequester(browser);
     d.routeResult({ commandId: 'c-drop', ok: true }, 'agent-a');
     d.routeResult({ commandId: 'c-keep', ok: false, error: 'spoofed' }, 'agent-a');
@@ -800,7 +800,7 @@ describe('AgentDirectory CLI forwarding', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
     d.register(agent, { agentId: 'agent-a', hostname: 'A' });
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-code', type: 'new_chat' }, browser);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-code', type: 'new_chat', ide: 'codebuddy' }, browser);
     d.routeResult({
       commandId: 'c-code',
       ok: false,
@@ -814,7 +814,7 @@ describe('AgentDirectory CLI forwarding', () => {
     ]]);
 
     const withData = fakeSocket('data');
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-data', type: 'new_chat' }, withData);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-data', type: 'new_chat', ide: 'codebuddy' }, withData);
     d.routeResult({ commandId: 'c-data', ok: true, data: { sessionId: SESSION_ID } }, 'agent-a');
     assert.deepEqual(withData.events, [[
       'command:result',
@@ -822,7 +822,7 @@ describe('AgentDirectory CLI forwarding', () => {
     ]]);
 
     const coded = fakeSocket('coded');
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-known', type: 'new_chat' }, coded);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c-known', type: 'new_chat', ide: 'codebuddy' }, coded);
     d.routeResult({ commandId: 'c-known', ok: false, errorCode: 'provider-error' }, 'agent-a');
     assert.deepEqual(coded.events, [[
       'command:result',

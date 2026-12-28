@@ -90,10 +90,12 @@ describe('cdpQuitAndReopenHint', () => {
 
   it('explains read-only fallback instead of promising a restart when CDP is disabled in the build', () => {
     const hint = cdpQuitAndReopenHint('no-listener', { cdpDisabled: true });
-    assert.match(hint ?? '', /disables remote debugging/);
+    assert.match(hint ?? '', /This IDE build disables remote debugging/);
     assert.match(hint ?? '', /NOT restart/);
+    assert.match(hint ?? '', /use CLI \/ ACP/);
+    assert.doesNotMatch(hint ?? '', /Cursor/);
     assert.equal(cdpQuitAndReopenHint('ok', { cdpDisabled: true }), undefined);
-    assert.match(formatCdpDisabledLine('Cursor'), /^read-only — this Cursor build disables remote debugging/);
+    assert.match(formatCdpDisabledLine('CodeBuddy'), /^read-only — this CodeBuddy build disables remote debugging/);
   });
 });
 
@@ -102,14 +104,14 @@ describe('probeStatusCdp', () => {
     clearEndpointCache();
   });
 
-  it('probes the live DevToolsActivePort URL and reports that source', async () => {
+  it('probes the live DevToolsActivePort URL for codebuddy and reports that source', async () => {
     const liveUrl = 'http://127.0.0.1:52464';
     const probedUrls: string[] = [];
     const occupants: number[] = [];
     const { probed, source } = await probeStatusCdp({
-      ide: 'cursor',
-      configuredUrl: 'http://127.0.0.1:9222',
-      candidates: ['/tmp/Cursor/DevToolsActivePort'],
+      ide: 'codebuddy',
+      configuredUrl: 'http://127.0.0.1:9223',
+      candidates: ['/tmp/CodeBuddy CN/DevToolsActivePort'],
       readFile: p => (p.endsWith('DevToolsActivePort') ? '52464\n/devtools/browser/x\n' : undefined),
       mtime: () => 1,
       lookupOccupant: (port) => {
@@ -133,7 +135,35 @@ describe('probeStatusCdp', () => {
     assert.equal(probed.cdpUrl, liveUrl);
     assert.equal(probed.port, 52464);
     assert.equal(source, 'active-port-file');
-    assert.equal(probedUrls.includes('http://127.0.0.1:9222'), false);
+    assert.equal(probedUrls.includes('http://127.0.0.1:9223'), false);
     assert.deepEqual(occupants, [52464]);
+  });
+
+  it('probes the live DevToolsActivePort URL for vscode and reports that source', async () => {
+    const liveUrl = 'http://127.0.0.1:53120';
+    const probedUrls: string[] = [];
+    const { probed, source } = await probeStatusCdp({
+      ide: 'vscode',
+      configuredUrl: 'http://127.0.0.1:9225',
+      candidates: ['/tmp/Code/DevToolsActivePort'],
+      readFile: p => (p.endsWith('DevToolsActivePort') ? '53120\n/devtools/browser/v\n' : undefined),
+      mtime: () => 1,
+      probe: async (url) => {
+        probedUrls.push(url);
+        const live = url === liveUrl;
+        return {
+          kind: live ? 'ok' : 'no-listener',
+          cdpUrl: url,
+          port: Number(new URL(url).port),
+          detail: live ? '1 workbench' : '',
+          at: 1,
+        };
+      },
+    });
+    assert.equal(probed.kind, 'ok');
+    assert.equal(probed.cdpUrl, liveUrl);
+    assert.equal(probed.port, 53120);
+    assert.equal(source, 'active-port-file');
+    assert.equal(probedUrls.includes('http://127.0.0.1:9225'), false);
   });
 });

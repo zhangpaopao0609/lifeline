@@ -16,9 +16,9 @@ describe('ideTitle', () => {
     assert.equal(ideTitle('codebuddy', undefined), 'CodeBuddy');
   });
 
-  it('leaves Cursor alone (no plugin host exists for it)', () => {
-    assert.equal(ideTitle('cursor', 'vscode'), 'Cursor');
-    assert.equal(ideTitle('cursor', undefined), 'Cursor');
+  it('leaves non-codebuddy slots alone (no plugin host exists for grok-build)', () => {
+    assert.equal(ideTitle('grok-build', 'vscode'), 'Grok Build');
+    assert.equal(ideTitle('grok-build', undefined), 'Grok Build');
   });
 
   // Slot = host: the split slot's label already names the app, so it must not read
@@ -38,7 +38,8 @@ describe('ideSubject', () => {
     assert.equal(ideSubject('codebuddy', 'ide'), 'CodeBuddy');
     assert.equal(ideSubject('codebuddy', 'vscode'), 'VS Code');
     assert.equal(ideSubject('codebuddy', undefined), 'CodeBuddy');
-    assert.equal(ideSubject('cursor', undefined), 'Cursor');
+    assert.equal(ideSubject('grok-build', undefined), 'Grok Build');
+    assert.equal(ideSubject('antigravity', undefined), 'Antigravity Hub');
   });
 
   it('produces copy that names the right app', () => {

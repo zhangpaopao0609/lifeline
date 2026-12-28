@@ -209,8 +209,11 @@ const PENDING_TOOL_MENU_HTML = `
 `;
 
 describe('parseCdpTitle suffixes', () => {
-  it('strips Cursor by default and leaves CodeBuddy product names intact until suffixes are passed', () => {
-    assert.equal(parseCdpTitle('demo-repo - Cursor'), 'demo-repo');
+  it('strips CodeBuddy and VS Code suffixes by default and supports custom suffix overrides', () => {
+    assert.equal(parseCdpTitle('demo-repo - CodeBuddy'), 'demo-repo');
+    assert.equal(parseCdpTitle('demo-repo - CodeBuddy CN'), 'demo-repo');
+    assert.equal(parseCdpTitle('demo-repo — Visual Studio Code'), 'demo-repo');
+    assert.equal(parseCdpTitle('demo-repo - CustomIDE', [' - CustomIDE']), 'demo-repo');
   });
 
   it('strips CodeBuddy product suffixes when they are injected', () => {

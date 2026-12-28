@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { IDE_KINDS, IDE_LABELS } from '../packages/protocol/src/index.js';
+import { IDE_KINDS, IDE_LABELS, isIdeKind } from '../packages/protocol/src/index.js';
 import { commandPayloadSchema } from '../packages/protocol/src/schema.js';
 import {
   applyIdePatch,
@@ -10,38 +10,50 @@ import {
 import { emptyCursorState } from '../packages/server/src/pages/empty-state.js';
 
 describe('ide wire', () => {
-  it('parseIde defaults unknown to cursor', () => {
-    assert.equal(parseIde('codebuddy'), 'codebuddy');
-    assert.equal(parseIde('cursor'), 'cursor');
-    assert.equal(parseIde(undefined), 'cursor');
-    assert.equal(parseIde('vscode'), 'vscode');
-    // A value this build does not know still folds to cursor (old-agent compat).
-    assert.equal(parseIde('codebuddy-vscode'), 'cursor');
+  it('exposes the 5 active IDE_KINDS and IDE_LABELS in canonical order', () => {
+    assert.deepEqual(IDE_KINDS, ['grok-build', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity']);
+    assert.deepEqual(IDE_LABELS, {
+      'grok-build': 'Grok Build',
+      'codebuddy': 'CodeBuddy',
+      'codebuddy-insiders': 'CodeBuddy Insiders',
+      'vscode': 'VS Code',
+      'antigravity': 'Antigravity Hub',
+    });
+    assert.equal(isIdeKind('cursor'), false);
+    assert.equal(isIdeKind('grok-build'), true);
   });
 
-  it('wraps a legacy CursorState as the cursor slot', () => {
+  it('parseIde defaults unknown and retired cursor values to grok-build', () => {
+    assert.equal(parseIde('codebuddy'), 'codebuddy');
+    assert.equal(parseIde('grok-build'), 'grok-build');
+    assert.equal(parseIde('cursor'), 'grok-build');
+    assert.equal(parseIde(undefined), 'grok-build');
+    assert.equal(parseIde('vscode'), 'vscode');
+    assert.equal(parseIde('codebuddy-vscode'), 'grok-build');
+  });
+
+  it('returns empty { ides: {} } for bare legacy CursorState payloads', () => {
     const raw = emptyCursorState();
     raw.agentStatus = 'generating';
     const wrapped = wrapIncomingFull(raw);
-    assert.equal(wrapped.ides.cursor?.agentStatus, 'generating');
-    assert.equal(wrapped.ides.codebuddy, undefined);
+    assert.deepEqual(wrapped, { ides: {} });
   });
 
   it('passes through { ides }', () => {
     const wrapped = wrapIncomingFull({
       ides: { codebuddy: emptyCursorState() },
     });
-    assert.equal(wrapped.ides.cursor, undefined);
+    assert.equal(wrapped.ides['grok-build'], undefined);
     assert.ok(wrapped.ides.codebuddy);
   });
 
   it('applyIdePatch does not copy fields onto the other ide', () => {
     const prev = wrapIncomingFull({
-      ides: { cursor: emptyCursorState(), codebuddy: emptyCursorState() },
+      ides: { 'grok-build': emptyCursorState(), 'codebuddy': emptyCursorState() },
     });
     const next = applyIdePatch(prev, 'codebuddy', { agentStatus: 'generating' });
     assert.equal(next.ides.codebuddy?.agentStatus, 'generating');
-    assert.equal(next.ides.cursor?.agentStatus, 'idle');
+    assert.equal(next.ides['grok-build']?.agentStatus, 'idle');
   });
 });
 

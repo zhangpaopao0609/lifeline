@@ -25,7 +25,7 @@ function fakeSocket(id: string): AgentSocket & { events: Array<[string, unknown[
 
 function sampleMeta(extra: Partial<SessionMeta> = {}): SessionMeta {
   return {
-    ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's1' },
+    ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's1' },
     title: 'T',
     createdAt: 1,
     lastUpdatedAt: 2,
@@ -36,6 +36,8 @@ function sampleMeta(extra: Partial<SessionMeta> = {}): SessionMeta {
     ...extra,
   };
 }
+
+const SLOTS = ['grok-build', 'codebuddy'] as const;
 
 describe('session protocol', () => {
   let dir: string;
@@ -78,7 +80,7 @@ describe('session protocol', () => {
 
   it('writes sessions:index from the agent and emits it', () => {
     const agent = fakeSocket('sa');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     const emitted: Array<[string, { sessions: SessionMeta[] }]> = [];
     d.on('sessions:index', (agentId: string, payload: { sessions: SessionMeta[] }) => {
       emitted.push([agentId, payload]);
@@ -91,53 +93,53 @@ describe('session protocol', () => {
     assert.deepEqual(emitted[0], ['agent-a', index]);
   });
 
-  it('writeIndex uses reportedIdes so an empty cursor tick can delete cursor rows', () => {
+  it('writeIndex uses reportedIdes so an empty grok-build tick can delete grok-build rows', () => {
     const agent = fakeSocket('sa');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     d.applySessionsIndex(agent, {
       sessions: [
-        sampleMeta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 'c1' } }),
+        sampleMeta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 'g1' } }),
         sampleMeta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b1' }, title: 'B' }),
       ],
     });
     d.applySessionsIndex(agent, {
       sessions: [sampleMeta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b1' }, title: 'B' })],
-      reportedIdes: ['cursor', 'codebuddy'],
+      reportedIdes: ['grok-build', 'codebuddy'],
     });
     const rows = sessions.readIndex('agent-a');
-    assert.equal(rows.some(r => r.ref.ide === 'cursor'), false);
+    assert.equal(rows.some(r => r.ref.ide === 'grok-build'), false);
     assert.equal(rows.some(r => r.ref.ide === 'codebuddy'), true);
   });
 
   it('差量防御：reportedIdes 之外的 IDE 删除行不认（旧 agent 跨 IDE 误删止血，2026-09-21）', () => {
     const agent = fakeSocket('sa');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     // Start with a dual-IDE ledger
     d.applySessionsIndex(agent, {
       sessions: [
-        sampleMeta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 'c1' } }),
+        sampleMeta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 'g1' } }),
         sampleMeta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b1' }, title: 'B' }),
       ],
     });
     const emitted: Array<[string, unknown]> = [];
     d.on('sessions:index', (agentId: string, payload: unknown) => emitted.push([agentId, payload]));
 
-    // Old-agent codebuddy delta: reports b2 and also falsely reports cursor's c1 as deleted
+    // Old-agent codebuddy delta: reports b2 and also falsely reports grok-build's g1 as deleted
     d.applySessionsIndex(agent, {
       sessions: [sampleMeta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b2' }, title: 'B2' })],
       mode: 'delta',
       removed: [
         { ide: 'codebuddy', sessionId: 'b1' },
-        { ide: 'cursor', sessionId: 'c1' },
+        { ide: 'grok-build', sessionId: 'g1' },
       ],
       reportedIdes: ['codebuddy'],
     });
 
     const rows = sessions.readIndex('agent-a');
     assert.equal(
-      rows.some(r => r.ref.ide === 'cursor' && r.ref.sessionId === 'c1'),
+      rows.some(r => r.ref.ide === 'grok-build' && r.ref.sessionId === 'g1'),
       true,
-      '声明之外的 IDE 删除不能落库（cursor 的行保住）',
+      '声明之外的 IDE 删除不能落库（grok-build 的行保住）',
     );
     assert.equal(
       rows.some(r => r.ref.ide === 'codebuddy' && r.ref.sessionId === 'b1'),
@@ -157,18 +159,18 @@ describe('session protocol', () => {
   it('handleSessionGet returns session:full from the store', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     d.applySessionsIndex(agent, { sessions: [sampleMeta()] });
     const messages: ChatElement[] = [
       { type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] },
     ];
-    d.applySessionFull(agent, { sessionId: 's1', messages });
+    d.applySessionFull(agent, { sessionId: 's1', ide: 'grok-build', messages });
 
-    d.handleSessionGet('agent-a', { sessionId: 's1' }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 's1', ide: 'grok-build' }, browser);
 
     assert.deepEqual(browser.events.find(e => e[0] === 'session:full'), [
       'session:full',
-      [{ sessionId: 's1', messages, ide: 'cursor', seq: 0 }],
+      [{ sessionId: 's1', messages, ide: 'grok-build', seq: 0 }],
     ]);
     // A DB hit still refresh-from-source once (the DB may be a stale snapshot); only once inside the cooldown
     assert.equal(agent.events.filter(e => e[0] === 'session:get').length, 1);
@@ -177,23 +179,24 @@ describe('session protocol', () => {
   it('handleSessionGet with a matching sinceSeq answers session:sync without body', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     d.applySessionsIndex(agent, { sessions: [sampleMeta()] });
     const messages: ChatElement[] = [
       { type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] },
     ];
-    d.applySessionFull(agent, { sessionId: 's1', messages, seq: 0 });
+    d.applySessionFull(agent, { sessionId: 's1', ide: 'grok-build', messages, seq: 0 });
     d.applySessionAppend(agent, {
       sessionId: 's1',
+      ide: 'grok-build',
       messages: [{ type: 'assistant', id: 'a1', flatIndex: 1, text: 'yo' }],
       seq: 1,
     });
 
-    d.handleSessionGet('agent-a', { sessionId: 's1', sinceSeq: 1 }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 's1', ide: 'grok-build', sinceSeq: 1 }, browser);
 
     assert.deepEqual(browser.events.find(e => e[0] === 'session:sync'), [
       'session:sync',
-      [{ sessionId: 's1', ide: 'cursor', seq: 1 }],
+      [{ sessionId: 's1', ide: 'grok-build', seq: 1 }],
     ]);
     assert.equal(browser.events.some(e => e[0] === 'session:full'), false);
     // sync only means "do not return the body"; the content machine is still named for a refresh (same stale-snapshot issue)
@@ -203,20 +206,22 @@ describe('session protocol', () => {
   it('handleSessionGet behind the stream seq replays a full at the stored seq', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     d.applySessionsIndex(agent, { sessions: [sampleMeta()] });
     d.applySessionFull(agent, {
       sessionId: 's1',
+      ide: 'grok-build',
       messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
       seq: 0,
     });
     d.applySessionAppend(agent, {
       sessionId: 's1',
+      ide: 'grok-build',
       messages: [{ type: 'assistant', id: 'a1', flatIndex: 1, text: 'yo' }],
       seq: 1,
     });
 
-    d.handleSessionGet('agent-a', { sessionId: 's1', sinceSeq: 0 }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 's1', ide: 'grok-build', sinceSeq: 0 }, browser);
 
     const full = browser.events.find(e => e[0] === 'session:full');
     assert.ok(full);
@@ -227,28 +232,28 @@ describe('session protocol', () => {
 
   it('applySessionSync forwards the ack to viewers', () => {
     const agent = fakeSocket('sa');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
     const seen: Array<[string, SessionSyncPayload]> = [];
     d.on('session:sync', (agentId: string, payload: SessionSyncPayload) => {
       seen.push([agentId, payload]);
     });
 
-    d.applySessionSync(agent, { sessionId: 's1', ide: 'cursor', seq: 7 });
+    d.applySessionSync(agent, { sessionId: 's1', ide: 'grok-build', seq: 7 });
 
-    assert.deepEqual(seen, [['agent-a', { sessionId: 's1', ide: 'cursor', seq: 7 }]]);
+    assert.deepEqual(seen, [['agent-a', { sessionId: 's1', ide: 'grok-build', seq: 7 }]]);
   });
 
   it('handleSessionGet miss forwards session:get to the agent', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
 
-    d.handleSessionGet('agent-a', { sessionId: 'missing' }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 'missing', ide: 'grok-build' }, browser);
 
     assert.equal(browser.events.some(e => e[0] === 'session:full'), false);
     assert.deepEqual(agent.events.find(e => e[0] === 'session:get'), [
       'session:get',
-      [{ sessionId: 'missing', ide: 'cursor' }],
+      [{ sessionId: 'missing', ide: 'grok-build' }],
     ]);
   });
 
@@ -284,38 +289,38 @@ describe('session protocol', () => {
   it('agent 报告 missing 后直回 unavailable；force 可强制点名；正文到达自动撤销', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
 
     // First request: name the agent as usual
-    d.handleSessionGet('agent-a', { sessionId: 'missing' }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 'missing', ide: 'grok-build' }, browser);
     assert.equal(agent.events.filter(e => e[0] === 'session:get').length, 1);
 
     // The agent explicitly answers "this machine does not have that session"
-    d.applySessionMissing(agent, { sessionId: 'missing', ide: 'cursor' });
+    d.applySessionMissing(agent, { sessionId: 'missing', ide: 'grok-build' });
 
     // Next time: reply unavailable directly, do not name the agent in a no-op loop
     agent.events.length = 0;
     browser.events.length = 0;
-    d.handleSessionGet('agent-a', { sessionId: 'missing' }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 'missing', ide: 'grok-build' }, browser);
     assert.equal(agent.events.filter(e => e[0] === 'session:get').length, 0, 'missing 缓存内不点名');
     assert.deepEqual(browser.events.find(e => e[0] === 'session:unavailable'), [
       'session:unavailable',
-      [{ sessionId: 'missing', ide: 'cursor' }],
+      [{ sessionId: 'missing', ide: 'grok-build' }],
     ]);
 
     // force (user manual retry): skip cache and cooldown, ask again
     agent.events.length = 0;
-    d.handleSessionGet('agent-a', { sessionId: 'missing', force: true }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 'missing', ide: 'grok-build', force: true }, browser);
     assert.equal(agent.events.filter(e => e[0] === 'session:get').length, 1, 'force 强制点名');
 
     // Body arrives → drop the missing cache; later requests return full as usual
     d.applySessionFull(agent, {
       sessionId: 'missing',
-      ide: 'cursor',
+      ide: 'grok-build',
       messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
     });
     browser.events.length = 0;
-    d.handleSessionGet('agent-a', { sessionId: 'missing' }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 'missing', ide: 'grok-build' }, browser);
     assert.equal(browser.events.some(e => e[0] === 'session:full'), true, '正文到达后恢复 full');
   });
 
@@ -329,10 +334,10 @@ describe('session protocol', () => {
     });
     const agent = fakeSocket('ga');
     const browser = fakeSocket('gb');
-    gated.register(agent, { agentId: 'agent-g', hostname: 'G' });
+    gated.register(agent, { agentId: 'agent-g', hostname: 'G', slots: [...SLOTS] });
 
     for (let i = 0; i < 5; i += 1) {
-      gated.handleSessionGet('agent-g', { sessionId: 'missing' }, browser);
+      gated.handleSessionGet('agent-g', { sessionId: 'missing', ide: 'grok-build' }, browser);
     }
     assert.equal(agent.events.filter(e => e[0] === 'session:get').length, 1, '一分钟内只点名一次');
 
@@ -342,30 +347,30 @@ describe('session protocol', () => {
 
     // After cooldown, naming resumes — waiting a minute for content is slow, not a permanent stall
     clock += 61_000;
-    gated.handleSessionGet('agent-g', { sessionId: 'missing' }, browser);
+    gated.handleSessionGet('agent-g', { sessionId: 'missing', ide: 'grok-build' }, browser);
     assert.equal(agent.events.filter(e => e[0] === 'session:get').length, 3);
   });
 
   it('handleSessionGet keeps the same sessionId isolated per ide', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
-    const cursorMessages: ChatElement[] = [
-      { type: 'human', id: 'h-cursor', flatIndex: 0, text: 'from-cursor', mentions: [] },
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
+    const grokMessages: ChatElement[] = [
+      { type: 'human', id: 'h-grok', flatIndex: 0, text: 'from-grok', mentions: [] },
     ];
     const codebuddyMessages: ChatElement[] = [
       { type: 'human', id: 'h-cb', flatIndex: 0, text: 'from-codebuddy', mentions: [] },
     ];
-    d.applySessionFull(agent, { sessionId: 's1', messages: cursorMessages, ide: 'cursor' });
+    d.applySessionFull(agent, { sessionId: 's1', messages: grokMessages, ide: 'grok-build' });
     d.applySessionFull(agent, { sessionId: 's1', messages: codebuddyMessages, ide: 'codebuddy' });
 
-    d.handleSessionGet('agent-a', { sessionId: 's1', ide: 'cursor' }, browser);
+    d.handleSessionGet('agent-a', { sessionId: 's1', ide: 'grok-build' }, browser);
     d.handleSessionGet('agent-a', { sessionId: 's1', ide: 'codebuddy' }, browser);
 
     const fulls = browser.events.filter(e => e[0] === 'session:full');
     assert.deepEqual(fulls[0], [
       'session:full',
-      [{ sessionId: 's1', messages: cursorMessages, ide: 'cursor', seq: 0 }],
+      [{ sessionId: 's1', messages: grokMessages, ide: 'grok-build', seq: 0 }],
     ]);
     assert.deepEqual(fulls[1], [
       'session:full',
@@ -376,7 +381,7 @@ describe('session protocol', () => {
   it('handleSessionGet miss forwards session:get with ide', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
 
     d.handleSessionGet('agent-a', { sessionId: 'missing', ide: 'codebuddy' }, browser);
 
@@ -390,20 +395,20 @@ describe('session protocol', () => {
   it('handleSessionGet with only tabTitle forwards to the agent', () => {
     const agent = fakeSocket('sa');
     const browser = fakeSocket('br');
-    d.register(agent, { agentId: 'agent-a', hostname: 'A' });
+    d.register(agent, { agentId: 'agent-a', hostname: 'A', slots: [...SLOTS] });
 
-    d.handleSessionGet('agent-a', { tabTitle: 'This chat', ide: 'cursor' }, browser);
+    d.handleSessionGet('agent-a', { tabTitle: 'This chat', ide: 'grok-build' }, browser);
 
     assert.equal(browser.events.some(e => e[0] === 'session:full'), false);
     assert.deepEqual(agent.events.find(e => e[0] === 'session:get'), [
       'session:get',
-      [{ tabTitle: 'This chat', ide: 'cursor' }],
+      [{ tabTitle: 'This chat', ide: 'grok-build' }],
     ]);
   });
 
   it('answers session:get with the tail page when the body is longer than a page', () => {
     const remote = fakeSocket('s-remote');
-    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
+    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', slots: [...SLOTS] });
     d.applySessionsIndex(remote, { sessions: [sampleMeta()] });
     const body: ChatElement[] = Array.from({ length: 450 }, (_, i) => ({
       type: 'assistant',
@@ -411,10 +416,10 @@ describe('session protocol', () => {
       flatIndex: i,
       text: `${i}`,
     }));
-    d.applySessionFull(remote, { sessionId: 's1', messages: body, seq: 7 });
+    d.applySessionFull(remote, { sessionId: 's1', ide: 'grok-build', messages: body, seq: 7 });
 
     const browser = fakeSocket('br');
-    d.handleSessionGet('agent-r', { sessionId: 's1', limit: 200 }, browser);
+    d.handleSessionGet('agent-r', { sessionId: 's1', ide: 'grok-build', limit: 200 }, browser);
     const page = browser.events.find(e => e[0] === 'session:full')![1][0] as SessionBodyPayload;
     assert.equal(page.isPage, true);
     assert.equal(page.hasMore, true);
@@ -426,18 +431,18 @@ describe('session protocol', () => {
 
     // The mirror is still the whole session: a previous-page request can still be answered
     browser.events.length = 0;
-    d.handleSessionGet('agent-r', { sessionId: 's1', limit: 200, before: 250 }, browser);
+    d.handleSessionGet('agent-r', { sessionId: 's1', ide: 'grok-build', limit: 200, before: 250 }, browser);
     const prev = browser.events.find(e => e[0] === 'session:full')![1][0] as SessionBodyPayload;
     assert.equal(prev.isPage, true);
     assert.equal(prev.before, 250);
     assert.equal(prev.messages[0].id, 'a51');
     assert.equal(prev.messages[prev.messages.length - 1].id, 'a250');
     assert.equal(prev.nextBefore, 51);
-    assert.equal(sessions.readSession('agent-r', 's1', 'cursor')?.length, 450, '库里一行不少');
+    assert.equal(sessions.readSession('agent-r', 's1', 'grok-build')?.length, 450, '库里一行不少');
 
     // The first page of the session: hasMore=false but it is still a page; must not treat it as an authoritative full and wipe the tail
     browser.events.length = 0;
-    d.handleSessionGet('agent-r', { sessionId: 's1', limit: 200, before: 51 }, browser);
+    d.handleSessionGet('agent-r', { sessionId: 's1', ide: 'grok-build', limit: 200, before: 51 }, browser);
     const first = browser.events.find(e => e[0] === 'session:full')![1][0] as SessionBodyPayload;
     assert.equal(first.isPage, true, '有 before 即使 !hasMore 也是页');
     assert.equal(first.hasMore, false);
@@ -447,27 +452,28 @@ describe('session protocol', () => {
 
   it('points the content machine at the mirror seq so it can answer with a patch', () => {
     const remote = fakeSocket('s-remote');
-    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
+    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', slots: [...SLOTS] });
     d.applySessionsIndex(remote, { sessions: [sampleMeta()] });
     d.applySessionFull(remote, {
       sessionId: 's1',
+      ide: 'grok-build',
       messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
       seq: 4,
     });
     remote.events.length = 0;
 
     const browser = fakeSocket('br');
-    d.handleSessionGet('agent-r', { sessionId: 's1' }, browser);
+    d.handleSessionGet('agent-r', { sessionId: 's1', ide: 'grok-build' }, browser);
 
     assert.deepEqual(remote.events.find(e => e[0] === 'session:get'), [
       'session:get',
-      [{ sessionId: 's1', ide: 'cursor', sinceSeq: 4 }],
+      [{ sessionId: 's1', ide: 'grok-build', sinceSeq: 4 }],
     ]);
   });
 
   it('slices the agent full before viewers see it, and keeps the mirror whole', () => {
     const remote = fakeSocket('s-remote');
-    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
+    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', slots: [...SLOTS] });
     const relayed: Array<[string, SessionBodyPayload]> = [];
     d.on('session:full', (agentId: string, payload: SessionBodyPayload) => relayed.push([agentId, payload]));
     const body: ChatElement[] = Array.from({ length: 450 }, (_, i) => ({
@@ -477,9 +483,9 @@ describe('session protocol', () => {
       text: `${i}`,
     }));
 
-    d.applySessionFull(remote, { sessionId: 's1', messages: body, seq: 3 });
+    d.applySessionFull(remote, { sessionId: 's1', ide: 'grok-build', messages: body, seq: 3 });
 
-    assert.equal(sessions.readSession('agent-r', 's1', 'cursor')?.length, 450, '镜像整份');
+    assert.equal(sessions.readSession('agent-r', 's1', 'grok-build')?.length, 450, '镜像整份');
     const payload = relayed[0][1];
     assert.equal(payload.isPage, true);
     assert.equal(payload.hasMore, true);
@@ -492,11 +498,12 @@ describe('session protocol', () => {
 
   it('short bodies still relay as an authoritative full', () => {
     const remote = fakeSocket('s-remote');
-    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
+    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', slots: [...SLOTS] });
     const relayed: Array<[string, SessionBodyPayload]> = [];
     d.on('session:full', (agentId: string, payload: SessionBodyPayload) => relayed.push([agentId, payload]));
     d.applySessionFull(remote, {
       sessionId: 's1',
+      ide: 'grok-build',
       messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
     });
     assert.equal(relayed[0][1].isPage, undefined);
@@ -505,10 +512,11 @@ describe('session protocol', () => {
 
   it('applySessionPatch upserts the delta, advances the seq, and relays it', () => {
     const remote = fakeSocket('s-remote');
-    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
+    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', slots: [...SLOTS] });
     d.applySessionsIndex(remote, { sessions: [sampleMeta()] });
     d.applySessionFull(remote, {
       sessionId: 's1',
+      ide: 'grok-build',
       messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
       seq: 0,
     });
@@ -519,15 +527,16 @@ describe('session protocol', () => {
 
     d.applySessionPatch(remote, {
       sessionId: 's1',
+      ide: 'grok-build',
       seq: 2,
       messages: [{ type: 'assistant', id: 'a1', flatIndex: 1, text: 'yo' }],
     });
 
-    assert.equal(sessions.readSessionSeq('agent-r', 's1', 'cursor'), 2);
-    assert.equal(sessions.readSession('agent-r', 's1', 'cursor')?.length, 2, '第一页还在，delta 接在后面');
+    assert.equal(sessions.readSessionSeq('agent-r', 's1', 'grok-build'), 2);
+    assert.equal(sessions.readSession('agent-r', 's1', 'grok-build')?.length, 2, '第一页还在，delta 接在后面');
     assert.deepEqual(seen, [['agent-r', {
       sessionId: 's1',
-      ide: 'cursor',
+      ide: 'grok-build',
       seq: 2,
       messages: [{ type: 'assistant', id: 'a1', flatIndex: 1, text: 'yo' }],
     }]]);
@@ -540,8 +549,8 @@ describe('session protocol', () => {
       text: `${i}`,
     }));
     seen.length = 0;
-    d.applySessionPatch(remote, { sessionId: 's1', seq: 3, messages: big });
-    assert.equal(sessions.readSession('agent-r', 's1', 'cursor')?.length, 452, '镜像吃整份（h1 + a1 + 450）');
+    d.applySessionPatch(remote, { sessionId: 's1', ide: 'grok-build', seq: 3, messages: big });
+    assert.equal(sessions.readSession('agent-r', 's1', 'grok-build')?.length, 452, '镜像吃整份（h1 + a1 + 450）');
     const relayed = seen[0][1] as { messages: ChatElement[]; isPage?: boolean; nextBefore?: number };
     assert.equal(relayed.isPage, true);
     assert.equal(relayed.messages.length, 200);
@@ -550,22 +559,23 @@ describe('session protocol', () => {
 
   it('drops a patch when the mirror has no baseline and asks for a full instead', () => {
     const remote = fakeSocket('s-remote');
-    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
+    d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', slots: [...SLOTS] });
     remote.events.length = 0;
     const seen: unknown[] = [];
     d.on('session:patch', (_agentId: string, payload: unknown) => seen.push(payload));
 
     d.applySessionPatch(remote, {
       sessionId: 'ghost',
+      ide: 'grok-build',
       seq: 5,
       messages: [{ type: 'assistant', id: 'a1', flatIndex: 0, text: 'x' }],
     });
 
     assert.equal(seen.length, 0, '没有基线，patch 落不了库也不许转发');
-    assert.equal(sessions.readSession('agent-r', 'ghost', 'cursor')?.length ?? 0, 0);
+    assert.equal(sessions.readSession('agent-r', 'ghost', 'grok-build')?.length ?? 0, 0);
     assert.deepEqual(remote.events.find(e => e[0] === 'session:get'), [
       'session:get',
-      [{ sessionId: 'ghost', ide: 'cursor' }],
+      [{ sessionId: 'ghost', ide: 'grok-build' }],
     ]);
   });
 });

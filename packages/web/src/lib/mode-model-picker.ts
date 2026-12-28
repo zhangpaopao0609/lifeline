@@ -8,7 +8,7 @@ import type {
   ModeOption,
   PermissionCommandId,
 } from '../net/protocol';
-import { isPermissionCommandId, PERMISSION_INHERIT } from '../net/protocol';
+import { isLocalApiIde, isPermissionCommandId, PERMISSION_INHERIT } from '../net/protocol';
 
 export interface PickerVisibility {
   showMode: boolean;
@@ -20,7 +20,7 @@ export interface PickerVisibility {
 export const MODEL_OPTIONS_CACHE_TTL_MS = 60_000;
 
 /**
- * Antigravity Hub does not expose Cursor-style Mode or (yet) model/permission controls;
+ * Local-API IDEs (Antigravity Hub, Grok Build) vary in which controls they expose;
  * `emptyCursorState()` seeds `mode.current = 'agent'` and `model.current = 'Auto'` with
  * empty `mode.available` and `model.currentId`, so gate each pill on real capability data.
  */
@@ -29,7 +29,7 @@ export function pickerVisibility(
   state: Pick<CursorState, 'mode' | 'permission' | 'model'>,
 ): PickerVisibility {
   const showPermission = Boolean(state.permission);
-  if (selectedIde !== 'antigravity') {
+  if (!isLocalApiIde(selectedIde)) {
     return { showMode: true, showPermission, showModel: true };
   }
   return {

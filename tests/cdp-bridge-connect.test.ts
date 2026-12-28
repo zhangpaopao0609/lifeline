@@ -7,12 +7,12 @@ import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import { CDPBridge } from '../packages/agent/src/cdp/bridge.js';
 
-const workbench = 'vscode-file://vscode-app/Applications/Cursor.app/workbench.html';
-const CDP_URL = 'http://127.0.0.1:9222';
+const workbench = 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/workbench.html';
+const CDP_URL = 'http://127.0.0.1:9223';
 
 function dummyConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   return {
-    cdpUrl: 'http://127.0.0.1:9222',
+    cdpUrl: 'http://127.0.0.1:9223',
     codebuddyCdpUrl: 'http://127.0.0.1:9223',
     serverPort: 3000,
     serverHost: '127.0.0.1',
@@ -25,7 +25,6 @@ function dummyConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
     mode: 'local',
     remoteUrl: '',
     agentToken: '',
-    agentsWindow: true,
     ...overrides,
   };
 }
@@ -56,7 +55,7 @@ function pageTarget() {
     type: 'page',
     title: 'demo-repo',
     url: workbench,
-    webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/home',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/home',
   };
 }
 
@@ -64,7 +63,7 @@ function probeOk(target = pageTarget()): ProbeResult {
   return {
     kind: 'ok',
     cdpUrl: CDP_URL,
-    port: 9222,
+    port: 9223,
     detail: '1 workbench',
     target,
     at: Date.now(),
@@ -75,7 +74,7 @@ function probeFail(kind: CdpIssueKind, extra: Partial<ProbeResult> = {}): ProbeR
   return {
     kind,
     cdpUrl: CDP_URL,
-    port: 9222,
+    port: 9223,
     detail: extra.detail ?? kind,
     at: Date.now(),
     ...extra,
@@ -435,21 +434,24 @@ describe('CDPBridge.connect', () => {
     bridge.on('issue', () => {});
     bridge.on('error', () => {});
 
-    await bridge.connect(); // Not relaunched yet → 0
-    assert.deepEqual(ports, [0]);
+    try {
+      await bridge.connect(); // Not relaunched yet → 0
+      assert.deepEqual(ports, [0]);
 
-    await bridge.connect(); // mtime unchanged → latch → configured port
-    assert.deepEqual(ports, [0, 9222]);
+      await bridge.connect(); // mtime unchanged → latch → configured port
+      assert.deepEqual(ports, [0, 9223]);
 
-    hasPortFile = true; // The IDE finally wrote the file and we adopted it
-    mtime = 222;
-    await bridge.connect();
-    assert.deepEqual(ports, [0, 9222, 0], '采纳到文件端口 = 位置没问题 → 闩被清掉，回到 0');
-
-    // **Must tear down**: this last connect ended as no-listener → a 500ms auto-reconnect timer is armed.
-    // Without teardown it spins forever (relaunch → probe still no-listener → relaunch again…),
-    // and node:test waits for this file's process to exit → the whole `npm test` never returns.
-    await bridge.disconnect();
+      hasPortFile = true; // The IDE finally wrote the file and we adopted it
+      mtime = 222;
+      await bridge.connect();
+      assert.deepEqual(ports, [0, 9223, 0], '采纳到文件端口 = 位置没问题 → 闩被清掉，回到 0');
+    }
+    finally {
+      // **Must tear down**: this last connect ended as no-listener → a 500ms auto-reconnect timer is armed.
+      // Without teardown it spins forever (relaunch → probe still no-listener → relaunch again…),
+      // and node:test waits for this file's process to exit → the whole `npm test` never returns.
+      await bridge.disconnect();
+    }
   });
 
   it('switches to the configured port when the file never moves after a relaunch', async () => {
@@ -473,7 +475,7 @@ describe('CDPBridge.connect', () => {
     await bridge.disconnect();
 
     // First time cannot tell (not relaunched yet) → 0; second time sees "file unchanged after relaunch" → switch to the configured port.
-    assert.deepEqual(ports, [0, 9222, 9222]);
+    assert.deepEqual(ports, [0, 9223, 9223]);
   });
 
   it('reports and keeps trying when the IDE is running but its CDP port is closed', async () => {
@@ -533,30 +535,23 @@ describe('CDPBridge.refreshWindows', () => {
     return [
       pageTarget(),
       {
-        id: 'agents',
-        type: 'page',
-        title: 'Cursor Agents',
-        url: workbench,
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/agents',
-      },
-      {
         id: 'agentmanager',
         type: 'page',
         title: agentManagerUrl,
         url: agentManagerUrl,
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/agentmanager',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/agentmanager',
       },
       {
         id: 'cb',
         type: 'page',
         title: 'demo-app',
         url: workbench,
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/cb',
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/cb',
       },
     ];
   }
 
-  it('includes the Cursor Agents window as kind=agents, keeps CodeBuddy agentManager out', async () => {
+  it('includes project workbench windows and keeps CodeBuddy agentManager out', async () => {
     const bridge = new CDPBridge(dummyConfig(), {
       relauncher: { maybeRelaunch: async () => 'skipped-cooldown' },
       fetchTargets: async () => targets(),
@@ -565,22 +560,8 @@ describe('CDPBridge.refreshWindows', () => {
 
     const windows = await bridge.refreshWindows();
 
-    // Project window + Agents window (CodeBuddy's agentManager still does not count as a window)
-    assert.deepEqual(windows.map(w => w.id), ['home', 'agents', 'cb']);
-    assert.deepEqual(windows.map(w => w.kind ?? 'project'), ['project', 'agents', 'project']);
-    assert.deepEqual(windows.map(w => w.title), ['demo-repo', 'Agents', 'demo-app']);
-    assert.equal(windows[1].wsUrl, 'ws://127.0.0.1:9222/devtools/page/agents');
-  });
-
-  it('drops the Agents window when AGENTS_WINDOW=0', async () => {
-    const bridge = new CDPBridge(dummyConfig({ agentsWindow: false }), {
-      relauncher: { maybeRelaunch: async () => 'skipped-cooldown' },
-      fetchTargets: async () => targets(),
-      createClient: () => new FakeCdpClient() as unknown as CdpClient,
-    });
-
-    const windows = await bridge.refreshWindows();
-
     assert.deepEqual(windows.map(w => w.id), ['home', 'cb']);
+    assert.deepEqual(windows.map(w => w.kind ?? 'project'), ['project', 'project']);
+    assert.deepEqual(windows.map(w => w.title), ['demo-repo', 'demo-app']);
   });
 });

@@ -61,7 +61,7 @@ describe('slots capability gate', () => {
 
   it('refuses a command for a slot the agent never reported', () => {
     const agent = fakeSocket('agent');
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['cursor', 'codebuddy'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
     const reply = fakeSocket('web');
 
     d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c1', ide: 'vscode', text: 'hi' }, reply);
@@ -70,30 +70,42 @@ describe('slots capability gate', () => {
     assert.equal(agent.events.filter(([event]) => event.startsWith('command:')).length, 0, '不能发给 agent');
   });
 
-  it('forwards an ide-less IDE command with an explicit cursor target', () => {
+  it('refuses an ide-less IDE command with ide-agent-incompatible', () => {
     const agent = fakeSocket('agent');
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['cursor', 'codebuddy'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
     const reply = fakeSocket('web');
 
     d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c2', text: 'hi' }, reply);
 
-    const forwarded = firstArg<{ ide?: string }>(agent.events, 'command:send_message');
-    assert.equal(forwarded?.ide, 'cursor', '缺省必须补成显式 cursor，不能让 agent 的 parseIde 决定目标');
+    assert.equal(firstArg<{ errorCode?: string }>(reply.events, 'command:result')?.errorCode, 'ide-agent-incompatible');
+    assert.equal(agent.events.filter(([event]) => event.startsWith('command:')).length, 0);
   });
 
-  it('treats an agent that predates the declaration as cursor + codebuddy', () => {
+  it('treats an agent that predates the declaration as codebuddy only', () => {
     const agent = fakeSocket('agent');
     d.register(agent, { agentId: 'm1', hostname: 'h' });
     const reply = fakeSocket('web');
 
     d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c3', ide: 'vscode', text: 'hi' }, reply);
+    d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c4', ide: 'grok-build', text: 'hi' }, reply);
+    d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c4-cursor', ide: 'cursor' as never, text: 'hi' }, reply);
+    d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c5', ide: 'codebuddy', text: 'hi' }, reply);
 
-    assert.equal(firstArg<{ errorCode?: string }>(reply.events, 'command:result')?.errorCode, 'ide-agent-incompatible');
+    const results = reply.events
+      .filter(([event]) => event === 'command:result')
+      .map(([, args]) => args[0] as { commandId: string; errorCode?: string });
+    assert.deepEqual(results.map(r => [r.commandId, r.errorCode]), [
+      ['c3', 'ide-agent-incompatible'],
+      ['c4', 'ide-agent-incompatible'],
+      ['c4-cursor', 'invalid-payload'],
+    ]);
+    assert.equal(firstArg<{ commandId?: string; ide?: string }>(agent.events, 'command:send_message')?.commandId, 'c5');
+    assert.equal(firstArg<{ commandId?: string; ide?: string }>(agent.events, 'command:send_message')?.ide, 'codebuddy');
   });
 
   it('closes session:get when the receiving agent lacks the slot', () => {
     const agent = fakeSocket('agent');
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['cursor', 'codebuddy'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
 
     // `session:patch` without a baseline asks the same machine for a full body.
     d.applySessionPatch(agent, { sessionId: 's1', messages: [], seq: 1, ide: 'vscode' });
@@ -105,7 +117,7 @@ describe('slots capability gate', () => {
   // leaves the page on a skeleton forever.
   it('answers session:unavailable when the receiving agent cannot serve the slot', () => {
     const agent = fakeSocket('agent');
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['cursor', 'codebuddy'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
     const reply = fakeSocket('web');
 
     d.handleSessionGet('m1', { sessionId: 's1', ide: 'vscode' }, reply);
@@ -116,7 +128,7 @@ describe('slots capability gate', () => {
 
   it('emits session:get when the agent does report the slot', () => {
     const agent = fakeSocket('agent');
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['cursor', 'codebuddy', 'vscode'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy', 'vscode'] });
 
     d.applySessionPatch(agent, { sessionId: 's1', messages: [], seq: 1, ide: 'vscode' });
 

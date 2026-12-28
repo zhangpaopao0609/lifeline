@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { hubInstalled } from '../packages/agent/src/drivers/antigravity/driver.js';
 import { isCodeBuddyInsidersPresent } from '../packages/agent/src/drivers/codebuddy/driver.js';
+import { grokBuildInstalled } from '../packages/agent/src/drivers/grok-build/discovery.js';
 import {
   allDrivers,
   cdpDrivers,
@@ -33,8 +34,8 @@ function hubDriver(kind: IdeKind): HubApiIdeDriver {
   return driver;
 }
 
-function configWith(cdpUrl: string, codebuddyCdpUrl: string, vscodeCdpUrl: string) {
-  return { cdpUrl, codebuddyCdpUrl, vscodeCdpUrl } as Parameters<CdpIdeDriver['cdpUrlOf']>[0];
+function configWith(codebuddyCdpUrl: string, codebuddyInsidersCdpUrl: string, vscodeCdpUrl: string) {
+  return { codebuddyCdpUrl, codebuddyInsidersCdpUrl, vscodeCdpUrl } as Parameters<CdpIdeDriver['cdpUrlOf']>[0];
 }
 
 describe('drivers registry', () => {
@@ -70,11 +71,90 @@ describe('drivers registry', () => {
     const cdp = cdpDrivers(all);
     assert.ok(cdp.length < all.length);
     assert.ok(cdp.every(({ driver }) => driver.transport !== 'hub-api'));
-    assert.ok(cdp.some(({ kind }) => kind === 'cursor'));
+    assert.deepEqual(cdp.map(({ kind }) => kind), ['codebuddy', 'codebuddy-insiders', 'vscode']);
     assert.ok(!cdp.some(({ kind }) => kind === 'antigravity'));
+    assert.ok(!cdp.some(({ kind }) => kind === 'grok-build'));
     // `routableSlots()` reads `drivers`, not `cdpSlots`: the hub must stay
     // routable once its gate opens even though it never enters the CDP lifecycle.
     assert.ok(all.some(({ kind }) => kind === 'antigravity'));
+    assert.ok(all.some(({ kind }) => kind === 'grok-build'));
+  });
+
+  it('registers grok-build as a hub-api driver gated on grokBuildInstalled', () => {
+    const driver = hubDriver('grok-build');
+    assert.equal(driver.kind, 'grok-build');
+    assert.equal(driver.transport, 'hub-api');
+    assert.equal(driver.isEnabled?.(), grokBuildInstalled());
+    assert.equal(driver.hasContent?.(), grokBuildInstalled());
+    assert.equal(typeof driver.hasLiveApp, 'function');
+    assert.equal(typeof driver.openDiskAdapter, 'function');
+    assert.equal(typeof driver.createSlot, 'function');
+    assert.deepEqual(driver.capabilities, { getPlanFull: false });
+  });
+
+  it('opens the grok-build slot for registration/content exactly when installed and never leaks into CDP', () => {
+    const installed = grokBuildInstalled();
+    assert.equal(registeredDrivers().some(({ kind }) => kind === 'grok-build'), installed);
+    assert.equal(contentDrivers().some(({ kind }) => kind === 'grok-build'), installed);
+    assert.equal(cdpDrivers(registeredDrivers()).some(({ kind }) => kind === 'grok-build'), false);
+  });
+
+  it('the grok-build driver exposes no CDP fields', () => {
+    const driver = hubDriver('grok-build');
+    for (const field of [
+      'cdpUrlOf',
+      'portCandidates',
+      'argvPaths',
+      'bridgeOptions',
+      'windowMonitor',
+      'createExtractor',
+      'createExecutor',
+      'attachLive',
+      'detachLive',
+      'waitUntilReady',
+    ])
+      assert.equal(field in driver, false, field);
+  });
+
+  it('grok-build hasLiveApp checks Grok Build.app on macOS, Grok Build.exe (never Cursor.exe) on Windows, and stays false on Linux without LIFELINE_LINUX_CDP=1', () => {
+    const driver = hubDriver('grok-build');
+    assert.equal(
+      driver.hasLiveApp(p => p === '/Applications/Grok Build.app', '/Users/x', 'darwin', {}),
+      true,
+    );
+    assert.equal(
+      driver.hasLiveApp(
+        p => p === join('/Users/x', 'Applications', 'Grok Build.app'),
+        '/Users/x',
+        'darwin',
+        {},
+      ),
+      true,
+    );
+    assert.equal(
+      driver.hasLiveApp(p => p === '/Applications/Cursor.app', '/Users/x', 'darwin', {}),
+      false,
+    );
+    const winEnv = { LOCALAPPDATA: 'C:\\u\\AppData\\Local' };
+    assert.equal(
+      driver.hasLiveApp(
+        p => p === 'C:\\u\\AppData\\Local\\Programs\\Grok Build\\Grok Build.exe',
+        'C:\\u',
+        'win32',
+        winEnv,
+      ),
+      true,
+    );
+    assert.equal(
+      driver.hasLiveApp(
+        p => p === 'C:\\u\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
+        'C:\\u',
+        'win32',
+        winEnv,
+      ),
+      false,
+    );
+    assert.equal(driver.hasLiveApp(() => true, '/home/x', 'linux', {}), false);
   });
 
   it('the hub driver exposes no CDP fields', () => {
@@ -136,9 +216,9 @@ describe('drivers registry', () => {
   });
 
   it('maps each kind to its configured CDP URL field', () => {
-    const config = configWith('http://127.0.0.1:9222', 'http://127.0.0.1:9223', 'http://127.0.0.1:9225');
-    assert.equal(cdpDriver('cursor').cdpUrlOf(config), 'http://127.0.0.1:9222');
+    const config = configWith('http://127.0.0.1:9223', 'http://127.0.0.1:9226', 'http://127.0.0.1:9225');
     assert.equal(cdpDriver('codebuddy').cdpUrlOf(config), 'http://127.0.0.1:9223');
+    assert.equal(cdpDriver('codebuddy-insiders').cdpUrlOf(config), 'http://127.0.0.1:9226');
     assert.equal(cdpDriver('vscode').cdpUrlOf(config), 'http://127.0.0.1:9225');
   });
 
@@ -156,19 +236,14 @@ describe('drivers registry', () => {
     }
   });
 
-  it('bridgeOptions: codebuddy carries suffixes + app names + relauncher + quietWake; cursor wires quietWake only', () => {
-    const cb = cdpDriver('codebuddy').bridgeOptions();
-    assert.ok((cb.titleSuffixes ?? []).length > 0);
-    assert.ok((cb.appNames ?? []).length > 0);
-    assert.ok(cb.relauncher !== undefined);
-    assert.equal(typeof cb.quietWake?.isRunning, 'function');
-
-    const cur = cdpDriver('cursor').bridgeOptions();
-    // cursor 仍走 CDPBridge 默认 relauncher，但静默唤醒必须接进程探针
-    assert.equal(cur.titleSuffixes, undefined);
-    assert.equal(cur.appNames, undefined);
-    assert.equal(cur.relauncher, undefined);
-    assert.equal(typeof cur.quietWake?.isRunning, 'function');
+  it('bridgeOptions: CDP drivers carry suffixes, app names, relauncher, and quietWake', () => {
+    for (const kind of ['codebuddy', 'codebuddy-insiders', 'vscode'] as const) {
+      const opts = cdpDriver(kind).bridgeOptions();
+      assert.ok((opts.titleSuffixes ?? []).length > 0, kind);
+      assert.ok((opts.appNames ?? []).length > 0, kind);
+      assert.ok(opts.relauncher !== undefined, kind);
+      assert.equal(typeof opts.quietWake?.isRunning, 'function', kind);
+    }
   });
 
   it('hasLiveApp is a function on every driver; CDP hooks only on CDP drivers', () => {

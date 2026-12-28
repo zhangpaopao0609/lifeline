@@ -159,32 +159,32 @@ describe('SessionIndexReporter', () => {
   });
 
   it('双 IDE 并存：一个 IDE 的 tick 不能把另一个 IDE 的上报当删除（2026-09-21 线上实测 codebuddy: +572 -1007）', () => {
-    const cursor = new FakeSource('cursor');
-    cursor.heads = [meta('c1', 'C1', 10, 'cursor'), meta('c2', 'C2', 20, 'cursor')];
+    const grok = new FakeSource('grok-build');
+    grok.heads = [meta('g1', 'G1', 10, 'grok-build'), meta('g2', 'G2', 20, 'grok-build')];
     const codebuddy = new FakeSource('codebuddy');
     codebuddy.heads = [meta('b1', 'B1', 30)];
     const sent: SessionsIndexDelta[] = [];
     const reporter = new SessionIndexReporter({
-      sources: [cursor, codebuddy],
+      sources: [grok, codebuddy],
       send: payload => sent.push(payload),
       intervalMs: 999_999,
     });
 
     reporter.tick();
     assert.equal(sent.length, 2, '两个源各报一次');
-    assert.deepEqual(sent[0].sessions.map(s => s.ref.sessionId), ['c1', 'c2']);
+    assert.deepEqual(sent[0].sessions.map(s => s.ref.sessionId), ['g1', 'g2']);
     assert.deepEqual(sent[0].removed, []);
-    // Critical: this codebuddy round must not treat cursor's just-reported c1/c2 as deletions
+    // Critical: this codebuddy round must not treat grok-build's just-reported g1/g2 as deletions
     assert.deepEqual(sent[1].sessions.map(s => s.ref.sessionId), ['b1']);
     assert.deepEqual(sent[1].removed, [], '别的 IDE 的账不归这轮管');
 
-    // The reverse also holds: cursor's next round must not delete codebuddy's b1
-    cursor.signal = 2;
-    cursor.heads = [meta('c1', 'C1', 10, 'cursor')];
+    // The reverse also holds: grok-build's next round must not delete codebuddy's b1
+    grok.signal = 2;
+    grok.heads = [meta('g1', 'G1', 10, 'grok-build')];
     reporter.tick();
     const last = sent[sent.length - 1];
-    assert.equal(last.reportedIdes[0], 'cursor');
-    assert.deepEqual(last.removed, [{ ide: 'cursor', sessionId: 'c2' }], '只删自己 IDE 的 c2');
+    assert.equal(last.reportedIdes[0], 'grok-build');
+    assert.deepEqual(last.removed, [{ ide: 'grok-build', sessionId: 'g2' }], '只删自己 IDE 的 g2');
     reporter.stop();
   });
 });

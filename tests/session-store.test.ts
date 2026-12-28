@@ -5,11 +5,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { AgentDirectory } from '../packages/server/src/agent-hub.js';
+import { IdentityStore } from '../packages/server/src/identity-store.js';
 import { SessionStore } from '../packages/server/src/session-store.js';
 
 function meta(agentExtra: Partial<SessionMeta> = {}): SessionMeta {
   return {
-    ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's1' },
+    ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's1' },
     title: 'T',
     createdAt: 1,
     lastUpdatedAt: 2,
@@ -37,7 +39,7 @@ describe('SessionStore', () => {
     store.writeIndex('agent-a', [
       meta({ lastUpdatedAt: undefined as unknown as number, createdAt: 9 }),
       meta({
-        ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's2' },
+        ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's2' },
         lastUpdatedAt: null as unknown as number,
         createdAt: null as unknown as number,
       }),
@@ -54,8 +56,8 @@ describe('SessionStore', () => {
     const messages: ChatElement[] = [
       { type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] },
     ];
-    store.writeSession('agent-a', 's1', messages, 'cursor');
-    assert.equal(store.readSession('agent-a', 's1', 'cursor')?.[0].id, 'h1');
+    store.writeSession('agent-a', 's1', messages, 'grok-build');
+    assert.equal(store.readSession('agent-a', 's1', 'grok-build')?.[0].id, 'h1');
   });
 
   it('keeps two machines with the same session_id apart', () => {
@@ -63,12 +65,12 @@ describe('SessionStore', () => {
     store.writeIndex('agent-b', [meta({ title: 'Other' })]);
     store.writeSession('agent-a', 's1', [
       { type: 'human', id: 'h1', flatIndex: 0, text: 'a', mentions: [] },
-    ], 'cursor');
+    ], 'grok-build');
     store.writeSession('agent-b', 's1', [
       { type: 'human', id: 'h1', flatIndex: 0, text: 'b', mentions: [] },
-    ], 'cursor');
-    assert.equal((store.readSession('agent-a', 's1', 'cursor')?.[0] as { text: string }).text, 'a');
-    assert.equal((store.readSession('agent-b', 's1', 'cursor')?.[0] as { text: string }).text, 'b');
+    ], 'grok-build');
+    assert.equal((store.readSession('agent-a', 's1', 'grok-build')?.[0] as { text: string }).text, 'a');
+    assert.equal((store.readSession('agent-b', 's1', 'grok-build')?.[0] as { text: string }).text, 'b');
     assert.equal(store.readIndex('agent-a')[0].title, 'T');
     assert.equal(store.readIndex('agent-b')[0].title, 'Other');
   });
@@ -76,7 +78,7 @@ describe('SessionStore', () => {
   it('append overlays by id and strips actions', () => {
     store.writeSession('agent-a', 's1', [
       { type: 'tool', id: 't1', flatIndex: 0, toolCallId: 'c1', status: 'loading', action: 'Read', details: '' },
-    ], 'cursor');
+    ], 'grok-build');
     const merged = store.appendSession('agent-a', 's1', [
       {
         type: 'tool',
@@ -88,7 +90,7 @@ describe('SessionStore', () => {
         details: '',
         actions: [{ label: 'Run', type: 'run', selectorPath: 'secret' }],
       } as ChatElement,
-    ], 'cursor');
+    ], 'grok-build');
     const tool = merged[0] as { status: string; actions?: unknown };
     assert.equal(tool.status, 'completed');
     assert.equal(tool.actions, undefined);
@@ -98,30 +100,30 @@ describe('SessionStore', () => {
     const human = (id: string, flatIndex: number, text = id): ChatElement =>
       ({ type: 'human', id, flatIndex, text, mentions: [] });
     const seed = (n: number): void => {
-      store.writeSession('agent-a', 's1', Array.from({ length: n }, (_, i) => human(`old${i}`, i)), 'cursor', 0);
+      store.writeSession('agent-a', 's1', Array.from({ length: n }, (_, i) => human(`old${i}`, i)), 'grok-build', 0);
     };
-    const order = (): string[] => (store.readSession('agent-a', 's1', 'cursor') ?? []).map(m => m.id);
+    const order = (): string[] => (store.readSession('agent-a', 's1', 'grok-build') ?? []).map(m => m.id);
 
     it('an agent numbering from 0 again lands after the held rows, not in the middle (2026-09-30)', () => {
       seed(5);
-      const stored = store.appendMessages('agent-a', 's1', [human('new0', 0), human('new1', 1)], 'cursor', 1);
+      const stored = store.appendMessages('agent-a', 's1', [human('new0', 0), human('new1', 1)], 'grok-build', 1);
       assert.deepEqual(stored.map(m => m.flatIndex), [5, 6]);
       assert.deepEqual(order(), ['old0', 'old1', 'old2', 'old3', 'old4', 'new0', 'new1']);
       // The payload carries the corrected number too — that is what watchers and the page reader see.
-      assert.equal((store.readSession('agent-a', 's1', 'cursor')?.[5] as ChatElement).flatIndex, 5);
+      assert.equal((store.readSession('agent-a', 's1', 'grok-build')?.[5] as ChatElement).flatIndex, 5);
     });
 
     it('a streamed update re-sent with a stale number keeps the slot it was given', () => {
       seed(3);
-      store.appendMessages('agent-a', 's1', [human('new0', 0, 'part')], 'cursor', 1);
-      store.appendMessages('agent-a', 's1', [human('new0', 0, 'part+more')], 'cursor', 2);
+      store.appendMessages('agent-a', 's1', [human('new0', 0, 'part')], 'grok-build', 1);
+      store.appendMessages('agent-a', 's1', [human('new0', 0, 'part+more')], 'grok-build', 2);
       assert.deepEqual(order(), ['old0', 'old1', 'old2', 'new0']);
-      assert.equal((store.readSession('agent-a', 's1', 'cursor')?.[3] as { text: string }).text, 'part+more');
+      assert.equal((store.readSession('agent-a', 's1', 'grok-build')?.[3] as { text: string }).text, 'part+more');
     });
 
     it('a correctly numbered append is written exactly as sent', () => {
       seed(3);
-      const stored = store.appendMessages('agent-a', 's1', [human('new0', 3), human('new1', 4)], 'cursor', 1);
+      const stored = store.appendMessages('agent-a', 's1', [human('new0', 3), human('new1', 4)], 'grok-build', 1);
       assert.deepEqual(stored.map(m => m.flatIndex), [3, 4]);
       assert.deepEqual(order(), ['old0', 'old1', 'old2', 'new0', 'new1']);
     });
@@ -130,14 +132,14 @@ describe('SessionStore', () => {
       seed(3);
       // An earlier message shows up late: it takes slot 1 and everything after it moves down by one.
       const projection = [human('old0', 0), human('mid', 1), human('old1', 2), human('old2', 3)];
-      const stored = store.appendMessages('agent-a', 's1', projection, 'cursor', 1);
+      const stored = store.appendMessages('agent-a', 's1', projection, 'grok-build', 1);
       assert.deepEqual(stored.map(m => m.flatIndex), [0, 1, 2, 3]);
       assert.deepEqual(order(), ['old0', 'mid', 'old1', 'old2']);
     });
 
     it('duplicates inside one batch do not stack on the same slot', () => {
       seed(2);
-      const stored = store.appendMessages('agent-a', 's1', [human('n0', 7), human('n1', 7)], 'cursor', 1);
+      const stored = store.appendMessages('agent-a', 's1', [human('n0', 7), human('n1', 7)], 'grok-build', 1);
       assert.deepEqual(stored.map(m => m.flatIndex), [7, 8]);
       assert.deepEqual(order(), ['old0', 'old1', 'n0', 'n1']);
     });
@@ -149,67 +151,67 @@ describe('SessionStore', () => {
       'agent-a',
       's1',
       [{ type: 'human', id: 'h1', flatIndex: 0, text: 'hi', mentions: [] }],
-      'cursor',
+      'grok-build',
       0,
     );
-    assert.equal(store.readSessionSeq('agent-a', 's1', 'cursor'), 0);
-    store.appendSession('agent-a', 's1', [appendMessage], 'cursor', 1);
-    assert.equal(store.readSessionSeq('agent-a', 's1', 'cursor'), 1);
+    assert.equal(store.readSessionSeq('agent-a', 's1', 'grok-build'), 0);
+    store.appendSession('agent-a', 's1', [appendMessage], 'grok-build', 1);
+    assert.equal(store.readSessionSeq('agent-a', 's1', 'grok-build'), 1);
     // append without seq (old agent): keep the last known value, do not rewind
-    store.appendSession('agent-a', 's1', [{ ...appendMessage, flatIndex: 2 }], 'cursor');
-    assert.equal(store.readSessionSeq('agent-a', 's1', 'cursor'), 1);
+    store.appendSession('agent-a', 's1', [{ ...appendMessage, flatIndex: 2 }], 'grok-build');
+    assert.equal(store.readSessionSeq('agent-a', 's1', 'grok-build'), 1);
     // full resets to zero
-    store.writeSession('agent-a', 's1', [], 'cursor', 0);
-    assert.equal(store.readSessionSeq('agent-a', 's1', 'cursor'), 0);
+    store.writeSession('agent-a', 's1', [], 'grok-build', 0);
+    assert.equal(store.readSessionSeq('agent-a', 's1', 'grok-build'), 0);
     // Unknown session / the other ide do not leak across
-    assert.equal(store.readSessionSeq('agent-a', 'nope', 'cursor'), null);
+    assert.equal(store.readSessionSeq('agent-a', 'nope', 'grok-build'), null);
     assert.equal(store.readSessionSeq('agent-a', 's1', 'codebuddy'), null);
   });
 
   it('keeps the same sessionId on two ides apart', () => {
     store.writeIndex('agent-a', [
-      meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's1' }, title: 'C' }),
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's1' }, title: 'G' }),
       meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's1' }, title: 'B' }),
     ]);
     const rows = store.readIndex('agent-a');
-    assert.equal(rows.find(r => r.ref.ide === 'cursor')?.title, 'C');
+    assert.equal(rows.find(r => r.ref.ide === 'grok-build')?.title, 'G');
     assert.equal(rows.find(r => r.ref.ide === 'codebuddy')?.title, 'B');
     store.writeSession('agent-a', 's1', [
-      { type: 'human', id: 'h1', flatIndex: 0, text: 'c', mentions: [] },
-    ], 'cursor');
+      { type: 'human', id: 'h1', flatIndex: 0, text: 'g', mentions: [] },
+    ], 'grok-build');
     store.writeSession('agent-a', 's1', [
       { type: 'human', id: 'h1', flatIndex: 0, text: 'b', mentions: [] },
     ], 'codebuddy');
-    assert.equal((store.readSession('agent-a', 's1', 'cursor')?.[0] as { text: string }).text, 'c');
+    assert.equal((store.readSession('agent-a', 's1', 'grok-build')?.[0] as { text: string }).text, 'g');
     assert.equal((store.readSession('agent-a', 's1', 'codebuddy')?.[0] as { text: string }).text, 'b');
   });
 
-  it('cursor-only writeIndex does not delete codebuddy rows', () => {
+  it('single-ide writeIndex does not delete codebuddy rows', () => {
     store.writeIndex('agent-a', [
-      meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 'c1' } }),
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 'g1' } }),
       meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b1' }, title: 'Keep' }),
     ]);
     store.writeIndex('agent-a', [
-      meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 'c2' }, title: 'NewC' }),
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 'g2' }, title: 'NewG' }),
     ]);
     const rows = store.readIndex('agent-a');
     assert.equal(rows.some(r => r.ref.ide === 'codebuddy' && r.ref.sessionId === 'b1'), true);
-    assert.equal(rows.some(r => r.ref.ide === 'cursor' && r.ref.sessionId === 'c1'), false);
-    assert.equal(rows.some(r => r.ref.sessionId === 'c2'), true);
+    assert.equal(rows.some(r => r.ref.ide === 'grok-build' && r.ref.sessionId === 'g1'), false);
+    assert.equal(rows.some(r => r.ref.sessionId === 'g2'), true);
   });
 
-  it('deletes cursor rows when reportedIdes includes an empty cursor tick', () => {
+  it('deletes grok-build rows when reportedIdes includes an empty grok-build tick', () => {
     store.writeIndex('agent-a', [
-      meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 'c1' } }),
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 'g1' } }),
       meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b1' }, title: 'Keep' }),
     ]);
     store.writeIndex(
       'agent-a',
       [meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 'b1' }, title: 'Keep' })],
-      ['cursor', 'codebuddy'],
+      ['grok-build', 'codebuddy'],
     );
     const rows = store.readIndex('agent-a');
-    assert.equal(rows.some(r => r.ref.ide === 'cursor'), false);
+    assert.equal(rows.some(r => r.ref.ide === 'grok-build'), false);
     assert.equal(rows.some(r => r.ref.ide === 'codebuddy' && r.ref.sessionId === 'b1'), true);
   });
 
@@ -233,7 +235,7 @@ describe('SessionStore', () => {
     db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').run(
       'agent-a',
       's1',
-      JSON.stringify(meta()),
+      JSON.stringify(meta({ ref: { ide: 'cursor' as never, workspaceId: 'ws', sessionId: 's1' } })),
       2,
     );
     db.close();
@@ -243,7 +245,7 @@ describe('SessionStore', () => {
     store.writeSession('agent-a', 's1', [
       { type: 'human', id: 'h2', flatIndex: 0, text: 'b', mentions: [] },
     ], 'codebuddy');
-    assert.equal(store.readSession('agent-a', 's1', 'cursor'), null);
+    assert.equal(store.readSession('agent-a', 's1', 'cursor' as never), null);
   });
 
   it('pages a session body tail-first with nextBefore', () => {
@@ -253,31 +255,31 @@ describe('SessionStore', () => {
       flatIndex: i,
       text: `${i}`,
     }));
-    store.writeSession('agent-a', 's1', body, 'cursor');
+    store.writeSession('agent-a', 's1', body, 'grok-build');
 
-    const tail = store.readSessionPage('agent-a', 's1', 'cursor', { limit: 200 });
+    const tail = store.readSessionPage('agent-a', 's1', 'grok-build', { limit: 200 });
     assert.equal(tail?.messages.length, 200);
     assert.equal(tail?.messages[0].id, 'a250');
     assert.equal(tail?.messages[199].id, 'a449');
     assert.equal(tail?.hasMore, true);
     assert.equal(tail?.nextBefore, 250);
 
-    const prev = store.readSessionPage('agent-a', 's1', 'cursor', { before: tail!.nextBefore, limit: 200 });
+    const prev = store.readSessionPage('agent-a', 's1', 'grok-build', { before: tail!.nextBefore, limit: 200 });
     assert.equal(prev?.messages[0].id, 'a51');
     assert.equal(prev?.messages[prev.messages.length - 1].id, 'a250', '页尾是 overlap token = 尾页首条');
     assert.equal(prev?.hasMore, true);
     assert.equal(prev?.nextBefore, 51);
 
-    const first = store.readSessionPage('agent-a', 's1', 'cursor', { before: prev!.nextBefore, limit: 200 });
+    const first = store.readSessionPage('agent-a', 's1', 'grok-build', { before: prev!.nextBefore, limit: 200 });
     assert.equal(first?.messages[0].id, 'a0');
     assert.equal(first?.messages[first.messages.length - 1].id, 'a51');
     assert.equal(first?.hasMore, false);
     assert.equal(first?.nextBefore, undefined);
 
-    assert.equal(store.readSessionPage('agent-a', 's1', 'cursor', { before: -1, limit: 200 }), null);
-    assert.equal(store.readSessionPage('agent-a', 's1', 'cursor', { before: 0, limit: 200 })?.messages[0].id, 'a0', 'lte(0) 是 overlap 那一条，不是空');
-    assert.equal(store.readSessionPage('agent-a', 's1', 'cursor', { before: 0, limit: 200 })?.hasMore, false);
-    assert.equal(store.readSessionPage('agent-a', 'nope', 'cursor', { limit: 200 }), null);
+    assert.equal(store.readSessionPage('agent-a', 's1', 'grok-build', { before: -1, limit: 200 }), null);
+    assert.equal(store.readSessionPage('agent-a', 's1', 'grok-build', { before: 0, limit: 200 })?.messages[0].id, 'a0', 'lte(0) 是 overlap 那一条，不是空');
+    assert.equal(store.readSessionPage('agent-a', 's1', 'grok-build', { before: 0, limit: 200 })?.hasMore, false);
+    assert.equal(store.readSessionPage('agent-a', 'nope', 'grok-build', { limit: 200 }), null);
   });
 
   it('clamps the page limit and keeps two ides apart', () => {
@@ -287,23 +289,23 @@ describe('SessionStore', () => {
       flatIndex: i,
       text: `${i}`,
     }));
-    store.writeSession('agent-a', 's1', body, 'cursor');
+    store.writeSession('agent-a', 's1', body, 'grok-build');
     store.writeSession('agent-a', 's1', body.slice(0, 4), 'codebuddy');
 
-    const page = store.readSessionPage('agent-a', 's1', 'cursor', { limit: 100_000 });
+    const page = store.readSessionPage('agent-a', 's1', 'grok-build', { limit: 100_000 });
     assert.equal(page?.messages.length, 10, 'limit 被夹到 SESSION_PAGE_ITEMS，但会话本来就短');
     assert.equal(store.readSessionPage('agent-a', 's1', 'codebuddy', { limit: 200 })?.messages.length, 4);
-    assert.equal(store.readSessionPage('agent-a', 's1', 'cursor', { limit: 0 })?.messages.length, 1, 'limit 下限 1');
+    assert.equal(store.readSessionPage('agent-a', 's1', 'grok-build', { limit: 0 })?.messages.length, 1, 'limit 下限 1');
   });
 
   it('pruneSlotsNotIn deletes orphaned ide rows across sessions, messages, and session_seq atomically', () => {
     const msg = (id: string, text = id): ChatElement => ({ type: 'human', id, flatIndex: 0, text, mentions: [] });
     store.writeIndex('agent-a', [
-      meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's-cur' }, title: 'cur' }),
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's-gb' }, title: 'gb' }),
       meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb' }, title: 'cb' }),
       meta({ ref: { ide: 'codebuddy-insiders', workspaceId: 'ws', sessionId: 's-ins-1' }, title: 'ins1' }),
     ]);
-    store.writeSession('agent-a', 's-cur', [msg('h1', 'cur')], 'cursor', 3);
+    store.writeSession('agent-a', 's-gb', [msg('h1', 'gb')], 'grok-build', 3);
     store.writeSession('agent-a', 's-cb', [msg('h2', 'cb')], 'codebuddy', 3);
     store.writeSession('agent-a', 's-ins-1', [msg('h3', 'ins1')], 'codebuddy-insiders', 3);
     // Message+seq-only session with no row in `sessions` for this sessionId.
@@ -318,12 +320,12 @@ describe('SessionStore', () => {
     ]);
     store.writeSession('agent-b', 's-b', [msg('hb', 'b')], 'codebuddy-insiders', 7);
 
-    const pruned = store.pruneSlotsNotIn('agent-a', new Set(['cursor', 'codebuddy']));
+    const pruned = store.pruneSlotsNotIn('agent-a', new Set(['grok-build', 'codebuddy']));
     assert.deepEqual(pruned, ['codebuddy-insiders']);
 
     assert.deepEqual(
       store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`).sort(),
-      ['codebuddy:s-cb', 'cursor:s-cur'],
+      ['codebuddy:s-cb', 'grok-build:s-gb'],
     );
     assert.equal(store.readSession('agent-a', 's-ins-1', 'codebuddy-insiders'), null);
     assert.equal(store.readSessionSeq('agent-a', 's-ins-1', 'codebuddy-insiders'), null);
@@ -331,8 +333,8 @@ describe('SessionStore', () => {
     assert.equal(store.readSessionSeq('agent-a', 's-ins-msg-only', 'codebuddy-insiders'), null);
 
     // Kept slots on agent-a remain intact.
-    assert.equal(store.readSession('agent-a', 's-cur', 'cursor')?.[0].id, 'h1');
-    assert.equal(store.readSessionSeq('agent-a', 's-cur', 'cursor'), 3);
+    assert.equal(store.readSession('agent-a', 's-gb', 'grok-build')?.[0].id, 'h1');
+    assert.equal(store.readSessionSeq('agent-a', 's-gb', 'grok-build'), 3);
     assert.equal(store.readSession('agent-a', 's-cb', 'codebuddy')?.[0].id, 'h2');
     assert.equal(store.readSessionSeq('agent-a', 's-cb', 'codebuddy'), 3);
 
@@ -342,10 +344,10 @@ describe('SessionStore', () => {
     assert.equal(store.readSessionSeq('agent-b', 's-b', 'codebuddy-insiders'), 7);
 
     // Calling again is a no-op.
-    assert.deepEqual(store.pruneSlotsNotIn('agent-a', new Set(['cursor', 'codebuddy'])), []);
+    assert.deepEqual(store.pruneSlotsNotIn('agent-a', new Set(['grok-build', 'codebuddy'])), []);
 
     // Table scan independence: agent-c has no `sessions` row at all, yet messages + session_seq are still discovered & deleted.
-    assert.deepEqual(store.pruneSlotsNotIn('agent-c', new Set(['cursor', 'codebuddy'])), ['codebuddy-insiders']);
+    assert.deepEqual(store.pruneSlotsNotIn('agent-c', new Set(['grok-build', 'codebuddy'])), ['codebuddy-insiders']);
     assert.equal(store.readSession('agent-c', 's-orphan', 'codebuddy-insiders'), null);
     assert.equal(store.readSessionSeq('agent-c', 's-orphan', 'codebuddy-insiders'), null);
   });
@@ -430,6 +432,155 @@ describe('SessionStore', () => {
     }
     finally {
       migrated.close();
+    }
+  });
+
+  it('writeIndex and mergeIndex ignore sessions with unknown or retired ide (including cursor) instead of folding them', () => {
+    const retired = meta({ ref: { ide: 'retired-ide' as never, workspaceId: 'ws', sessionId: 's-retired' }, title: 'Old' });
+    const cursorRow = meta({ ref: { ide: 'cursor' as never, workspaceId: 'ws', sessionId: 's-cursor' }, title: 'Legacy Cursor' });
+    const valid = meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb' }, title: 'Valid' });
+
+    store.writeIndex('agent-a', [retired, cursorRow, valid]);
+    assert.deepEqual(
+      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
+      ['codebuddy:s-cb'],
+    );
+
+    const retired2 = meta({ ref: { ide: 'retired-ide' as never, workspaceId: 'ws', sessionId: 's-retired-2' }, title: 'Old2' });
+    const cursorRow2 = meta({ ref: { ide: 'cursor' as never, workspaceId: 'ws', sessionId: 's-cursor-2' }, title: 'Legacy Cursor 2' });
+    store.mergeIndex('agent-a', [retired2, cursorRow2]);
+    assert.deepEqual(
+      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
+      ['codebuddy:s-cb'],
+    );
+  });
+
+  it('pruneSlotsNotIn deletes pre-existing cursor and retired-ide rows from sessions, messages, and session_seq while returning only known pruned IDEs', async () => {
+    const { loadBetterSqlite3 } = await import('../packages/server/src/load-sqlite.js');
+    const Database = loadBetterSqlite3();
+    const dbPath = join(dir, 'sessions.sqlite');
+    const msg = (id: string): ChatElement => ({ type: 'human', id, flatIndex: 0, text: id, mentions: [] });
+
+    store.writeIndex('agent-a', [
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's-gb' }, title: 'gb' }),
+      meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb' }, title: 'cb' }),
+      meta({ ref: { ide: 'codebuddy-insiders', workspaceId: 'ws', sessionId: 's-ins' }, title: 'ins' }),
+    ]);
+    store.writeSession('agent-a', 's-gb', [msg('h-gb')], 'grok-build', 1);
+    store.writeSession('agent-a', 's-cb', [msg('h-cb')], 'codebuddy', 2);
+    store.writeSession('agent-a', 's-ins', [msg('h-ins')], 'codebuddy-insiders', 4);
+    store.writeIndex('agent-b', [
+      meta({ ref: { ide: 'grok-build', workspaceId: 'ws', sessionId: 's-gb-b' }, title: 'gb-b' }),
+      meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb-b' }, title: 'cb-b' }),
+    ]);
+    store.writeSession('agent-b', 's-gb-b', [msg('h-gb-b')], 'grok-build', 1);
+    store.writeSession('agent-b', 's-cb-b', [msg('h-cb-b')], 'codebuddy', 1);
+
+    const raw = new Database(dbPath);
+    try {
+      const insertLegacy = (agentId: string, ide: string, sessionId: string): void => {
+        const legacyMeta = JSON.stringify(meta({
+          ref: { ide: ide as never, workspaceId: 'ws', sessionId },
+          title: `Legacy ${ide}`,
+        }));
+        raw.prepare('INSERT INTO sessions (agent_id, ide, session_id, meta_json, last_updated_at) VALUES (?,?,?,?,?)')
+          .run(agentId, ide, sessionId, legacyMeta, 10);
+        raw.prepare('INSERT INTO messages (agent_id, ide, session_id, message_id, flat_index, payload) VALUES (?,?,?,?,?,?)')
+          .run(agentId, ide, sessionId, `m-${ide}`, 0, JSON.stringify(msg(`m-${ide}`)));
+        raw.prepare('INSERT INTO session_seq (agent_id, ide, session_id, last_seq) VALUES (?,?,?,?)')
+          .run(agentId, ide, sessionId, 9);
+      };
+      insertLegacy('agent-a', 'cursor', 's-cur-a');
+      insertLegacy('agent-a', 'retired-ide', 's-ret-a');
+      insertLegacy('agent-b', 'cursor', 's-cur-b');
+      insertLegacy('agent-b', 'retired-ide', 's-ret-b');
+    }
+    finally {
+      raw.close();
+    }
+
+    const prunedA = store.pruneSlotsNotIn('agent-a', new Set(['grok-build', 'codebuddy']));
+    assert.deepEqual(prunedA, ['codebuddy-insiders']);
+
+    const prunedB = store.pruneSlotsNotIn('agent-b', new Set(['grok-build', 'codebuddy']));
+    assert.deepEqual(prunedB, []);
+
+    const verify = new Database(dbPath);
+    try {
+      const count = (table: string, agentId: string, ide: string): number =>
+        (verify.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE agent_id = ? AND ide = ?`).get(agentId, ide) as { n: number }).n;
+
+      for (const table of ['sessions', 'messages', 'session_seq']) {
+        assert.equal(count(table, 'agent-a', 'cursor'), 0, `${table} must delete cursor for agent-a`);
+        assert.equal(count(table, 'agent-a', 'retired-ide'), 0, `${table} must delete retired-ide for agent-a`);
+        assert.equal(count(table, 'agent-a', 'codebuddy-insiders'), 0, `${table} must delete codebuddy-insiders for agent-a`);
+        assert.equal(count(table, 'agent-a', 'grok-build'), 1, `${table} must keep grok-build for agent-a`);
+        assert.equal(count(table, 'agent-a', 'codebuddy'), 1, `${table} must keep codebuddy for agent-a`);
+        assert.equal(count(table, 'agent-b', 'cursor'), 0, `${table} must delete cursor for agent-b`);
+        assert.equal(count(table, 'agent-b', 'retired-ide'), 0, `${table} must delete retired-ide for agent-b`);
+        assert.equal(count(table, 'agent-b', 'grok-build'), 1, `${table} must keep grok-build for agent-b`);
+        assert.equal(count(table, 'agent-b', 'codebuddy'), 1, `${table} must keep codebuddy for agent-b`);
+      }
+    }
+    finally {
+      verify.close();
+    }
+  });
+
+  it('AgentDirectory.restoreContentIdes and readSessionIndex ignore pre-existing cursor and retired-ide rows in SQLite', async () => {
+    const { loadBetterSqlite3 } = await import('../packages/server/src/load-sqlite.js');
+    const Database = loadBetterSqlite3();
+    const dbPath = join(dir, 'sessions.sqlite');
+
+    store.writeIndex('agent-mixed', [
+      meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb' }, title: 'cb' }),
+    ]);
+
+    const raw = new Database(dbPath);
+    try {
+      const insertLegacy = (agentId: string, ide: string, sessionId: string): void => {
+        const legacyMeta = JSON.stringify(meta({
+          ref: { ide: ide as never, workspaceId: 'ws', sessionId },
+          title: `Legacy ${ide}`,
+        }));
+        raw.prepare('INSERT INTO sessions (agent_id, ide, session_id, meta_json, last_updated_at) VALUES (?,?,?,?,?)')
+          .run(agentId, ide, sessionId, legacyMeta, 10);
+      };
+      insertLegacy('agent-mixed', 'cursor', 's-cur-mixed');
+      insertLegacy('agent-mixed', 'retired-ide', 's-ret-mixed');
+      insertLegacy('agent-cursor-only', 'cursor', 's-cur-only');
+      insertLegacy('agent-retired-only', 'retired-ide', 's-ret-only');
+    }
+    finally {
+      raw.close();
+    }
+
+    const identity = new IdentityStore(join(dir, 'identity.sqlite'));
+    try {
+      identity.upsertMachine({ agentId: 'agent-mixed', hostname: 'mixed', lastSeenAt: 1 });
+      identity.upsertMachine({ agentId: 'agent-cursor-only', hostname: 'cursor-only', lastSeenAt: 1 });
+      identity.upsertMachine({ agentId: 'agent-retired-only', hostname: 'retired-only', lastSeenAt: 1 });
+
+      const directory = new AgentDirectory(identity, { persistDebounceMs: 0, sessionStore: store });
+      try {
+        assert.deepEqual(
+          directory.readSessionIndex('agent-mixed').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
+          ['codebuddy:s-cb'],
+        );
+        assert.deepEqual(directory.readSessionIndex('agent-cursor-only'), []);
+        assert.deepEqual(directory.readSessionIndex('agent-retired-only'), []);
+
+        const machines = directory.listMachines();
+        assert.deepEqual(machines.find(m => m.agentId === 'agent-mixed')?.contentIdes, ['codebuddy']);
+        assert.equal(machines.find(m => m.agentId === 'agent-cursor-only')?.contentIdes, undefined);
+        assert.equal(machines.find(m => m.agentId === 'agent-retired-only')?.contentIdes, undefined);
+      }
+      finally {
+        directory.dispose();
+      }
+    }
+    finally {
+      identity.close();
     }
   });
 });

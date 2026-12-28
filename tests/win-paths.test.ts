@@ -8,10 +8,8 @@ import {
   codeBuddyDataRoot,
   codeBuddyExeCandidates,
   codeBuddyUserDataDirs,
-  CURSOR_IMAGE_NAME,
-  cursorActivePortFileCandidates,
   cursorArgvPath,
-  cursorExeCandidates,
+  cursorMoltenPrefsPath,
   cursorUserDataDir,
   cursorVscdbPath,
   findIdeExe,
@@ -42,16 +40,17 @@ describe('win-paths', () => {
     assert.equal(localAppDataDir({}, HOME), `${HOME}\\AppData\\Local`);
   });
 
-  it('resolves Cursor userData paths (实测：argv.json 与 DevToolsActivePort 都落在 userDataDir)', () => {
+  it('resolves Cursor userData paths kept for Grok Build defaults and uninstall cleanup', () => {
     assert.equal(cursorUserDataDir(ENV, HOME), `${ENV.APPDATA}\\Cursor`);
     assert.equal(
       cursorVscdbPath(ENV, HOME),
       `${ENV.APPDATA}\\Cursor\\User\\globalStorage\\state.vscdb`,
     );
+    assert.equal(
+      cursorMoltenPrefsPath(ENV, HOME),
+      `${ENV.APPDATA}\\Cursor\\molten\\prefs.json`,
+    );
     assert.equal(cursorArgvPath(ENV, HOME), `${ENV.APPDATA}\\Cursor\\argv.json`);
-    assert.deepEqual(cursorActivePortFileCandidates(ENV, HOME), [
-      `${ENV.APPDATA}\\Cursor\\DevToolsActivePort`,
-    ]);
   });
 
   it('resolves CodeBuddy userData paths with CN first, Insiders last', () => {
@@ -81,12 +80,6 @@ describe('win-paths', () => {
 
   // Candidates are deliberately loose (R1 lesson: inventory miss cost is asymmetric; for relaunch, miss = never self-heal)
   it('lists install candidates; per-user first, then Program Files', () => {
-    assert.deepEqual(cursorExeCandidates(ENV, HOME), [
-      `${ENV.LOCALAPPDATA}\\Programs\\cursor\\Cursor.exe`,
-      `${ENV.LOCALAPPDATA}\\Programs\\Cursor\\Cursor.exe`,
-      'C:\\Program Files\\Cursor\\Cursor.exe',
-      'C:\\Program Files (x86)\\Cursor\\Cursor.exe',
-    ]);
     assert.deepEqual(codeBuddyExeCandidates(ENV, HOME), [
       `${ENV.LOCALAPPDATA}\\Programs\\CodeBuddy CN\\CodeBuddy CN.exe`,
       `${ENV.LOCALAPPDATA}\\Programs\\CodeBuddy\\CodeBuddy.exe`,
@@ -105,8 +98,8 @@ describe('win-paths', () => {
     const custom = { ...ENV, 'ProgramFiles': 'D:\\PF', 'ProgramFiles(x86)': 'D:\\PF86' };
     assert.equal(programFilesDir(custom), 'D:\\PF');
     assert.equal(programFilesDirX86(custom), 'D:\\PF86');
-    assert.equal(cursorExeCandidates(custom, HOME)[2], 'D:\\PF\\Cursor\\Cursor.exe');
-    assert.equal(cursorExeCandidates(custom, HOME)[3], 'D:\\PF86\\Cursor\\Cursor.exe');
+    assert.equal(codeBuddyExeCandidates(custom, HOME)[3], 'D:\\PF\\CodeBuddy CN\\CodeBuddy CN.exe');
+    assert.equal(codeBuddyExeCandidates(custom, HOME)[6], 'D:\\PF86\\CodeBuddy CN\\CodeBuddy CN.exe');
   });
 
   it('falls back to the C: defaults when neither ProgramFiles var is set', () => {
@@ -122,7 +115,6 @@ describe('win-paths', () => {
   });
 
   it('exposes the image names used by tasklist/taskkill (实测 CodeBuddy 带空格)', () => {
-    assert.equal(CURSOR_IMAGE_NAME, 'Cursor.exe');
     assert.deepEqual(CODEBUDDY_IMAGE_NAMES, ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe']);
   });
 });

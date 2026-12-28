@@ -546,8 +546,11 @@ export function SessionList({
                           <DotsSixVertical size={14} weight="bold" />
                         </button>
                         {/* A content-source machine has no CDP: a create can only fail, so don't offer it.
-                            A workspace-only Hub bucket (`hub:ws:*`) has no projectId for CreateConversation, so hide +. */}
-                        {!contentOnlyMachine && !(selectedIde === 'antigravity' && g.windowId.startsWith('hub:ws:')) && (
+                            A workspace-only Antigravity bucket (`hub:ws:*`) has no projectId for CreateConversation, so hide +.
+                            Grok Build's daemon rejects CreateSession without workspacePaths, so hide + on its ungrouped `hub` bucket. */}
+                        {!contentOnlyMachine
+                          && !(selectedIde === 'antigravity' && g.windowId.startsWith('hub:ws:'))
+                          && !(selectedIde === 'grok-build' && g.windowId === 'hub') && (
                           <GroupNewChatButton windowTitle={g.title} onNewChat={() => newChat(g.windowId)} />
                         )}
                       </div>
@@ -624,7 +627,11 @@ export function SessionList({
                 })}
                 {state && !newHere && groups.every(g => g.tabs.length === 0) && (
                   <div className="p-2.5 text-[length:var(--text-chrome)] text-[var(--text-weak)]">
-                    {contentOnlyMachine ? '暂无会话 —— 这台机器只读，不能新建。' : '暂无会话 —— 点窗口分组头部的 ＋ 新建。'}
+                    {contentOnlyMachine
+                      ? '暂无会话 —— 这台机器只读，不能新建。'
+                      : selectedIde === 'grok-build'
+                        ? '暂无会话 —— 请先在 Grok Build 中打开一个项目。'
+                        : '暂无会话 —— 点窗口分组头部的 ＋ 新建。'}
                   </div>
                 )}
               </>

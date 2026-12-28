@@ -98,7 +98,7 @@ export interface AgentConfig {
   codebuddyInsidersCdpUrl: string;
   pollIntervalMs: number;
   debounceMs: number;
-  selectorsPath: string;
+  selectorsPath?: string;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
   windowTitleQualifier: boolean;
   dataDir: string;

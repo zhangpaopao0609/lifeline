@@ -166,7 +166,7 @@ describe('AgentDirectory', () => {
     const browser = fakeSocket('br');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
     d.register(b, { agentId: 'agent-b', hostname: 'B' });
-    const payload = { commandId: 'c1', type: 'new_chat' } satisfies CommandPayload;
+    const payload = { commandId: 'c1', type: 'new_chat', ide: 'codebuddy' } satisfies CommandPayload;
     d.sendCommand('agent-a', 'command:new_chat', payload, browser);
     assert.equal(a.events.some(e => e[0] === 'command:new_chat'), true);
     assert.equal(b.events.some(e => e[0] === 'command:new_chat'), false);
@@ -179,14 +179,14 @@ describe('AgentDirectory', () => {
     d.register(b, { agentId: 'agent-b', hostname: 'B' });
     // A new ledger already syncs once on register (so the agent re-reports its census); here we only look at the moment "someone else disconnects".
     b.events.length = 0;
-    d.applyFull(a, { ...emptyCursorState(), connected: true });
+    d.applyFull(a, { ides: { 'grok-build': { ...emptyCursorState(), connected: true } } });
     d.onSocketDisconnect(a);
     const list = d.listMachines();
     const rowA = list.find(m => m.agentId === 'agent-a')!;
     const rowB = list.find(m => m.agentId === 'agent-b')!;
     assert.equal(rowA.connected, false);
     assert.equal(rowB.connected, true);
-    assert.equal(d.getState('agent-a')?.ides.cursor?.connected, true);
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.connected, true);
     assert.equal(b.events.some(e => e[0] === 'agent:sync'), false);
   });
 
@@ -198,8 +198,8 @@ describe('AgentDirectory', () => {
     assert.equal(d.isActiveSocket(first), false);
     assert.equal(d.isActiveSocket(second), true);
     assert.equal(second.events.some(e => e[0] === 'agent:sync'), true);
-    d.applyFull(first, { ...emptyCursorState(), agentActivityText: 'stale' });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.agentActivityText, undefined);
+    d.applyFull(first, { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'stale' } } });
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.agentActivityText, undefined);
   });
 
   /**
@@ -236,8 +236,8 @@ describe('AgentDirectory', () => {
     assert.equal(reconnect.events.some(e => e[0] === 'agent:sync'), true);
     assert.equal(reconnect.events.some(e => e[0] === 'agent:superseded'), false);
     // The new socket really feeds the machine state…
-    d.applyFull(reconnect, { ...emptyCursorState(), agentActivityText: 'fresh' });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.agentActivityText, 'fresh');
+    d.applyFull(reconnect, { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'fresh' } } });
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.agentActivityText, 'fresh');
     // …and the notice about the earlier displacement is still there.
     assert.equal(d.listMachines()[0].duplicateAgent?.socketId, 's1');
   });
@@ -256,8 +256,8 @@ describe('AgentDirectory', () => {
     assert.match(warnings[0]!, /ignored duplicate registration/);
     assert.match(warnings[0]!, /at=\d{4}-\d{2}-\d{2}T[\d:.]+Z/);
     // Its reports are dropped (it is not the active socket)…
-    d.applyPatch(old, { ide: 'cursor', patch: { agentActivityText: 'from-the-ignored-one' } });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.agentActivityText, undefined);
+    d.applyPatch(old, { ide: 'grok-build', patch: { agentActivityText: 'from-the-ignored-one' } });
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.agentActivityText, undefined);
     // …and nothing was displaced, so there is nothing to notice.
     assert.equal(d.listMachines()[0].duplicateAgent, undefined);
   });
@@ -296,8 +296,8 @@ describe('AgentDirectory', () => {
     assert.equal(d.listMachines()[0].connected, true);
     // The row must not keep claiming the version of the process that just left.
     assert.equal(d.listMachines()[0].cliVersion, undefined);
-    d.applyFull(first, { ...emptyCursorState(), agentActivityText: 'from-the-first' });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.agentActivityText, 'from-the-first');
+    d.applyFull(first, { ides: { 'grok-build': { ...emptyCursorState(), agentActivityText: 'from-the-first' } } });
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.agentActivityText, 'from-the-first');
 
     // …and the second candidate is still remembered, so a machine whose first replacement also leaves
     // is not left dark.
@@ -475,7 +475,8 @@ describe('AgentDirectory', () => {
   it('adopts the legacy hostname-derived id when the same machine re-enrolls with a new id', () => {
     const legacy = fakeSocket('s-legacy');
     d.register(legacy, { agentId: 'agent-MBP', hostname: 'MBP', owner: 'alice', version: '0.1.61' });
-    d.applyFull(legacy, { ides: { cursor: { ...emptyCursorState(), connected: true } } });
+    d.setCollapsed('agent-MBP', true);
+    d.applyFull(legacy, { ides: { 'grok-build': { ...emptyCursorState(), connected: true } } });
     d.applySessionsIndex(legacy, { sessions: [sessionMeta('s1')] });
     d.applySessionFull(legacy, { sessionId: 's1', ide: 'codebuddy', messages: [human('h1')] });
     d.onSocketDisconnect(legacy);
@@ -533,7 +534,7 @@ describe('AgentDirectory', () => {
     const browser = fakeSocket('br');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
     d.register(b, { agentId: 'agent-b', hostname: 'B' });
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat' }, browser);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat', ide: 'codebuddy' }, browser);
 
     // B answers for A: drop it; pending stays with A (otherwise the requester never gets the real result)
     d.routeResult({ commandId: 'c1', ok: false, error: 'spoofed' } as CommandResult, 'agent-b');
@@ -559,7 +560,7 @@ describe('AgentDirectory', () => {
     const debounced = new AgentDirectory(localStore, { persistDebounceMs: 30, sessionStore });
     const a = fakeSocket('sa');
     debounced.register(a, { agentId: 'agent-a', hostname: 'A', owner: 'alice' });
-    debounced.applyPatch(a, { agentStatus: 'generating' });
+    debounced.applyPatch(a, { ide: 'codebuddy', patch: { agentStatus: 'generating' } });
     debounced.dispose();
     localStore.close();
 
@@ -570,19 +571,19 @@ describe('AgentDirectory', () => {
   it('reloads offline machines from the store', () => {
     const a = fakeSocket('sa');
     d.register(a, { agentId: 'agent-a', hostname: 'mbp' });
-    d.applyFull(a, { ...emptyCursorState(), connected: true });
+    d.applyFull(a, { ides: { 'grok-build': { ...emptyCursorState(), connected: true } } });
     d.onSocketDisconnect(a);
     const d2 = new AgentDirectory(newStore(), {
       persistDebounceMs: 0,
     });
     assert.equal(d2.listMachines()[0].connected, false);
-    assert.equal(d2.getState('agent-a')?.ides.cursor?.connected, true);
+    assert.equal(d2.getState('agent-a')?.ides['grok-build']?.connected, true);
     assert.equal(d2.hasAgent(), false);
   });
 
   it('rejects commands to an offline machine', () => {
     const browser = fakeSocket('br');
-    d.sendCommand('missing', 'command:new_chat', { commandId: 'c1', type: 'new_chat' }, browser);
+    d.sendCommand('missing', 'command:new_chat', { commandId: 'c1', type: 'new_chat', ide: 'codebuddy' }, browser);
     assert.deepEqual(browser.events[0], [
       'command:result',
       [{ commandId: 'c1', ok: false, error: 'Machine offline' }],
@@ -594,7 +595,7 @@ describe('AgentDirectory', () => {
     const second = fakeSocket('s2');
     const browser = fakeSocket('br');
     d.register(first, { agentId: 'agent-a', hostname: 'A' });
-    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat' }, browser);
+    d.sendCommand('agent-a', 'command:new_chat', { commandId: 'c1', type: 'new_chat', ide: 'codebuddy' }, browser);
     d.register(second, { agentId: 'agent-a', hostname: 'A' });
     assert.deepEqual(browser.events.find(e => e[0] === 'command:result'), [
       'command:result',
@@ -659,14 +660,21 @@ describe('AgentDirectory', () => {
     const a = fakeSocket('sa');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
     d.applyFull(a, {
-      ...emptyCursorState(),
-      messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'nope', mentions: [] }],
+      ides: {
+        'grok-build': {
+          ...emptyCursorState(),
+          messages: [{ type: 'human', id: 'h1', flatIndex: 0, text: 'nope', mentions: [] }],
+        },
+      },
     });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.messages.length, 0);
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.messages.length, 0);
     d.applyPatch(a, {
-      messages: [{ type: 'human', id: 'h2', flatIndex: 1, text: 'still-nope', mentions: [] }],
+      ide: 'grok-build',
+      patch: {
+        messages: [{ type: 'human', id: 'h2', flatIndex: 1, text: 'still-nope', mentions: [] }],
+      },
     });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.messages.length, 0);
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.messages.length, 0);
   });
 
   it('listMachines carries a per-ide summary for the rail sub-rows', () => {
@@ -674,31 +682,31 @@ describe('AgentDirectory', () => {
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
     d.applyFull(a, {
       ides: {
-        cursor: { ...emptyCursorState(), connected: true, pendingApprovals: [{ id: 'ap1' } as never] },
-        codebuddy: { ...emptyCursorState(), connected: false },
+        'grok-build': { ...emptyCursorState(), connected: true, pendingApprovals: [{ id: 'ap1' } as never] },
+        'codebuddy': { ...emptyCursorState(), connected: false },
       },
     });
     const row = d.listMachines()[0];
     assert.deepEqual(row.ides, {
-      cursor: { connected: true, pendingApprovals: 1 },
-      codebuddy: { connected: false, pendingApprovals: 0 },
+      'grok-build': { connected: true, pendingApprovals: 1 },
+      'codebuddy': { connected: false, pendingApprovals: 0 },
     });
   });
 
   it('emits machines:changed only when an ide status actually changes', () => {
     const a = fakeSocket('sa');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
-    d.applyFull(a, { ides: { cursor: emptyCursorState() } });
+    d.applyFull(a, { ides: { 'grok-build': emptyCursorState() } });
     let changes = 0;
     d.on('machines:changed', () => { changes += 1; });
 
-    d.applyPatch(a, { ide: 'cursor', patch: { agentStatus: 'generating' } });
+    d.applyPatch(a, { ide: 'grok-build', patch: { agentStatus: 'generating' } });
     assert.equal(changes, 0, '普通活态 patch 不该刷名单');
 
-    d.applyPatch(a, { ide: 'cursor', patch: { connected: true } });
+    d.applyPatch(a, { ide: 'grok-build', patch: { connected: true } });
     assert.equal(changes, 1, 'IDE 上线要刷名单');
 
-    d.applyPatch(a, { ide: 'cursor', patch: { pendingApprovals: [{ id: 'ap1' } as never] } });
+    d.applyPatch(a, { ide: 'grok-build', patch: { pendingApprovals: [{ id: 'ap1' } as never] } });
     assert.equal(changes, 2, '审批数变化也要刷名单');
   });
 
@@ -707,24 +715,24 @@ describe('AgentDirectory', () => {
   it('refreshes the machine list when only the host changes', () => {
     const a = fakeSocket('sa');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
-    d.applyFull(a, { ides: { cursor: emptyCursorState() } });
+    d.applyFull(a, { ides: { codebuddy: emptyCursorState() } });
     let changes = 0;
     d.on('machines:changed', () => { changes += 1; });
 
-    d.applyPatch(a, { ide: 'cursor', patch: { host: 'vscode' } });
+    d.applyPatch(a, { ide: 'codebuddy', patch: { host: 'vscode' } });
     assert.equal(changes, 1, '宿主标签变了也要刷名单');
-    assert.equal(d.getState('agent-a')?.ides.cursor?.host, 'vscode');
+    assert.equal(d.getState('agent-a')?.ides.codebuddy?.host, 'vscode');
   });
 
   it('applyPatch with ide only updates that slot', () => {
     const a = fakeSocket('sa');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
     d.applyFull(a, {
-      ides: { cursor: emptyCursorState(), codebuddy: emptyCursorState() },
+      ides: { 'grok-build': emptyCursorState(), 'codebuddy': emptyCursorState() },
     });
     d.applyPatch(a, { ide: 'codebuddy', patch: { agentStatus: 'generating' } });
     assert.equal(d.getState('agent-a')?.ides.codebuddy?.agentStatus, 'generating');
-    assert.equal(d.getState('agent-a')?.ides.cursor?.agentStatus, 'idle');
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.agentStatus, 'idle');
   });
 
   it('answers session:get from the content machine store (IDE and data on different machines)', () => {
@@ -843,7 +851,7 @@ describe('AgentDirectory', () => {
     const mac = fakeSocket('s-mac');
     d.register(remote, { agentId: 'agent-r', hostname: 'sandbox' });
     d.register(mac, { agentId: 'agent-mac', hostname: 'MBP' });
-    d.applyFull(mac, { ides: { cursor: { ...emptyCursorState(), connected: true } } });
+    d.applyFull(mac, { ides: { 'grok-build': { ...emptyCursorState(), connected: true } } });
 
     // Remote: reported census (has content), no IDE live state → content source
     d.applySessionsIndex(remote, { sessions: [sessionMeta('s1')] });
@@ -861,10 +869,10 @@ describe('AgentDirectory', () => {
 
   it('keeps a GUI machine out of contentOnly when CDP is down but liveIdes is set', () => {
     const mac = fakeSocket('s-mac');
-    d.register(mac, { agentId: 'agent-mac', hostname: 'MBP', liveIdes: ['cursor'] });
+    d.register(mac, { agentId: 'agent-mac', hostname: 'MBP', liveIdes: ['vscode'] });
     d.applySessionsIndex(mac, { sessions: [sessionMeta('s1')] });
-    d.applyPatch(mac, { ide: 'cursor', patch: {
-      cdpIssue: { kind: 'no-window', scope: 'workbench', cdpUrl: 'http://127.0.0.1:9222', port: 9222, detail: '', at: 1 },
+    d.applyPatch(mac, { ide: 'vscode', patch: {
+      cdpIssue: { kind: 'no-window', scope: 'workbench', cdpUrl: 'http://127.0.0.1:9225', port: 9225, detail: '', at: 1 },
     } });
     assert.equal(d.listMachines().find(m => m.agentId === 'agent-mac')!.contentOnly, false);
     assert.equal(
@@ -897,27 +905,36 @@ describe('AgentDirectory', () => {
     );
   });
 
-  it('applyConnection is per-ide; legacy agents without ide fall back to the cursor slot', () => {
-    // P4: connection:status payload has optional ide. New agents write the matching slot;
-    // old machines (agent ≤0.1.72) omit it → fall back to cursor, byte-identical to old production.
+  it('applyConnection is per-ide; connection:status without ide is dropped', () => {
     const a = fakeSocket('sa');
     d.register(a, { agentId: 'agent-a', hostname: 'A' });
-    d.applyFull(a, { ides: { cursor: emptyCursorState(), codebuddy: emptyCursorState() } });
+    d.applyFull(a, { ides: { 'grok-build': emptyCursorState(), 'codebuddy': emptyCursorState() } });
 
     d.applyConnection(a, { ide: 'codebuddy', connected: true });
     assert.equal(d.getState('agent-a')?.ides.codebuddy?.connected, true, '带 ide 写对应槽');
-    assert.equal(d.getState('agent-a')?.ides.cursor?.connected, false, '不误伤别的槽');
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.connected, false, '不误伤别的槽');
 
     d.applyConnection(a, { connected: true });
-    assert.equal(d.getState('agent-a')?.ides.cursor?.connected, true, '老 agent 不带 ide 回落 cursor 槽');
+    assert.equal(d.getState('agent-a')?.ides['grok-build']?.connected, false, '缺少 ide 必须丢弃，不能回落任何槽');
+  });
+
+  it('getCursorState returns the first present slot in IDE_KINDS order or emptyCursorState', () => {
+    const a = fakeSocket('sa');
+    d.register(a, { agentId: 'agent-a', hostname: 'A', slots: ['codebuddy'] });
+    assert.equal(d.getCursorState('agent-a').connected, false);
+
+    d.applyFull(a, { ides: { codebuddy: { ...emptyCursorState(), connected: true, agentStatus: 'generating' } } });
+    const state = d.getCursorState('agent-a');
+    assert.equal(state.connected, true);
+    assert.equal(state.agentStatus, 'generating');
   });
 
   it('keeps a remote machine contentOnly even if cdpIssue is set when liveIdes is empty', () => {
     const remote = fakeSocket('s-r');
     d.register(remote, { agentId: 'agent-r', hostname: 'sandbox', liveIdes: [] });
     d.applySessionsIndex(remote, { sessions: [sessionMeta('s1')] });
-    d.applyPatch(remote, { ide: 'cursor', patch: {
-      cdpIssue: { kind: 'no-listener', scope: 'workbench', cdpUrl: 'http://127.0.0.1:9222', port: 9222, detail: '', at: 1 },
+    d.applyPatch(remote, { ide: 'codebuddy', patch: {
+      cdpIssue: { kind: 'no-listener', scope: 'workbench', cdpUrl: 'http://127.0.0.1:9223', port: 9223, detail: '', at: 1 },
     } });
     assert.equal(d.listMachines().find(m => m.agentId === 'agent-r')!.contentOnly, true);
   });
@@ -1010,7 +1027,7 @@ describe('AgentDirectory', () => {
   it('keeps a machine with a live IDE untouched (no injected read-only tabs)', () => {
     const mac = fakeSocket('sm');
     d.register(mac, { agentId: 'agent-mac', hostname: 'M' });
-    d.applyFull(mac, { ...emptyCursorState(), connected: true });
+    d.applyFull(mac, { ides: { 'grok-build': { ...emptyCursorState(), connected: true } } });
     d.applySessionsIndex(mac, { sessions: [sessionMeta('s1')], reportedIdes: ['codebuddy'] });
     const state = d.getStateOrEmpty('agent-mac');
     assert.equal(state.ides.codebuddy, undefined, '有活态的机器不注入只读 tabs');
@@ -1104,7 +1121,7 @@ describe('AgentDirectory', () => {
         hostname: 'linux-box',
         contentSource: true,
         liveIdes: [],
-        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+        slots: ['grok-build', 'codebuddy', 'codebuddy-insiders'],
       });
       d.applySessionMissing(s1, { sessionId: 's-miss', ide: 'codebuddy-insiders' });
 
@@ -1119,7 +1136,7 @@ describe('AgentDirectory', () => {
         hostname: 'linux-box',
         contentSource: true,
         liveIdes: [],
-        slots: ['cursor', 'codebuddy'],
+        slots: ['grok-build', 'codebuddy'],
       });
 
       assert.deepEqual(sessionStore.readIndex('agent-linux'), []);
@@ -1146,7 +1163,7 @@ describe('AgentDirectory', () => {
         hostname: 'linux-box',
         contentSource: true,
         liveIdes: [],
-        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+        slots: ['grok-build', 'codebuddy', 'codebuddy-insiders'],
       });
       const browser = fakeSocket('browser');
       d.handleSessionGet('agent-linux', { sessionId: 's-miss', ide: 'codebuddy-insiders' }, browser);
@@ -1159,11 +1176,11 @@ describe('AgentDirectory', () => {
       d.register(mac1, {
         agentId: 'agent-mac',
         hostname: 'MBP',
-        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+        slots: ['grok-build', 'codebuddy', 'codebuddy-insiders'],
       });
       d.applyFull(mac1, {
         ides: {
-          'cursor': { ...emptyCursorState(), connected: true },
+          'grok-build': { ...emptyCursorState(), connected: true },
           'codebuddy': { ...emptyCursorState(), connected: true },
           'codebuddy-insiders': { ...emptyCursorState(), connected: true },
         },
@@ -1176,18 +1193,18 @@ describe('AgentDirectory', () => {
       d.register(mac2, {
         agentId: 'agent-mac',
         hostname: 'MBP',
-        slots: ['cursor', 'codebuddy'],
+        slots: ['grok-build', 'codebuddy'],
       });
 
       assert.equal(fullEvents.length, 1);
       assert.equal(fullEvents[0][0], 'agent-mac');
       assert.equal(fullEvents[0][1].ides['codebuddy-insiders'], undefined);
-      assert.equal(fullEvents[0][1].ides.cursor?.connected, true);
+      assert.equal(fullEvents[0][1].ides['grok-build']?.connected, true);
       assert.equal(fullEvents[0][1].ides.codebuddy?.connected, true);
 
       const outward = d.getStateOrEmpty('agent-mac');
       assert.equal(outward.ides['codebuddy-insiders'], undefined);
-      assert.equal(outward.ides.cursor?.connected, true);
+      assert.equal(outward.ides['grok-build']?.connected, true);
       assert.equal(outward.ides.codebuddy?.connected, true);
     });
 
@@ -1216,11 +1233,11 @@ describe('AgentDirectory', () => {
       d.register(s1, {
         agentId: 'agent-err',
         hostname: 'err-box',
-        slots: ['cursor', 'codebuddy', 'codebuddy-insiders'],
+        slots: ['grok-build', 'codebuddy', 'codebuddy-insiders'],
       });
       d.applyFull(s1, {
         ides: {
-          'cursor': { ...emptyCursorState(), connected: true },
+          'grok-build': { ...emptyCursorState(), connected: true },
           'codebuddy-insiders': { ...emptyCursorState(), connected: true },
         },
       });
@@ -1240,7 +1257,7 @@ describe('AgentDirectory', () => {
         const result = d.register(s2, {
           agentId: 'agent-err',
           hostname: 'err-box',
-          slots: ['cursor', 'codebuddy'],
+          slots: ['grok-build', 'codebuddy'],
         });
         assert.equal(result, 'agent-err');
         assert.equal(changedCount, 1);
@@ -1248,7 +1265,7 @@ describe('AgentDirectory', () => {
         const listed = d.listMachines().find(m => m.agentId === 'agent-err')!;
         assert.equal(listed.contentIdes, undefined);
         assert.equal(listed.ides['codebuddy-insiders'], undefined);
-        assert.equal(listed.ides.cursor?.connected, true);
+        assert.equal(listed.ides['grok-build']?.connected, true);
         assert.equal(d.getStateOrEmpty('agent-err').ides['codebuddy-insiders'], undefined);
       }
       finally {

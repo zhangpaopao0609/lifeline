@@ -36,13 +36,13 @@ const FEATURES = [
   {
     icon: <DeviceMobile size={18} />,
     title: '装进口袋',
-    body: 'Cursor 和 CodeBuddy 各占一个槽；家里一台、公司一台，切个名字就换现场。',
+    body: 'Grok Build 和 CodeBuddy 各占一个槽；家里一台、公司一台，切个名字就换现场。',
   },
 ];
 
 // The middle row describes the background agent on the machine. It is not a command the user types.
 const FLOW = [
-  ['本机 IDE', 'Cursor / CodeBuddy，CDP 只连 127.0.0.1'],
+  ['本机 IDE', 'Grok Build 本地接口 / CodeBuddy 本机 CDP，仅连本机'],
   ['后台 agent', '装在那台电脑上，主动出站，不需要公网入口'],
   ['server', '中继 + 静态页；手机浏览器打开就接上'],
 ] as const;
@@ -168,7 +168,7 @@ export function LandingPage() {
           <div>
             <div className="eyebrow">线不断，人就自由</div>
             <h1 className="landing-title">Lifeline</h1>
-            <p className="landing-sub">把你的 CodeBuddy / Cursor 装进口袋</p>
+            <p className="landing-sub">把你的 Grok Build / CodeBuddy 装进口袋</p>
             <h2 className="landing-slogan">把守在电脑前的时间，还给你。</h2>
             <p className="landing-note">人走，线不断；回来，现场还在。</p>
 
@@ -305,7 +305,7 @@ export function LandingPage() {
             </div>
           </div>
           <p className="mt-4 text-[length:var(--text-chrome)] text-[var(--text-weak)]">
-            把你的 CodeBuddy / Cursor 装进口袋 · 把守在电脑前的时间，还给你。
+            把你的 Grok Build / CodeBuddy 装进口袋 · 把守在电脑前的时间，还给你。
           </p>
         </div>
       </footer>
