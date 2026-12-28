@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { acpProfileFor } from '../../../agent/src/drivers/acp/profiles.js';
 import { buildChildEnv, withCliBinOnPath } from '../../../agent/src/drivers/acp/readiness.js';
 import { BUILD_VERSION } from '../build-version.js';
-import { applyCodeBuddyCdpArgv, applyCursorCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
+import { applyCodeBuddyCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
 import { loadCliConfig, LOG_DIR, saveCliConfig } from '../config.js';
 import { rebuildSqliteFor } from '../installer.js';
 import { log, requireConfig, resolveCliEntry, tryRun } from '../ui.js';
@@ -291,6 +291,7 @@ export function cmdDaemonLaunchd(action: string, opts: DaemonOpts = {}, probe?: 
       registrationMatches: seen.registrationMatches,
       running: seen.running,
       versionMatches: readServiceVersion() === BUILD_VERSION,
+      forceRestart: opts.forceRestart,
     });
     if (ensure === 'noop') {
       return finishLaunchd(opts, {
@@ -357,7 +358,7 @@ export function cmdDaemonLaunchd(action: string, opts: DaemonOpts = {}, probe?: 
         notes.push(restarted.ok
           ? 'the agent process did not change'
           : `launchctl: ${restarted.error}`);
-        notes.push('retry by hand: lifeline start');
+        notes.push(`retry by hand: lifeline ${opts.forceRestart ? 'restart' : 'start'}`);
       }
       summary = ok ? `restarted (launchd ${DAEMON_LABEL})` : 'not started';
       headline = ok ? `Restarted: ${DAEMON_LABEL}` : `Could not start ${DAEMON_LABEL}.`;
@@ -377,7 +378,7 @@ export function cmdDaemonLaunchd(action: string, opts: DaemonOpts = {}, probe?: 
       }
       const cfg = loadCliConfig();
       if (cfg)
-        saveCliConfig(applyCodeBuddyCdpArgv(applyCursorCdpArgv(cfg).config).config);
+        saveCliConfig(applyCodeBuddyCdpArgv(cfg).config);
       summary = ok ? `started (launchd ${DAEMON_LABEL})` : 'not started';
       headline = ok ? `Installed and started: ${DAEMON_LABEL}` : `Could not start ${DAEMON_LABEL}.`;
     }

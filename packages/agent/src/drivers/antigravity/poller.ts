@@ -1,11 +1,12 @@
 import type { ContentLiveRuntime } from '../../content-runtime.js';
 import type { AgentStatus, ChatTab, CursorState, CursorWindow } from '../../types.js';
+import type { WindowBucket } from '../local-api/windows.js';
 import type { HubConversation, HubStep, HubTrajectorySummary } from './client.js';
 import type { HubContext, HubHeads } from './context.js';
 import type { MappedSteps } from './map.js';
-import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyCursorState } from '../../types.js';
+import { HUB_WINDOW_ID, HUB_WORKSPACE_PREFIX, resolveBucketTitles } from '../local-api/windows.js';
 import { hubEndpointOf } from './discovery.js';
 import { mapSteps } from './map.js';
 import {
@@ -26,13 +27,9 @@ const PREFETCH_RETRY_MS = 30_000;
 /** Consecutive heads-refresh failures back off 1s → 2s → 5s → 10s; one success restores the interval. */
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000] as const;
 
-const HUB_WINDOW_ID = 'hub';
 const HUB_WINDOW_TITLE = 'Antigravity Hub';
-const HUB_UNGROUPED_TITLE = '未归属项目';
 const HUB_PROJECT_PREFIX = 'hub:project:';
-const HUB_WORKSPACE_PREFIX = 'hub:ws:';
 const OUTSIDE_OF_PROJECT = 'outside-of-project';
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const IDLE_STATES = new Set(['RUN_STATE_IDLE', 'CASCADE_RUN_STATUS_IDLE']);
 
@@ -674,13 +671,6 @@ interface GroupedWindows {
   activeTabs: ChatTab[];
 }
 
-interface WindowBucket {
-  id: string;
-  projectId?: string;
-  workspacePath?: string;
-  tabs: ChatTab[];
-}
-
 function buildProjectWindows(
   active: string | null,
   heads: HubHeads | null,
@@ -800,7 +790,7 @@ function buildProjectWindows(
   }
 
   const hasGroupedProject = bucketList.some(b => b.id !== HUB_WINDOW_ID);
-  const titles = resolveBucketTitles(bucketList, hasGroupedProject);
+  const titles = resolveBucketTitles(bucketList, hasGroupedProject, HUB_WINDOW_TITLE);
   const windows: CursorWindow[] = bucketList.map(bucket => ({
     id: bucket.id,
     title: titles.get(bucket.id) ?? HUB_WINDOW_TITLE,
@@ -865,58 +855,6 @@ function parseLocalWorkspaceUri(uri: string): string | undefined {
     return undefined;
   const trimmed = raw.replace(/[\\/]+$/, '');
   return trimmed.length > 0 ? trimmed : raw;
-}
-
-function resolveBucketTitles(buckets: WindowBucket[], hasGroupedProject: boolean): Map<string, string> {
-  const baseById = new Map<string, string>();
-  const baseCounts = new Map<string, number>();
-
-  for (const bucket of buckets) {
-    let base: string;
-    if (bucket.id === HUB_WINDOW_ID) {
-      base = hasGroupedProject ? HUB_UNGROUPED_TITLE : HUB_WINDOW_TITLE;
-    }
-    else if (bucket.workspacePath !== undefined) {
-      base = basename(bucket.workspacePath) || bucket.workspacePath;
-    }
-    else {
-      base = fallbackProjectTitle(bucket.projectId ?? bucket.id);
-    }
-    baseById.set(bucket.id, base);
-    baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
-  }
-
-  const withParent = new Map<string, string>();
-  const parentCounts = new Map<string, number>();
-  for (const bucket of buckets) {
-    const base = baseById.get(bucket.id) ?? HUB_WINDOW_TITLE;
-    let label = base;
-    if ((baseCounts.get(base) ?? 0) > 1 && bucket.workspacePath !== undefined) {
-      const parent = basename(dirname(bucket.workspacePath));
-      if (parent && parent !== '.' && parent !== '/')
-        label = `${parent}/${base}`;
-    }
-    withParent.set(bucket.id, label);
-    parentCounts.set(label, (parentCounts.get(label) ?? 0) + 1);
-  }
-
-  const resolved = new Map<string, string>();
-  for (const bucket of buckets) {
-    const label = withParent.get(bucket.id) ?? HUB_WINDOW_TITLE;
-    if ((parentCounts.get(label) ?? 0) > 1 && bucket.projectId) {
-      resolved.set(bucket.id, `${label} (${bucket.projectId.slice(0, 8)})`);
-    }
-    else {
-      resolved.set(bucket.id, label);
-    }
-  }
-  return resolved;
-}
-
-function fallbackProjectTitle(projectId: string): string {
-  if (UUID_PATTERN.test(projectId) || projectId.length > 24)
-    return `项目 ${projectId.slice(0, 8)}`;
-  return `项目 ${projectId}`;
 }
 
 function tabStatus(runState: string | undefined): string {

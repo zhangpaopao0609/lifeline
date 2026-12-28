@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { getHubContext } from './context.js';
 import { discoverAntigravityHub } from './discovery.js';
+import { createHubSlot } from './slot.js';
 import { AntigravitySource } from './source.js';
 
 /**
@@ -56,4 +57,5 @@ export const antigravityDriver: HubApiIdeDriver = {
 
   openDiskAdapter: opts => new AntigravitySource(getHubContext('antigravity'), opts),
   capabilities: { getPlanFull: false },
+  createSlot: opts => createHubSlot(opts),
 };

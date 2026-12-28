@@ -189,4 +189,5 @@ export interface DaemonOutcome {
  */
 export interface DaemonOpts {
   quiet?: boolean;
+  forceRestart?: boolean;
 }

@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { DEFAULT_SERVER_URL as DEFAULT_SERVER_URL_BUILD } from '../build-config.js';
 import { BUILD_VERSION as VERSION } from '../build-version.js';
 import { loadCliConfig } from '../config.js';
+import { scanAgentPids } from '../daemon/agent-processes.js';
+import { choosePostUpdateCommand } from '../daemon/ensure-decision.js';
 import { bundleFileReplaced, bundleStamp, installedVersion, runInstaller, runtimeHome, runtimeNodeName } from '../installer.js';
 import { log, resolveCliEntry } from '../ui.js';
 import { fetchLatestVersion, isBundledRuntimeEntry, isNewer, PUBLIC_PREFIX } from '../version.js';
@@ -58,6 +60,7 @@ export async function cmdUpdate(argv: string[]): Promise<void> {
   const mjs = join(home, 'runtime', 'lifeline.mjs');
   const stampBefore = bundleStamp(mjs);
   const before = installedVersion(nodeBin, mjs);
+  const preSwapScan = force ? scanAgentPids() : null;
 
   const onWindows = process.platform === 'win32';
   const stoppedForSwap = onWindows && stopWindowsDaemon();
@@ -110,12 +113,28 @@ export async function cmdUpdate(argv: string[]): Promise<void> {
   // disagree with the service-version the installer's `start` already stamped,
   // and ensuring here would write the old version back. The child is the new
   // bundle: a start that already succeeded noops, and a failed one retries.
+  // On a same-version `--force` reinstall, compare pre- and post-swap agent
+  // pids: invoke `restart` only when a pre-swap agent survived (POSIX noop or
+  // Windows pidfile fallback), avoiding double-restarts when the installer
+  // already started or replaced the daemon.
   // Drop the service markers so that child does not skip ensure.
   const childEnv = { ...process.env };
   delete childEnv.LIFELINE_SUPERVISED;
   delete childEnv.INVOCATION_ID;
+  const postSwapScan = force && now === before ? scanAgentPids() : null;
+  const nextCmd = choosePostUpdateCommand({
+    force,
+    now,
+    before,
+    stoppedForSwap,
+    preSwapScan,
+    postSwapScan,
+  });
   try {
-    execFileSync(nodeBin, [mjs, 'start'], { env: childEnv, stdio: 'inherit' });
+    if (nextCmd === 'restart')
+      execFileSync(nodeBin, [mjs, 'restart'], { env: childEnv, stdio: 'inherit' });
+    else
+      execFileSync(nodeBin, [mjs, 'start'], { env: childEnv, stdio: 'inherit' });
   }
   catch {
     process.exit(1);

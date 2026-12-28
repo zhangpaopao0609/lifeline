@@ -1,38 +1,26 @@
-import type { HubInteraction } from '@lifeline/protocol';
-import type { ContentLiveRuntime } from '../../content-runtime.js';
 import type { IdeSlot } from '../../ide-slot.js';
-import type { AgentConfig, CursorState, IdeKind } from '../../types.js';
+import type { CursorState } from '../../types.js';
+import type { LocalApiSlotOptions } from '../types.js';
 import type { HubContext } from './context.js';
 import { StateManager } from '../../state-manager.js';
+import { resolveHubInteraction } from '../local-api/interaction.js';
 import { getHubContext } from './context.js';
 import { hubEndpointOf } from './discovery.js';
 import { HubExecutor } from './executor.js';
 import { HubPoller } from './poller.js';
+
+export { resolveHubInteraction };
 
 /** How often the slot checks whether the Hub API is reachable. */
 const CONNECTION_CHECK_MS = 5_000;
 const MIN_HUB_POLL_INTERVAL_MS = 1_000;
 const CONSECUTIVE_FAILURES_BEFORE_OFFLINE = 3;
 
-export interface CreateHubSlotOptions {
-  kind: IdeKind;
-  config: AgentConfig;
-  runtime: ContentLiveRuntime | null;
-  onPatch: (patch: Partial<CursorState>) => void;
-  onConnection?: (connected: boolean) => void;
+export interface CreateHubSlotOptions extends LocalApiSlotOptions {
   /** Test hook: default is the shared context of `kind`. */
   context?: HubContext;
   pollIntervalMs?: number;
   now?: () => number;
-}
-
-/**
- * The interaction a command names: a pending approval by its id. Action tokens
- * (`hub:allow` / `hub:deny`) are shared by every approval and are not ids, so
- * matching them here would answer whichever approval happens to be first.
- */
-export function resolveHubInteraction(state: CursorState, id: string): HubInteraction | undefined {
-  return state.pendingApprovals.find(entry => entry.id === id)?.interaction;
 }
 
 /**

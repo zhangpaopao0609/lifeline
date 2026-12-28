@@ -5,11 +5,12 @@ export function decideEnsure(input: {
   registrationMatches: boolean;
   running: boolean;
   versionMatches: boolean;
+  forceRestart?: boolean;
 }): EnsureAction {
   if (!input.installed || !input.registrationMatches)
     return 'reinstall';
   if (input.running) {
-    if (input.versionMatches)
+    if (input.versionMatches && !input.forceRestart)
       return 'noop';
     return 'restart-in-place';
   }
@@ -72,4 +73,37 @@ export function pidfileProbe(input: {
     running: true,
     registrationMatches: commandLineHasRun(input.commandLine),
   };
+}
+
+export type AgentPidScan = { kind: 'ok'; pids: readonly number[] } | { kind: 'unknown' };
+
+/**
+ * Decide whether `lifeline update` should invoke `restart` or `start` on the
+ * newly installed bundle.
+ *
+ * Plain updates and version bumps always use `start` (a changed version already
+ * trips `restart-in-place` via `service-version`). Same-version `--force`
+ * reinstalls need `restart` ONLY when a pre-swap agent pid actually survived
+ * `runInstaller()` — covering both POSIX (where `install.sh`'s `start` noops on
+ * matching version) and Windows pidfile fallback (where `stopWindowsDaemon()`
+ * exits 0 even without a Scheduled Task), while avoiding a redundant
+ * double-restart when the installer already launched or replaced the daemon.
+ */
+export function choosePostUpdateCommand(input: {
+  force: boolean;
+  now: string | null;
+  before: string | null;
+  stoppedForSwap: boolean;
+  preSwapScan: AgentPidScan | null;
+  postSwapScan: AgentPidScan | null;
+}): 'start' | 'restart' {
+  if (!input.force || input.now === null || input.now !== input.before)
+    return 'start';
+  if (input.preSwapScan?.kind === 'ok' && input.postSwapScan?.kind === 'ok') {
+    if (input.preSwapScan.pids.length === 0)
+      return 'start';
+    const post = new Set(input.postSwapScan.pids);
+    return input.preSwapScan.pids.some(pid => post.has(pid)) ? 'restart' : 'start';
+  }
+  return input.stoppedForSwap ? 'start' : 'restart';
 }

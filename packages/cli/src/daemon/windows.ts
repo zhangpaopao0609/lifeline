@@ -3,7 +3,7 @@ import type { DaemonOpts, DaemonOutcome } from '../ui.js';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILD_VERSION } from '../build-version.js';
-import { applyCodeBuddyCdpArgv, applyCursorCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
+import { applyCodeBuddyCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
 import { CONFIG_DIR, loadCliConfig, LOG_DIR, saveCliConfig } from '../config.js';
 import { rebuildSqliteFor } from '../installer.js';
 import { log, requireConfig, resolveCliEntry } from '../ui.js';
@@ -157,7 +157,7 @@ function taskDidNotStart(opts: DaemonOpts, detail?: string): DaemonOutcome {
 function applyIdeArgv(): void {
   const cfg = loadCliConfig();
   if (cfg)
-    saveCliConfig(applyCodeBuddyCdpArgv(applyCursorCdpArgv(cfg).config).config);
+    saveCliConfig(applyCodeBuddyCdpArgv(cfg).config);
 }
 
 /**
@@ -187,6 +187,7 @@ export function cmdDaemonWindows(action: string, opts: DaemonOpts = {}, probe?: 
       registrationMatches: seen.registrationMatches,
       running: seen.running,
       versionMatches: readServiceVersion() === BUILD_VERSION,
+      forceRestart: opts.forceRestart,
     });
     if (ensure === 'noop') {
       return finishWindows(opts, {
@@ -384,7 +385,9 @@ export function cmdDaemonWindows(action: string, opts: DaemonOpts = {}, probe?: 
     let agentUp = true;
     let taskReportsRunning = false;
     if (ok) {
-      summary = `started (scheduled task ${WINDOWS_DAEMON_TASK})`;
+      summary = ensure === 'restart-in-place'
+        ? `restarted (scheduled task ${WINDOWS_DAEMON_TASK})`
+        : `started (scheduled task ${WINDOWS_DAEMON_TASK})`;
       // Read-back check: ExecutionTimeLimit defaults to 72 hours; the agent would vanish **silently** after three days.
       const status = parseWindowsTaskStatus(queryWindowsStatement(windowsStatusPsCommand()));
       if (status.executionTimeLimit && !isUnlimitedExecution(status.executionTimeLimit)) {
@@ -443,7 +446,9 @@ export function cmdDaemonWindows(action: string, opts: DaemonOpts = {}, probe?: 
       !ok
         ? `Could not start ${WINDOWS_DAEMON_TASK}.`
         : agentUp
-          ? `Installed and started: ${WINDOWS_DAEMON_TASK}`
+          ? ensure === 'restart-in-place'
+            ? `Restarted: ${WINDOWS_DAEMON_TASK}`
+            : `Installed and started: ${WINDOWS_DAEMON_TASK}`
           : taskReportsRunning
             ? `${WINDOWS_DAEMON_TASK} is running; the agent process was not visible yet. Check: lifeline status`
             : `Installed ${WINDOWS_DAEMON_TASK}, but the agent is not running.`,

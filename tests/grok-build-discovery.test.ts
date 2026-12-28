@@ -1,0 +1,571 @@
+import type { DiscoverGrokBuildDeps, GrokBuildDaemon } from '../packages/agent/src/drivers/grok-build/discovery.js';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  discoverGrokBuildDaemon,
+  grokBuildDaemonRoot,
+  grokBuildEndpointForRoot,
+  grokBuildInstalled,
+} from '../packages/agent/src/drivers/grok-build/discovery.js';
+
+const UNIX_HOME = '/home/alice';
+const UNIX_ROOT = '/home/alice/.grok/agent-host-daemon';
+const UNIX_DAEMON_JSON = `${UNIX_ROOT}/daemon.json`;
+const UNIX_SOCK = `${UNIX_ROOT}/daemon.sock`;
+
+const WIN_HOME = 'C:\\Users\\Alice';
+const WIN_ROOT = 'C:\\Users\\Alice\\.grok\\agent-host-daemon';
+const WIN_DAEMON_JSON = `${WIN_ROOT}\\daemon.json`;
+
+interface DaemonJson {
+  pid?: unknown;
+  cursorVersion?: unknown;
+  commit?: unknown;
+  startTime?: unknown;
+}
+
+const VALID_DAEMON_JSON: DaemonJson = {
+  pid: 58919,
+  cursorVersion: '3.35.11',
+  commit: '5f33098fd15d430a926ed47b4670d4ee2d1ee805',
+  startTime: 'Tue Dec 22 02:37:30 2026',
+};
+
+const FAKE_DAEMON: GrokBuildDaemon = {
+  pid: 58919,
+  cursorVersion: '3.35.11',
+  endpoint: { kind: 'unix', path: UNIX_SOCK },
+  rootPath: UNIX_ROOT,
+};
+
+function expectedWinPipe(rootPath: string, sanitizedUser: string): string {
+  const hash = createHash('sha256').update(rootPath.toLowerCase()).digest('hex').slice(0, 12);
+  return `\\\\.\\pipe\\grok-build-desktop-${sanitizedUser}-${hash}`;
+}
+
+function unixDeps(
+  daemonJsonRaw: string | null,
+  overrides: Partial<DiscoverGrokBuildDeps> = {},
+): DiscoverGrokBuildDeps {
+  return {
+    home: UNIX_HOME,
+    platform: 'darwin',
+    exists: p => p === UNIX_SOCK,
+    readFile: (p) => {
+      if (p === UNIX_DAEMON_JSON && daemonJsonRaw !== null)
+        return daemonJsonRaw;
+      const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+      err.code = 'ENOENT';
+      throw err;
+    },
+    isPidAlive: () => true,
+    ...overrides,
+  };
+}
+
+function errno(code: string): NodeJS.ErrnoException {
+  const err = new Error(code) as NodeJS.ErrnoException;
+  err.code = code;
+  return err;
+}
+
+describe('grokBuildDaemonRoot', () => {
+  it('returns ~/.grok/agent-host-daemon on macOS and Linux', () => {
+    assert.equal(grokBuildDaemonRoot('/Users/alice', 'darwin'), '/Users/alice/.grok/agent-host-daemon');
+    assert.equal(grokBuildDaemonRoot('/home/alice', 'linux'), '/home/alice/.grok/agent-host-daemon');
+  });
+
+  it('returns backslash-joined path on Windows regardless of host OS', () => {
+    assert.equal(grokBuildDaemonRoot(WIN_HOME, 'win32'), WIN_ROOT);
+  });
+});
+
+describe('grokBuildEndpointForRoot', () => {
+  it('returns unix socket endpoint on macOS and Linux', () => {
+    assert.deepEqual(grokBuildEndpointForRoot(UNIX_ROOT, 'darwin'), {
+      kind: 'unix',
+      path: UNIX_SOCK,
+    });
+    assert.deepEqual(grokBuildEndpointForRoot(UNIX_ROOT, 'linux'), {
+      kind: 'unix',
+      path: UNIX_SOCK,
+    });
+  });
+
+  it('returns Windows named pipe endpoint using sha256(root.toLowerCase()).slice(0,12)', () => {
+    const endpoint = grokBuildEndpointForRoot(WIN_ROOT, 'win32', 'Alice');
+    assert.deepEqual(endpoint, {
+      kind: 'pipe',
+      path: expectedWinPipe(WIN_ROOT, 'Alice'),
+    });
+
+    // Hash input is lowercased so casing differences produce the same pipe name.
+    const upper = grokBuildEndpointForRoot(WIN_ROOT.toUpperCase(), 'win32', 'Alice');
+    const lower = grokBuildEndpointForRoot(WIN_ROOT.toLowerCase(), 'win32', 'Alice');
+    assert.equal(upper.path, lower.path);
+  });
+
+  it('sanitizes special characters in Windows username to underscore and preserves allowed chars', () => {
+    const preserved = grokBuildEndpointForRoot(WIN_ROOT, 'win32', 'Alice.Bob-01_test');
+    assert.equal(preserved.path, expectedWinPipe(WIN_ROOT, 'Alice.Bob-01_test'));
+
+    const sanitized = grokBuildEndpointForRoot(WIN_ROOT, 'win32', 'CORP\\alice smith@dev!');
+    assert.equal(sanitized.path, expectedWinPipe(WIN_ROOT, 'CORP_alice_smith_dev_'));
+  });
+
+  it('falls back to "user" when Windows username is empty', () => {
+    const endpoint = grokBuildEndpointForRoot(WIN_ROOT, 'win32', '');
+    assert.deepEqual(endpoint, {
+      kind: 'pipe',
+      path: expectedWinPipe(WIN_ROOT, 'user'),
+    });
+  });
+});
+
+describe('discoverGrokBuildDaemon', () => {
+  it('parses a valid daemon.json on macOS/Linux when pid is alive and socket exists', () => {
+    const daemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON)));
+    assert.deepEqual(daemon, {
+      pid: 58919,
+      cursorVersion: '3.35.11',
+      commit: '5f33098fd15d430a926ed47b4670d4ee2d1ee805',
+      startTime: 'Tue Dec 22 02:37:30 2026',
+      endpoint: { kind: 'unix', path: UNIX_SOCK },
+      rootPath: UNIX_ROOT,
+    });
+  });
+
+  it('omits optional commit and startTime when absent in daemon.json', () => {
+    const daemon = discoverGrokBuildDaemon(
+      unixDeps(JSON.stringify({ pid: 42, cursorVersion: '3.35.11' })),
+    );
+    assert.deepEqual(daemon, {
+      pid: 42,
+      cursorVersion: '3.35.11',
+      endpoint: { kind: 'unix', path: UNIX_SOCK },
+      rootPath: UNIX_ROOT,
+    });
+  });
+
+  it('treats EPERM from kill(pid, 0) as alive and ESRCH as dead', () => {
+    const epermDaemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON), {
+      isPidAlive: undefined,
+      kill: () => {
+        throw errno('EPERM');
+      },
+    }));
+    assert.equal(epermDaemon?.pid, 58919);
+
+    const esrchDaemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON), {
+      isPidAlive: undefined,
+      kill: () => {
+        throw errno('ESRCH');
+      },
+    }));
+    assert.equal(esrchDaemon, null);
+
+    const otherErrDaemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON), {
+      isPidAlive: undefined,
+      kill: () => {
+        throw errno('EINVAL');
+      },
+    }));
+    assert.equal(otherErrDaemon, null);
+  });
+
+  it('accepts the current process pid via default process.kill probe', () => {
+    const daemon = discoverGrokBuildDaemon(
+      unixDeps(JSON.stringify({ ...VALID_DAEMON_JSON, pid: process.pid }), {
+        isPidAlive: undefined,
+      }),
+    );
+    assert.equal(daemon?.pid, process.pid);
+  });
+
+  it('returns null on Unix when daemon.sock does not exist', () => {
+    const daemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON), {
+      exists: () => false,
+    }));
+    assert.equal(daemon, null);
+  });
+
+  it('skips socket file existence check on Windows named pipe', () => {
+    let existsCalls = 0;
+    const daemon = discoverGrokBuildDaemon({
+      home: WIN_HOME,
+      platform: 'win32',
+      username: 'Alice',
+      exists: () => {
+        existsCalls++;
+        return false;
+      },
+      readFile: (p) => {
+        assert.equal(p, WIN_DAEMON_JSON);
+        return JSON.stringify(VALID_DAEMON_JSON);
+      },
+      isPidAlive: () => true,
+    });
+
+    assert.equal(existsCalls, 0);
+    assert.deepEqual(daemon, {
+      pid: 58919,
+      cursorVersion: '3.35.11',
+      commit: '5f33098fd15d430a926ed47b4670d4ee2d1ee805',
+      startTime: 'Tue Dec 22 02:37:30 2026',
+      endpoint: { kind: 'pipe', path: expectedWinPipe(WIN_ROOT, 'Alice') },
+      rootPath: WIN_ROOT,
+    });
+  });
+
+  it('returns null when daemon.json is missing or unreadable', () => {
+    assert.equal(discoverGrokBuildDaemon(unixDeps(null)), null);
+    assert.equal(
+      discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON), {
+        readFile: () => {
+          throw errno('EACCES');
+        },
+      })),
+      null,
+    );
+  });
+
+  it('returns null when daemon.json is malformed or not a JSON object', () => {
+    for (const raw of ['{', '', 'not json', 'null', '[]', '"str"', '42', 'true']) {
+      assert.equal(discoverGrokBuildDaemon(unixDeps(raw)), null, `raw=${JSON.stringify(raw)}`);
+    }
+  });
+
+  it('returns null when pid is missing or invalid', () => {
+    let killChecked = false;
+    for (const pid of [undefined, 0, -1, 1.5, '58919', null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const payload = pid === undefined
+        ? { cursorVersion: '3.35.11' }
+        : { ...VALID_DAEMON_JSON, pid };
+      const daemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(payload), {
+        isPidAlive: () => {
+          killChecked = true;
+          return true;
+        },
+      }));
+      assert.equal(daemon, null, `pid=${String(pid)}`);
+    }
+    assert.equal(killChecked, false, 'invalid pids must not reach pidAlive probe');
+  });
+
+  it('returns null when process is dead', () => {
+    const daemon = discoverGrokBuildDaemon(unixDeps(JSON.stringify(VALID_DAEMON_JSON), {
+      isPidAlive: () => false,
+    }));
+    assert.equal(daemon, null);
+  });
+});
+
+describe('grokBuildInstalled', () => {
+  it('returns true on macOS for /Applications/Grok Build.app or ~/Applications/Grok Build.app', () => {
+    assert.equal(
+      grokBuildInstalled(p => p === '/Applications/Grok Build.app', '/Users/x', 'darwin', {}),
+      true,
+    );
+    const userApp = join('/Users/x', 'Applications', 'Grok Build.app');
+    assert.equal(
+      grokBuildInstalled(p => p === userApp, '/Users/x', 'darwin', {}),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(() => false, '/Users/x', 'darwin', {}),
+      false,
+    );
+  });
+
+  it('returns true on macOS when app bundle is absent but discover returns a live daemon', () => {
+    assert.equal(
+      grokBuildInstalled(() => false, '/Users/x', 'darwin', {}, () => FAKE_DAEMON),
+      true,
+    );
+  });
+
+  it('returns true on macOS when in-place upgraded Cursor.app product.json identifies Grok Build', () => {
+    const sysProduct = '/Applications/Cursor.app/Contents/Resources/app/product.json';
+    const userProduct = join('/Users/x', 'Applications', 'Cursor.app', 'Contents', 'Resources', 'app', 'product.json');
+
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        p => p === sysProduct ? JSON.stringify({ nameShort: 'Cursor', nameDisplay: 'Grok Build', version: '3.36.4' }) : '',
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === userProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        p => p === userProduct ? JSON.stringify({ nameShort: 'Cursor', cliCommandName: 'grok-build' }) : '',
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        p => p === sysProduct ? JSON.stringify({ nameShort: 'Cursor', darwinAppBundleName: 'Grok Build' }) : '',
+      ),
+      true,
+    );
+    // Legacy Cursor product.json, corrupt JSON, or unreadable file must stay false.
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        () => JSON.stringify({ nameShort: 'Cursor', nameLong: 'Cursor', applicationName: 'cursor' }),
+      ),
+      false,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        () => '{not valid json',
+      ),
+      false,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        () => {
+          throw errno('EACCES');
+        },
+      ),
+      false,
+    );
+    // Without an injected readFile, custom exists must not touch real disk product.json.
+    assert.equal(
+      grokBuildInstalled(p => p === sysProduct, '/Users/x', 'darwin', {}, () => null),
+      false,
+    );
+    // Multi-candidate fallback: earlier legacy or unreadable candidate still falls through to user Applications Grok Build.
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct || p === userProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        (p) => {
+          if (p === sysProduct)
+            return JSON.stringify({ nameShort: 'Cursor', nameLong: 'Cursor' });
+          return JSON.stringify({ nameShort: 'Cursor', nameDisplay: 'Grok Build' });
+        },
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === sysProduct || p === userProduct,
+        '/Users/x',
+        'darwin',
+        {},
+        () => null,
+        (p) => {
+          if (p === sysProduct)
+            throw errno('EACCES');
+          return JSON.stringify({ nameShort: 'Cursor', cliCommandName: 'grok-build' });
+        },
+      ),
+      true,
+    );
+  });
+
+  it('returns true on macOS when ~/.grok/agent-host-daemon has been initialized even if daemon is stopped', () => {
+    const daemonJson = '/Users/x/.grok/agent-host-daemon/daemon.json';
+    const dataSqlite = '/Users/x/.grok/agent-host-daemon/data.sqlite';
+    assert.equal(
+      grokBuildInstalled(p => p === daemonJson, '/Users/x', 'darwin', {}, () => null),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(p => p === dataSqlite, '/Users/x', 'darwin', {}, () => null),
+      true,
+    );
+  });
+
+  it('returns true on Windows for Grok Build.exe under LOCALAPPDATA or Program Files', () => {
+    const env = { LOCALAPPDATA: 'C:\\u\\AppData\\Local', ProgramFiles: 'C:\\Program Files' };
+    const programsExe = 'C:\\u\\AppData\\Local\\Programs\\Grok Build\\Grok Build.exe';
+    const directExe = 'C:\\u\\AppData\\Local\\Grok Build\\Grok Build.exe';
+    const machineExe = 'C:\\Program Files\\Grok Build\\Grok Build.exe';
+
+    assert.equal(grokBuildInstalled(p => p === programsExe, 'C:\\u', 'win32', env), true);
+    assert.equal(grokBuildInstalled(p => p === directExe, 'C:\\u', 'win32', env), true);
+    assert.equal(grokBuildInstalled(p => p === machineExe, 'C:\\u', 'win32', env), true);
+    // Falls back to <home>\AppData\Local when LOCALAPPDATA is unset.
+    assert.equal(grokBuildInstalled(p => p === programsExe, 'C:\\u', 'win32', {}), true);
+  });
+
+  it('returns true on Windows when in-place upgraded Cursor product.json identifies Grok Build or daemon dir is initialized', () => {
+    const env = { LOCALAPPDATA: 'C:\\u\\AppData\\Local', ProgramFiles: 'C:\\Program Files' };
+    const perUserProduct = 'C:\\u\\AppData\\Local\\Programs\\cursor\\resources\\app\\product.json';
+    const machineProduct = 'C:\\Program Files\\Cursor\\resources\\app\\product.json';
+
+    assert.equal(
+      grokBuildInstalled(
+        p => p === perUserProduct,
+        'C:\\u',
+        'win32',
+        env,
+        () => null,
+        p => p === perUserProduct ? JSON.stringify({ nameShort: 'Cursor', nameDisplay: 'Grok Build' }) : '',
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === machineProduct,
+        'C:\\u',
+        'win32',
+        env,
+        () => null,
+        p => p === machineProduct ? JSON.stringify({ nameShort: 'Cursor', cliCommandName: 'grok-build' }) : '',
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === perUserProduct,
+        'C:\\u',
+        'win32',
+        env,
+        () => null,
+        () => JSON.stringify({ nameShort: 'Cursor', nameLong: 'Cursor' }),
+      ),
+      false,
+    );
+    // Multi-candidate fallback: per-user legacy or unreadable product.json still falls through to machine-wide Grok Build.
+    assert.equal(
+      grokBuildInstalled(
+        p => p === perUserProduct || p === machineProduct,
+        'C:\\u',
+        'win32',
+        env,
+        () => null,
+        (p) => {
+          if (p === perUserProduct)
+            throw errno('EACCES');
+          return JSON.stringify({ nameShort: 'Cursor', nameDisplay: 'Grok Build' });
+        },
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === 'C:\\u\\.grok\\agent-host-daemon\\daemon.json',
+        'C:\\u',
+        'win32',
+        env,
+        () => null,
+      ),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(
+        p => p === 'C:\\u\\.grok\\agent-host-daemon\\data.sqlite',
+        'C:\\u',
+        'win32',
+        env,
+        () => null,
+      ),
+      true,
+    );
+  });
+
+  it('returns false on Windows when ONLY Cursor.exe exists', () => {
+    const env = { LOCALAPPDATA: 'C:\\u\\AppData\\Local' };
+    const cursorPaths = new Set([
+      'C:\\u\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
+      'C:\\u\\AppData\\Local\\Programs\\Cursor\\Cursor.exe',
+      'C:\\Program Files\\Cursor\\Cursor.exe',
+      'C:\\Program Files (x86)\\Cursor\\Cursor.exe',
+    ]);
+    assert.equal(
+      grokBuildInstalled(p => cursorPaths.has(p), 'C:\\u', 'win32', env),
+      false,
+    );
+  });
+
+  it('returns false on Linux when LIFELINE_LINUX_CDP is unset even if exists and discover return truthy', () => {
+    assert.equal(
+      grokBuildInstalled(() => true, '/home/u', 'linux', {}, () => FAKE_DAEMON),
+      false,
+    );
+    assert.equal(
+      grokBuildInstalled(() => true, '/home/u', 'linux', { LIFELINE_LINUX_CDP: '0' }, () => FAKE_DAEMON),
+      false,
+    );
+  });
+
+  it('returns true on Linux ONLY when LIFELINE_LINUX_CDP=1 AND a live daemon is discovered', () => {
+    const linuxEnv = { LIFELINE_LINUX_CDP: '1' };
+    // Even if exists returns true, Linux has no app-bundle paths; a live daemon is required.
+    assert.equal(
+      grokBuildInstalled(() => true, '/home/u', 'linux', linuxEnv, () => null),
+      false,
+    );
+    assert.equal(
+      grokBuildInstalled(() => true, '/home/u', 'linux', linuxEnv),
+      false,
+    );
+    assert.equal(
+      grokBuildInstalled(() => false, '/home/u', 'linux', linuxEnv, () => FAKE_DAEMON),
+      true,
+    );
+  });
+
+  it('returns false on unknown platforms regardless of exists or discover', () => {
+    assert.equal(
+      grokBuildInstalled(() => true, '/home/u', 'freebsd', {}, () => FAKE_DAEMON),
+      false,
+    );
+  });
+
+  it('never probes real disk when custom exists, home, or platform are injected without discover', () => {
+    // Custom exists only (home and platform default to real host) must not fall through to real discoverGrokBuildDaemon.
+    assert.equal(grokBuildInstalled(() => false), false);
+    // Custom home on Linux+escape-hatch (exists defaults to existsSync) must not fall through to real discoverGrokBuildDaemon.
+    assert.equal(
+      grokBuildInstalled(undefined, '/nonexistent-lifeline-test-home', 'linux', { LIFELINE_LINUX_CDP: '1' }),
+      false,
+    );
+    // Custom platform only (exists and home default to real host) must not fall through to real discoverGrokBuildDaemon.
+    const otherPlatform: NodeJS.Platform = process.platform === 'linux' ? 'win32' : 'linux';
+    assert.equal(
+      grokBuildInstalled(undefined, undefined, otherPlatform, { LIFELINE_LINUX_CDP: '1' }),
+      false,
+    );
+    // Custom env only on Linux with escape hatch must not fall through to real discoverGrokBuildDaemon.
+    assert.equal(
+      grokBuildInstalled(undefined, undefined, 'linux', { LIFELINE_LINUX_CDP: '1' }),
+      false,
+    );
+  });
+});

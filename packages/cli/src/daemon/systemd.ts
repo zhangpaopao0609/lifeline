@@ -4,7 +4,7 @@ import { execSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BUILD_VERSION } from '../build-version.js';
-import { applyCodeBuddyCdpArgv, applyCursorCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
+import { applyCodeBuddyCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
 import { CONFIG_DIR, loadCliConfig, LOG_DIR, saveCliConfig } from '../config.js';
 import { rebuildSqliteFor } from '../installer.js';
 import { log, requireConfig, resolveCliEntry, tryRun } from '../ui.js';
@@ -230,7 +230,7 @@ export function pidfileAgentUp(pid: number | undefined): boolean {
 function applyIdeArgv(): void {
   const cfg = loadCliConfig();
   if (cfg)
-    saveCliConfig(applyCodeBuddyCdpArgv(applyCursorCdpArgv(cfg).config).config);
+    saveCliConfig(applyCodeBuddyCdpArgv(cfg).config);
 }
 
 function ensurePidfileAgent(
@@ -310,6 +310,7 @@ export function cmdDaemonUnix(action: string, opts: DaemonOpts = {}, probe?: Dae
       registrationMatches: seen.registrationMatches,
       running: seen.running,
       versionMatches: readServiceVersion() === BUILD_VERSION,
+      forceRestart: opts.forceRestart,
     });
     if (ensure === 'noop') {
       return finishUnix(opts, {

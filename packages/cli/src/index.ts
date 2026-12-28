@@ -2,20 +2,21 @@ import { BUILD_VERSION as VERSION } from './build-version.js';
 import { cmdDaemon } from './commands/daemon.js';
 import { cmdOpen } from './commands/open.js';
 import { cmdSetup } from './commands/setup.js';
-import { cmdStart, runAgent } from './commands/start.js';
+import { cmdRestart, cmdStart, runAgent } from './commands/start.js';
 import { cmdStatus } from './commands/status.js';
 import { cmdUpdate } from './commands/update.js';
 import { cliConfigPath } from './config.js';
 import { cmdStop } from './daemon/stop.js';
 import { log } from './ui.js';
 
-const HELP = `Lifeline ${VERSION} — remote-control Cursor / CodeBuddy on your machine
+const HELP = `Lifeline ${VERSION} — remote-control Grok Build / CodeBuddy on your machine
 
 Usage:
   lifeline setup --server-url <url>  Sign in via browser and start the agent
   lifeline setup                     Configure server URL + token (interactive)
   lifeline start                     Ensure the background agent
   lifeline start --foreground | -f   Attached debug run
+  lifeline restart                   Restart the background agent
   lifeline stop                Stop the daemon, keep it installed
   lifeline uninstall           Remove the background service (keeps ~/.lifeline and the CLI)
   lifeline status              Health check: version, config, IDE CDP, server
@@ -60,6 +61,9 @@ async function main(): Promise<void> {
       break;
     case 'start':
       await cmdStart();
+      break;
+    case 'restart':
+      cmdRestart();
       break;
     case 'stop':
       cmdStop();

@@ -1,14 +1,13 @@
+import type { ModelSelection } from '../local-api/model-selection.js';
 import type { HubClient } from './client.js';
 import type { HubModelCatalog } from './model-catalog.js';
+import { ModelSelectionStore } from '../local-api/model-selection.js';
 import { buildModelCatalog } from './model-catalog.js';
 import { normalizePreset } from './permissions.js';
 
 export type { HubModelCatalog } from './model-catalog.js';
 
-export interface HubModelSelection {
-  id: string;
-  label: string;
-}
+export type HubModelSelection = ModelSelection;
 
 export interface HubControlsOptions {
   now?: () => number;
@@ -19,7 +18,6 @@ export interface HubControlsOptions {
 
 const DEFAULT_CATALOG_TTL_MS = 60_000;
 const DEFAULT_GLOBAL_PERMISSION_TTL_MS = 60_000;
-const DEFAULT_MAX_SELECTIONS = 8;
 
 /**
  * Shared Hub control state owned by `HubContext` and read/written by both
@@ -33,14 +31,11 @@ export class HubControls {
   private readonly nowFn: () => number;
   private readonly catalogTtlMs: number;
   private readonly globalPermissionTtlMs: number;
-  private readonly maxSelections: number;
+  private readonly modelSelections: ModelSelectionStore;
 
   private cachedCatalog: HubModelCatalog | null = null;
   private catalogInFlight: Promise<HubModelCatalog> | null = null;
   private catalogGeneration = 0;
-
-  private readonly selections = new Map<string, HubModelSelection>();
-  private pendingNewSelection: HubModelSelection | undefined;
 
   private cachedGlobalPreset: string | undefined;
   private globalFetchedAt: number | null = null;
@@ -53,7 +48,7 @@ export class HubControls {
     this.nowFn = opts.now ?? Date.now;
     this.catalogTtlMs = Math.max(0, opts.catalogTtlMs ?? DEFAULT_CATALOG_TTL_MS);
     this.globalPermissionTtlMs = Math.max(0, opts.globalPermissionTtlMs ?? DEFAULT_GLOBAL_PERMISSION_TTL_MS);
-    this.maxSelections = Math.max(1, opts.maxSelections ?? DEFAULT_MAX_SELECTIONS);
+    this.modelSelections = new ModelSelectionStore({ maxSelections: opts.maxSelections });
   }
 
   async catalog(client: HubClient, opts?: { force?: boolean }): Promise<HubModelCatalog> {
@@ -90,43 +85,23 @@ export class HubControls {
   }
 
   selectionFor(cid: string): HubModelSelection | undefined {
-    return this.selections.get(cid);
+    return this.modelSelections.selectionFor(cid);
   }
 
   newSelection(): HubModelSelection | undefined {
-    return this.pendingNewSelection;
+    return this.modelSelections.newSelection();
   }
 
   takeNewSelection(): HubModelSelection | undefined {
-    const taken = this.pendingNewSelection;
-    if (taken === undefined)
-      return undefined;
-    this.pendingNewSelection = undefined;
-    this.changeVersion++;
-    return taken;
+    return this.modelSelections.takeNewSelection();
   }
 
   setSelection(cid: string | null, selection: HubModelSelection): void {
-    const copy: HubModelSelection = { id: selection.id, label: selection.label };
-    if (cid === null || cid.length === 0) {
-      this.pendingNewSelection = copy;
-      this.changeVersion++;
-      return;
-    }
-    this.selections.delete(cid);
-    this.selections.set(cid, copy);
-    while (this.selections.size > this.maxSelections) {
-      const oldest = this.selections.keys().next().value;
-      if (oldest === undefined)
-        break;
-      this.selections.delete(oldest);
-    }
-    this.changeVersion++;
+    this.modelSelections.setSelection(cid, selection);
   }
 
   clearSelection(cid: string): void {
-    if (this.selections.delete(cid))
-      this.changeVersion++;
+    this.modelSelections.clearSelection(cid);
   }
 
   async globalPermission(client: HubClient, opts?: { force?: boolean }): Promise<string | undefined> {
@@ -193,6 +168,6 @@ export class HubControls {
   }
 
   version(): number {
-    return this.changeVersion;
+    return this.changeVersion + this.modelSelections.version();
   }
 }

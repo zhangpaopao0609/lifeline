@@ -6,6 +6,7 @@ import type { CommandResult, SendMessageOptions, StopOptions } from '../../types
 import type { HubClient, HubInteractionPayload, HubQuestionResponse } from './client.js';
 import type { HubContext } from './context.js';
 import { isHubPermissionModeId, PERMISSION_INHERIT } from '@lifeline/protocol';
+import { hubActionOf } from '../local-api/interaction.js';
 import { HubAuthError, HubCertError, HubNotFoundError } from './client.js';
 import { HubControls } from './controls.js';
 import {
@@ -40,7 +41,6 @@ interface ClickActionOptions {
   answers?: QuestionAnswer[];
 }
 
-type HubAction = 'allow' | 'deny' | 'skip' | 'submit';
 type AnswersResult = { payload: HubInteractionPayload } | { error: string };
 
 const ANSWER_ALL_QUESTIONS = 'answer all questions before submitting';
@@ -474,21 +474,6 @@ function projectIdFromWindowId(windowId: string | undefined): string | undefined
     return undefined;
   const projectId = windowId.slice(HUB_PROJECT_WINDOW_PREFIX.length).trim();
   return projectId.length > 0 && projectId !== 'outside-of-project' ? projectId : undefined;
-}
-
-function hubActionOf(selectorPath: string): HubAction | null {
-  switch (selectorPath) {
-    case 'hub:allow':
-      return 'allow';
-    case 'hub:deny':
-      return 'deny';
-    case 'hub:skip':
-      return 'skip';
-    case 'hub:submit':
-      return 'submit';
-    default:
-      return null;
-  }
 }
 
 function approvalPayload(interaction: HubInteraction, allow: boolean): HubInteractionPayload | null {
