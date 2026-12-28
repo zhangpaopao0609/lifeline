@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-**远程控制本机上的 Cursor / CodeBuddy IDE** —— 在手机或浏览器上实时查看会话、批准操作、发送任务。
+**远程控制本机上的 Grok Build / CodeBuddy / Antigravity** —— 在手机或浏览器上实时查看会话、批准操作、发送任务。
 
 你的代码、IDE、环境都还在那台电脑上；Lifeline 只是把会话投影到网页，让你能从那台电脑前走开。
 
@@ -15,7 +15,7 @@
 - **批准 / 拒绝**：shell 命令、文件修改、MCP 调用、模式切换等审批卡的每个按钮都画出来
 - **回答问卷、发新指令、随时叫停**：发送有「送达 / 已确认 / 失败可重试」三态；停止等同于 IDE 里那颗停止键
 - **发文件**：字节随消息一起走（服务端不存），agent 落到 IDE 那台机器再交给 IDE——图片进多模态，其它进 `@file` chip；最多 4 个、单个 5MB
-- **多台机器、两个槽**：同一账号下的机器列表；Cursor 与 CodeBuddy 分开显示、分开控制
+- **多台机器、多槽位**：同一账号下的机器列表；Grok Build、Antigravity、CodeBuddy 与 VS Code 分开显示、分开控制
 - **离线机器也能看**：显示最后一份镜像（只读），不会白屏
 
 ## 接入一台电脑
@@ -32,7 +32,7 @@ lifeline setup --server-url http://<your-lifeline-server>
 - 安装位置：runtime 在 `~/.lifeline/`，命令在 `~/.local/bin/lifeline`（不在 PATH 时脚本会给出追加方法）
 - 源站地址就是上面那个（自托管常见 `http://<host>:8080`；有证书就用 https）
 - `setup` 打开浏览器完成登录（自托管是注册用户名和密码，或网关鉴权），机器归属记在登录人名下，之后只有本人能看见这台机器
-- CDP 端口由 agent 自行拉起，不用手动配置
+- Grok Build 与 Antigravity 直连本机本地接口（无需 CDP、不重启应用）；CodeBuddy / VS Code 的回环 CDP 端口由 agent 自行拉起，不用手动配置
 - 不支持 Alpine（musl）
 
 ## 日常命令
@@ -70,11 +70,11 @@ curl -fsSL http://<your-lifeline-server>/public/uninstall.sh | sh
 ## 架构
 
 ```
-浏览器 ──HTTP/WS──> packages/server  <──出站 WS + 机级 token──  packages/agent ──CDP(loopback)──> Cursor / CodeBuddy
+浏览器 ──HTTP/WS──> packages/server  <──出站 WS + 机级 token──  packages/agent ──本地接口 / CDP(loopback)──> Grok Build / Antigravity / CodeBuddy / VS Code
 ```
 
 - **server**：云端，静态页 + Fastify + socket.io，**不做任何 CDP**
-- **agent**：本地瘦客户端，跑磁盘会话投影与 CDP 活态栈，**出站**连接远端（不需要公网入口）
+- **agent**：本地瘦客户端，跑本地接口驱动（Grok Build / Antigravity）及磁盘会话投影与回环 CDP 活态栈（CodeBuddy / VS Code），**出站**连接远端（不需要公网入口）
 - **web**：Vite + React，控制台 + 官网
 
 机器身份与归属 token 存在 `~/.lifeline/config.json`；server 侧握手认不出归属就拒连。

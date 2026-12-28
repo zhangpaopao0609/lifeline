@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**Remote-control the Cursor / CodeBuddy IDE on your machine** — watch sessions, approve actions, and send tasks from a phone or browser.
+**Remote-control Grok Build / CodeBuddy / Antigravity on your machine** — watch sessions, approve actions, and send tasks from a phone or browser.
 
 Your code, IDE, and environment stay on that computer. Lifeline only projects the session onto the web so you can walk away from the desk.
 
@@ -15,7 +15,7 @@ Your code, IDE, and environment stay on that computer. Lifeline only projects th
 - **Approve / reject**: every button on approval cards (shell, file edits, MCP, mode switches) is drawn on the page
 - **Answer questionnaires, send new prompts, stop anytime**: send has three states (delivered / confirmed / failed-retryable); stop is the same key as in the IDE
 - **Send files**: the bytes ride inside the message (nothing is stored server-side); the agent drops them on the IDE machine and hands them to the IDE — images arrive as multimodal parts, anything else as an `@`-file chip. Up to 4 files, 5MB each
-- **Many machines, two slots**: machines under your account; Cursor and CodeBuddy shown and controlled separately
+- **Many machines, multiple slots**: machines under your account; Grok Build, Antigravity, CodeBuddy, and VS Code shown and controlled separately
 - **Offline machines stay readable**: last mirror, read-only — no blank screen
 
 ## Enroll a computer
@@ -31,7 +31,7 @@ lifeline setup --server-url http://<your-lifeline-server>
 - Install layout: runtime under `~/.lifeline/`, command at `~/.local/bin/lifeline` (the script tells you how to append PATH if needed)
 - The origin is the server URL above (self-host often `http://<host>:8080`; use https when you have a cert)
 - `setup` opens a browser to log in (self-host is a registered username and password, or gateway auth). The machine is owned by that login; only that person can see it afterwards
-- The agent brings up the CDP port itself — no manual config
+- Grok Build and Antigravity connect over their local APIs (no CDP, no restart); for CodeBuddy / VS Code the agent brings up loopback CDP itself — no manual config
 - Alpine (musl) is not supported
 
 ## Everyday commands
@@ -69,11 +69,11 @@ curl -fsSL http://<your-lifeline-server>/public/uninstall.sh | sh
 ## Architecture
 
 ```
-browser  --HTTP/WS-->  packages/server  <--outbound WS + per-machine token--  packages/agent  --CDP(loopback)-->  Cursor / CodeBuddy
+browser  --HTTP/WS-->  packages/server  <--outbound WS + per-machine token--  packages/agent  --Local API / CDP(loopback)-->  Grok Build / Antigravity / CodeBuddy / VS Code
 ```
 
 - **server**: cloud static pages + Fastify + socket.io. **No CDP.**
-- **agent**: local thin client; on-disk session projection and the CDP live stack. **Outbound** to the remote (no public inbound on the machine)
+- **agent**: local thin client; local API drivers (Grok Build / Antigravity) plus on-disk session projection and the loopback CDP live stack (CodeBuddy / VS Code). **Outbound** to the remote (no public inbound on the machine)
 - **web**: Vite + React, console + landing
 
 Machine identity and ownership token live in `~/.lifeline/config.json`. The server refuses the handshake if it cannot resolve ownership.
