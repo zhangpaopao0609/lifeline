@@ -2,6 +2,28 @@
 
 [English](./CHANGELOG.md) | **简体中文**
 
+## [0.8.2] - 2026-12-29
+
+### 功能
+
+- 原生支持 Linux 上的 Grok Build：运行 `~/.grok/agent-host-daemon` 的 Linux 机器（如 Remote-SSH 开发机）现可自动发现、连接并控制 `Grok Build`（及其他无头本地 API 槽位），不再需要设置 `LIFELINE_LINUX_CDP=1`；同机上的 CDP 槽位（`CodeBuddy`、`CodeBuddy Insiders`、`VS Code`）仍保持只读会话源，不探测 CDP 端口，也不再刷重连噪音日志。
+- 控制台现支持同一台 Linux 机器上可控槽位与只读槽位并存：可控槽位留在主机器列表并提供完整发送/中断/审批控制，只读槽位展示只读标识并禁用输入、模型/模式选择器及 `⌘K` 写操作，同机在可控与只读槽位间切换时可正常同步会话正文。
+
+### 修复
+
+- Linux 上执行 `lifeline status` 现会直接探测并展示本机 `Grok Build` daemon 状态，不再依赖 `LIFELINE_LINUX_CDP=1` 环境变量。
+
+## [0.8.1] - 2026-12-29
+
+### 功能
+
+- 为仍在使用旧版可操控 Cursor（`< 3.32.4`）的机器恢复 `Cursor` 桌面端槽位，并严格按存在门控显隐：仅当平台允许控制 IDE（macOS / Windows）、存在独立 `Cursor.app` / `Cursor.exe`、其 `product.json` 不是 Grok Build 且 Electron `EnableNodeCliInspectArguments` fuse 显式为 `'enabled'` 时才展示槽位、探测 CDP 与写入 `~/.cursor/argv.json`。Grok Build、`3.32.4–3.34.x`、仅残留 `state.vscdb` 或 Linux 机器均不展示也不写入（Grok Build 仍居控制台首位，已过时的 Cursor 3.32.4 CDP 公告弹窗保持移除）。
+
+### 修复
+
+- 加固双份 `Cursor.app` / `Cursor.exe` 共存时的自愈安全：macOS 检测、退出、重拉与 fuse 校验全程过滤掉原位升级的 Grok Build 包（且旧版中途退出时不再回退拉起 `/Applications/Cursor.app`）；Windows 候选排查过滤 Grok Build `product.json` 并继续检索注册表，检测到 Grok Build `Cursor.exe` 共存时跳过无过滤的 `taskkill /IM Cursor.exe`。
+- 服务端槽位清理现将已升级 agent 显式上报的空数组 `slots: []` 视为权威声明，仅装 Cursor 的机器升至 `3.32.4–3.34.x` 后可自动清理残留 `cursor` 记录，同时保持省略 `slots` 与全未知未来 `slots` 不误删。
+
 ## [0.8.0] - 2026-12-28
 
 ### 功能

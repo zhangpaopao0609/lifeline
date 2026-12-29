@@ -2,6 +2,28 @@
 
 **English** | [简体中文](./CHANGELOG.zh-CN.md)
 
+## [0.8.2] - 2026-12-29
+
+### Features
+
+- Native Linux Grok Build support: Linux machines (such as Remote-SSH devservers running `~/.grok/agent-host-daemon`) now automatically discover, connect, and control the `Grok Build` slot (and other headless local-API slots) without setting `LIFELINE_LINUX_CDP=1`, while same-host CDP slots (`CodeBuddy`, `CodeBuddy Insiders`, `VS Code`) remain strictly read-only content sources with zero CDP port probing or reconnect noise.
+- The console now supports mixed live and read-only IDE slots on the same Linux host: live slots stay in the main machine list with full send/stop/approval controls, read-only slots show a read-only indicator with composer controls, model/mode pickers, and `⌘K` write actions disabled, and switching between live and read-only slots on the same host syncs session bodies cleanly.
+
+### Bug Fixes
+
+- `lifeline status` on Linux now probes and displays the local `Grok Build` daemon status without requiring `LIFELINE_LINUX_CDP=1`.
+
+## [0.8.1] - 2026-12-29
+
+### Features
+
+- Restored the `Cursor` desktop slot exclusively for controllable legacy Cursor (`< 3.32.4`) installations — gated on `canControlIde()`, an installed `Cursor.app` / `Cursor.exe` whose `product.json` is not Grok Build, and Electron's `EnableNodeCliInspectArguments` fuse strictly set to `'enabled'`. Machines on Grok Build, Cursor `3.32.4–3.34.x`, residual `state.vscdb` files, or Linux never display the slot, never probe Cursor CDP, and never write `~/.cursor/argv.json` (Grok Build remains the first slot, and the outdated Cursor 3.32.4 CDP notice stays removed).
+
+### Bug Fixes
+
+- Hardened dual-install `Cursor.app` / `Cursor.exe` coexistence so macOS detection, quit, relaunch, and fuse checks ignore in-place upgraded Grok Build bundles (and never fall back to launching `/Applications/Cursor.app` if legacy Cursor exits mid-relaunch), while Windows rejects Grok Build `product.json` candidates (continuing into registry lookup) and refuses unfiltered `taskkill /IM Cursor.exe` when Grok Build `Cursor.exe` coexists.
+- Server slot pruning now treats an explicit wire-empty `slots: []` from an upgraded agent as authoritative, clearing stale `cursor` rows automatically when a Cursor-only machine upgrades to `3.32.4–3.34.x` while keeping omitted `slots` and all-unknown future `slots` non-pruning.
+
 ## [0.8.0] - 2026-12-28
 
 ### Features
