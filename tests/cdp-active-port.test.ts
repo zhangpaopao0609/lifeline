@@ -8,6 +8,7 @@ import {
   clearEndpointCache,
   codeBuddyActivePortCandidates,
   codeBuddyInsidersActivePortCandidates,
+  cursorActivePortCandidates,
   parseDevToolsActivePort,
   parseDevToolsActivePortUuid,
   resolveEndpoint,
@@ -115,6 +116,40 @@ describe('parseDevToolsActivePortUuid', () => {
     assert.equal(parseDevToolsActivePortUuid('9223\n/devtools/browser/restored'), undefined);
     assert.equal(parseDevToolsActivePortUuid('9223\n/devtools/browser/poisoned'), undefined);
     assert.equal(parseDevToolsActivePortUuid('9223'), undefined);
+  });
+});
+
+describe('cursorActivePortCandidates', () => {
+  // Always build expected values with join: production code is join(home, …) and yields backslashes on Windows,
+  // so a hard-coded `/Users/me/...` in the assertion would fail the whole suite on Windows.
+  it('points darwin at Application Support, never ~/.cursor', () => {
+    const paths = cursorActivePortCandidates('/Users/me', 'darwin');
+    assert.deepEqual(paths, [
+      join('/Users/me', 'Library', 'Application Support', 'Cursor', 'DevToolsActivePort'),
+    ]);
+    assert.equal(paths.some(p => p.split(/[\\/]/).includes('.cursor')), false);
+  });
+
+  it('points linux at ~/.config/Cursor', () => {
+    assert.deepEqual(cursorActivePortCandidates('/home/me', 'linux'), [
+      join('/home/me', '.config', 'Cursor', 'DevToolsActivePort'),
+    ]);
+  });
+
+  // Windows: measured Cursor DevToolsActivePort lives in userDataDir (%APPDATA%\Cursor)
+  it('points win32 at %APPDATA%\\Cursor', () => {
+    const env = { APPDATA: 'C:\\u\\AppData\\Roaming' };
+    assert.deepEqual(cursorActivePortCandidates('C:\\u', 'win32', env), [
+      'C:\\u\\AppData\\Roaming\\Cursor\\DevToolsActivePort',
+    ]);
+  });
+
+  it('never returns a POSIX path on win32', () => {
+    const env = { APPDATA: 'C:\\u\\AppData\\Roaming' };
+    for (const p of cursorActivePortCandidates('C:\\u', 'win32', env)) {
+      assert.equal(p.startsWith('.config') || p.includes('/.config/'), false, p);
+      assert.equal(p.includes('/'), false, `win32 候选不该混进正斜杠: ${p}`);
+    }
   });
 });
 

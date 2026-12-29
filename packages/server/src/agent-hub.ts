@@ -174,6 +174,12 @@ interface AgentConn {
    */
   slots?: IdeKind[];
   /**
+   * True only when the agent explicitly sent wire-empty `slots: []` (as opposed to
+   * omitting `slots` or sending only unknown/retired strings that filtered to `[]`).
+   * Only an explicit empty array authorizes pruning all existing slots.
+   */
+  explicitEmptySlots?: boolean;
+  /**
    * This machine is **content-source only** (Linux: the agent does not connect CDP, does not take over input).
    * `undefined` = old agent. The "content source" group only honors this — don't use "app not on the list"
    * as the criterion (review R1).
@@ -392,12 +398,13 @@ export class AgentDirectory extends EventEmitter {
   }
 
   /**
-   * When an upgraded agent reports non-empty `slots`, drop any IDE slots no longer declared
-   * across SQLite, in-memory state, and the missing-session cache, then notify browsers.
-   * Never runs when `slots` is omitted or empty (old agents).
+   * When an upgraded agent reports non-empty `slots` or explicit wire-empty `slots: []`,
+   * drop any IDE slots no longer declared across SQLite, in-memory state, and the
+   * missing-session cache, then notify browsers.
+   * Never runs when `slots` is omitted or contained only unknown strings that filtered to `[]`.
    */
   private pruneOrphanedSlots(conn: AgentConn): void {
-    if (conn.slots === undefined || conn.slots.length === 0)
+    if (conn.slots === undefined || (conn.slots.length === 0 && !conn.explicitEmptySlots))
       return;
     const { agentId } = conn;
     const allowed = new Set<IdeKind>(conn.slots);
@@ -717,6 +724,7 @@ export class AgentDirectory extends EventEmitter {
     // unknown value must not become a routable slot (and must not be mistaken for
     // `cursor` either — the intersection is explicit).
     conn.slots = Array.isArray(info.slots) ? info.slots.filter(isIdeKind) : undefined;
+    conn.explicitEmptySlots = Array.isArray(info.slots) && info.slots.length === 0;
     conn.contentSource = typeof info.contentSource === 'boolean' ? info.contentSource : undefined;
     // OS the machine self-reports. Overlay only when it reported one: old agents omit this field; don't clear
     // the value we have (platform is a machine property, independent of CLI version; unrecognized strings count as unreported).

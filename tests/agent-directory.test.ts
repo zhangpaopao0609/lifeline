@@ -1208,7 +1208,7 @@ describe('AgentDirectory', () => {
       assert.equal(outward.ides.codebuddy?.connected, true);
     });
 
-    it('never prunes for old agents omitting slots or sending empty slots', () => {
+    it('preserves slots for omitted or all-unknown slots, and prunes stale cursor on explicit wire-empty slots: []', () => {
       sessionStore.writeIndex('agent-compat', [
         { ...sessionMeta('s-ins'), ref: { ide: 'codebuddy-insiders', workspaceId: 'ws1', sessionId: 's-ins' } },
       ]);
@@ -1220,9 +1220,41 @@ describe('AgentDirectory', () => {
       assert.deepEqual(d.listMachines().find(m => m.agentId === 'agent-compat')?.contentIdes, ['codebuddy-insiders']);
 
       const s2 = fakeSocket('s2');
-      d.register(s2, { agentId: 'agent-compat', hostname: 'compat-box', slots: [] });
+      d.register(s2, { agentId: 'agent-compat', hostname: 'compat-box', slots: ['future-ide'] });
       assert.equal(sessionStore.readIndex('agent-compat').length, 1);
       assert.deepEqual(d.listMachines().find(m => m.agentId === 'agent-compat')?.contentIdes, ['codebuddy-insiders']);
+
+      sessionStore.writeIndex('agent-empty', [
+        { ...sessionMeta('s-cur'), ref: { ide: 'cursor', workspaceId: 'ws1', sessionId: 's-cur' } },
+      ]);
+      sessionStore.writeSession('agent-empty', 's-cur', [human('h2')], 'cursor', 1);
+
+      const s3 = fakeSocket('s3');
+      d.register(s3, { agentId: 'agent-empty', hostname: 'empty-box', slots: ['cursor'] });
+      d.applyFull(s3, {
+        ides: {
+          cursor: { ...emptyCursorState(), connected: true },
+        },
+      });
+      assert.deepEqual(d.listMachines().find(m => m.agentId === 'agent-empty')?.contentIdes, ['cursor']);
+      assert.equal(d.getStateOrEmpty('agent-empty').ides.cursor?.connected, true);
+
+      const indexEvents: Array<[string, SessionsIndexPayload]> = [];
+      const fullEvents: Array<[string, AgentIdesState]> = [];
+      d.on('sessions:index', (agentId: string, payload: SessionsIndexPayload) => indexEvents.push([agentId, payload]));
+      d.on('state:full', (agentId: string, state: AgentIdesState) => fullEvents.push([agentId, state]));
+
+      const s4 = fakeSocket('s4');
+      d.register(s4, { agentId: 'agent-empty', hostname: 'empty-box', slots: [] });
+
+      assert.deepEqual(sessionStore.readIndex('agent-empty'), []);
+      assert.equal(sessionStore.readSession('agent-empty', 's-cur', 'cursor'), null);
+      assert.equal(d.listMachines().find(m => m.agentId === 'agent-empty')?.contentIdes, undefined);
+      assert.equal(d.getStateOrEmpty('agent-empty').ides.cursor, undefined);
+      assert.deepEqual(indexEvents, [['agent-empty', { sessions: [], reportedIdes: ['cursor'] }]]);
+      assert.equal(fullEvents.length, 1);
+      assert.equal(fullEvents[0][0], 'agent-empty');
+      assert.equal(fullEvents[0][1].ides.cursor, undefined);
     });
 
     it('tolerates SQLite failure during pruneSlotsNotIn without aborting registration', () => {

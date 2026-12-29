@@ -56,19 +56,29 @@ const workbench = {
 };
 
 describe('identityOf', () => {
-  it('matches CodeBuddy tokens (slashes optional, so a rename still matches)', () => {
+  it('matches Cursor and CodeBuddy tokens (slashes optional, so a rename still matches)', () => {
+    assert.equal(identityOf(CURSOR_UA, 'cursor'), 'match');
     assert.equal(identityOf(BUDDY_UA, 'codebuddy'), 'match');
     assert.equal(identityOf(BUDDY_UA, 'codebuddy-insiders'), 'match');
-    // Relaxed to not require a slash: renamed products like CodeBuddyAI/ still match
+    // Relaxed to not require a slash: renamed products like CursorNext/ and CodeBuddyAI/ still match
+    assert.equal(identityOf('Mozilla/5.0 CursorNext/1.0 Chrome/160', 'cursor'), 'match');
     assert.equal(identityOf('Mozilla/5.0 CodeBuddyAI/2.0', 'codebuddy'), 'match');
     assert.equal(identityOf('Mozilla/5.0 CodeBuddyCNInsiders/1.122.1', 'codebuddy-insiders'), 'match');
     assert.equal(identityOf(CURSOR_UA, 'codebuddy'), 'foreign');
   });
   it('is unknown when UA is missing or unrecognisable', () => {
+    assert.equal(identityOf(undefined, 'cursor'), 'unknown');
+    assert.equal(identityOf('', 'cursor'), 'unknown');
+    assert.equal(identityOf('   ', 'cursor'), 'unknown');
+    assert.equal(identityOf('Mozilla/5.0 SomethingNew/1.0', 'cursor'), 'unknown');
     assert.equal(identityOf(undefined, 'codebuddy'), 'unknown');
     assert.equal(identityOf('', 'codebuddy'), 'unknown');
     assert.equal(identityOf('   ', 'codebuddy'), 'unknown');
     assert.equal(identityOf('Mozilla/5.0 SomethingNew/1.0', 'codebuddy'), 'unknown');
+  });
+  it('flags vanilla Chrome and VS Code as foreign on the cursor slot', () => {
+    assert.equal(identityOf(CHROME_UA, 'cursor'), 'foreign');
+    assert.equal(identityOf(VSCODE_UA, 'cursor'), 'foreign');
   });
   // Slot split: the VSCode plugin host has its own slot, so a VSCode UA is the
   // `vscode` slot's OWN token and foreign to `codebuddy` (which is the IDE again).
@@ -209,6 +219,33 @@ describe('probeCdpEndpoint', () => {
     const r = await probeCdpEndpoint(url, 'vscode', { fetch });
     assert.equal(r.kind, 'not-cdp');
     assert.equal(r.notCdpCause, 'foreign');
+  });
+  it('maps empty list + Cursor UA to no-window on cursor slot', async () => {
+    const fetch = fetchMap({
+      [`${url}/json`]: () => jsonResp(200, []),
+      [`${url}/json/version`]: () => jsonResp(200, { 'Browser': 'Chrome/148', 'User-Agent': CURSOR_UA }),
+    });
+    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    assert.equal(r.kind, 'no-window');
+  });
+  it('does not treat a VS Code workbench as Cursor ok (rule 2: 安装路径)', async () => {
+    const fetch = fetchMap({
+      [`${url}/json`]: () => jsonResp(200, [{ ...workbench, url: VSCODE_WB }]),
+      [`${url}/json/version`]: () => jsonResp(200, { 'Browser': 'Chrome/148', 'User-Agent': VSCODE_UA }),
+    });
+    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    assert.equal(r.kind, 'not-cdp');
+    assert.equal(r.notCdpCause, 'foreign');
+  });
+  it('accepts a Cursor.app workbench on the cursor slot', async () => {
+    const CURSOR_WB = 'vscode-file://vscode-app/Applications/Cursor.app/Contents/Resources/app/out/vs/code/electron-sandbox/workbench/workbench.html';
+    const fetch = fetchMap({
+      [`${url}/json`]: () => jsonResp(200, [{ ...workbench, url: CURSOR_WB }]),
+      [`${url}/json/version`]: () => jsonResp(200, { 'User-Agent': CURSOR_UA }),
+    });
+    const r = await probeCdpEndpoint(url, 'cursor', { fetch });
+    assert.equal(r.kind, 'ok');
+    assert.equal(r.target?.id, 't1');
   });
   it('rejects a Cursor.app workbench as foreign on both codebuddy and vscode slots (rule 2)', async () => {
     const CURSOR_WB = 'vscode-file://vscode-app/Applications/Cursor.app/Contents/Resources/app/out/vs/code/electron-sandbox/workbench/workbench.html';

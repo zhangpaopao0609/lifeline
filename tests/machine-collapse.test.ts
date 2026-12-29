@@ -219,10 +219,10 @@ describe('collapsedPendingApprovals', () => {
     const machine = makeMachine({
       ides: {
         'grok-build': { connected: true, pendingApprovals: 1 },
-        // Simulate retired cursor and a future/unknown key that visibleSlots drops
+        // Simulate retired-ide and a future/unknown key that visibleSlots drops
         ...({
-          cursor: { connected: true, pendingApprovals: 5 },
-          unknownIde: { connected: true, pendingApprovals: 9 },
+          'retired-ide': { connected: true, pendingApprovals: 5 },
+          'unknownIde': { connected: true, pendingApprovals: 9 },
         } as Record<string, unknown>),
       } as MachineInfo['ides'],
     });

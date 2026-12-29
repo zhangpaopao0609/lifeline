@@ -183,7 +183,7 @@ export function discoverGrokBuildDaemon(deps: DiscoverGrokBuildDeps = {}): GrokB
   return daemon;
 }
 
-function isGrokBuildProductJson(raw: string): boolean {
+export function isGrokBuildProductJson(raw: string): boolean {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

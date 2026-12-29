@@ -45,7 +45,7 @@ describe('view query', () => {
   });
 
   it('drops unknown fields and unknown/retired ides', () => {
-    assert.equal(parseIdeParam('cursor'), null);
+    assert.equal(parseIdeParam('cursor'), 'cursor');
     assert.equal(parseIdeParam('retired-ide'), null);
     assert.equal(parseIdeParam(''), null);
     assert.equal(parseIdeParam(null), null);
@@ -53,7 +53,7 @@ describe('view query', () => {
     assert.equal(parseIdeParam('codebuddy'), 'codebuddy');
     assert.equal(parseIdeParam('codebuddy-vscode'), 'vscode');
     assert.deepEqual(parseViewQuery('?m=mac-1&ide=nope&zzz=1'), { agentId: 'mac-1' });
-    assert.deepEqual(parseViewQuery('?m=mac-1&ide=cursor&s=c1'), { agentId: 'mac-1', sessionId: 'c1' });
+    assert.deepEqual(parseViewQuery('?m=mac-1&ide=cursor&s=c1'), { agentId: 'mac-1', ide: 'cursor', sessionId: 'c1' });
     assert.deepEqual(parseViewQuery('?m=mac-1&ide=retired-ide&s=c1'), { agentId: 'mac-1', sessionId: 'c1' });
     assert.deepEqual(parseViewQuery('?m=mac-1&ide=vscode'), { agentId: 'mac-1', ide: 'vscode' });
   });
@@ -109,7 +109,7 @@ describe('stored view', () => {
     assert.deepEqual(readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{"ide":"nope"}' })), {});
     assert.deepEqual(
       readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"cursor","sessionId":"c1"}' })),
-      { agentId: 'mac-1', sessionId: 'c1' },
+      { agentId: 'mac-1', ide: 'cursor', sessionId: 'c1' },
     );
     assert.deepEqual(
       readStoredView(memoryStorage({ [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"retired-ide","sessionId":"c1"}' })),
@@ -151,15 +151,15 @@ describe('resolveInitialView', () => {
     assert.deepEqual(resolveInitialView('?m=mac-2', storage), { agentId: 'mac-2' });
   });
 
-  it('drops retired cursor from query and localStorage so initial ide falls back to IDE_KINDS[0]', () => {
-    const cursorStorage = memoryStorage({
-      [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"cursor","sessionId":"c1"}',
+  it('drops retired-ide from query and localStorage so initial ide falls back to IDE_KINDS[0]', () => {
+    const retiredStorage = memoryStorage({
+      [VIEW_STORAGE_KEY]: '{"agentId":"mac-1","ide":"retired-ide","sessionId":"c1"}',
     });
-    const fromStorage = resolveInitialView('', cursorStorage);
+    const fromStorage = resolveInitialView('', retiredStorage);
     assert.deepEqual(fromStorage, { agentId: 'mac-1', sessionId: 'c1' });
     assert.equal(fromStorage.ide ?? IDE_KINDS[0], IDE_KINDS[0]);
 
-    const fromQuery = resolveInitialView('?m=mac-2&ide=cursor&s=c2', cursorStorage);
+    const fromQuery = resolveInitialView('?m=mac-2&ide=retired-ide&s=c2', retiredStorage);
     assert.deepEqual(fromQuery, { agentId: 'mac-2', sessionId: 'c2' });
     assert.equal(fromQuery.ide ?? IDE_KINDS[0], IDE_KINDS[0]);
   });

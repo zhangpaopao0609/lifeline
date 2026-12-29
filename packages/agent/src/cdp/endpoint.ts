@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import {
   appDataDir,
+  cursorActivePortFileCandidates,
   vscodeActivePortFileCandidates,
 } from '../win-paths.js';
 
@@ -24,6 +25,19 @@ export function clearEndpointCache(ide?: IdeKind): void {
   if (ide)
     cache.delete(ide);
   else cache.clear();
+}
+
+export function cursorActivePortCandidates(
+  home = homedir(),
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (platform === 'darwin') {
+    return [join(home, 'Library', 'Application Support', 'Cursor', 'DevToolsActivePort')];
+  }
+  if (platform === 'win32')
+    return cursorActivePortFileCandidates(env, home);
+  return [join(home, '.config', 'Cursor', 'DevToolsActivePort')];
 }
 
 /**

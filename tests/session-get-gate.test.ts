@@ -88,7 +88,8 @@ describe('slots capability gate', () => {
 
     d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c3', ide: 'vscode', text: 'hi' }, reply);
     d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c4', ide: 'grok-build', text: 'hi' }, reply);
-    d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c4-cursor', ide: 'cursor' as never, text: 'hi' }, reply);
+    d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c4-cursor', ide: 'cursor', text: 'hi' }, reply);
+    d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c4-retired', ide: 'retired-ide' as never, text: 'hi' }, reply);
     d.ingestBrowserCommand('m1', 'command:send_message', { commandId: 'c5', ide: 'codebuddy', text: 'hi' }, reply);
 
     const results = reply.events
@@ -97,7 +98,8 @@ describe('slots capability gate', () => {
     assert.deepEqual(results.map(r => [r.commandId, r.errorCode]), [
       ['c3', 'ide-agent-incompatible'],
       ['c4', 'ide-agent-incompatible'],
-      ['c4-cursor', 'invalid-payload'],
+      ['c4-cursor', 'ide-agent-incompatible'],
+      ['c4-retired', 'invalid-payload'],
     ]);
     assert.equal(firstArg<{ commandId?: string; ide?: string }>(agent.events, 'command:send_message')?.commandId, 'c5');
     assert.equal(firstArg<{ commandId?: string; ide?: string }>(agent.events, 'command:send_message')?.ide, 'codebuddy');

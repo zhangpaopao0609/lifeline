@@ -1,7 +1,12 @@
 import type { DaemonOutcome } from '../ui.js';
+import { isLegacyCursorPresent } from '../../../agent/src/drivers/cursor/presence.js';
+import { canControlIde } from '../../../agent/src/live-ides.js';
+import { cursorArgvPath } from '../cdp-argv-file.js';
 import {
   applyCodeBuddyCdpArgv,
+  applyCursorCdpArgv,
   cdpArgvLines,
+  cdpNotReachable,
   cdpSummary,
 } from '../cdp-argv-state.js';
 import { cliConfigPath, codebuddyProviderEnv, loadCliConfig, lookupCliProvider, resolveAgentId, saveCliConfig, withPersistedCliProviders } from '../config.js';
@@ -118,7 +123,7 @@ async function exchangeSetupCode(base: string, code: string, agentId: string): P
 async function finishSetup(base: string, agentToken: string, agentId: string): Promise<void> {
   const existing = loadCliConfig();
   const cdpUrl = existing?.cdpUrl || 'http://127.0.0.1:9222';
-  const codebuddy = applyCodeBuddyCdpArgv({
+  const cursor = applyCursorCdpArgv({
     serverUrl: base,
     agentToken,
     cdpUrl,
@@ -130,6 +135,7 @@ async function finishSetup(base: string, agentToken: string, agentId: string): P
     managedCodebuddyCdpArgv: existing?.managedCodebuddyCdpArgv,
     includeProcess: existing?.includeProcess,
   });
+  const codebuddy = applyCodeBuddyCdpArgv(cursor.config);
   saveCliConfig(withPersistedCliProviders({
     config: codebuddy.config,
     existing,
@@ -137,12 +143,16 @@ async function finishSetup(base: string, agentToken: string, agentId: string): P
     ...codebuddyProviderEnv(process.env),
   }));
 
-  const cdp = cdpSummary(codebuddy.state, { codebuddyPaths: codebuddy.paths });
+  const cdp = cdpSummary(cursor.state, codebuddy.state, { codebuddyPaths: codebuddy.paths });
 
   log('');
   row('config', shortPath(cliConfigPath()));
   row('cdp', cdp.value);
   for (const note of cdp.notes) detail(note);
+  // Only probe/hint for legacy Cursor when present and controllable (Linux = content source).
+  const cdpNote = cursor.state !== 'skipped' && canControlIde() ? await cdpNotReachable(cdpUrl) : undefined;
+  if (cdpNote)
+    detail(cdpNote);
 
   // Printed before the daemon line so the report follows the actual order of work.
   const daemon = startAgentAfterSetup();
@@ -207,9 +217,14 @@ export async function cmdSetup(serverUrlFlag?: string, codeFlag?: string): Promi
       process.exit(1);
     }
 
-    const cdpUrl = existing?.cdpUrl || 'http://127.0.0.1:9222';
+    const legacyCursor = isLegacyCursorPresent();
+    const cdpUrl = legacyCursor
+      ? ((await asker.ask(`Cursor CDP URL [${existing?.cdpUrl ?? 'http://127.0.0.1:9222'}]: `))
+        || existing?.cdpUrl
+        || 'http://127.0.0.1:9222')
+      : (existing?.cdpUrl || 'http://127.0.0.1:9222');
 
-    const codebuddy = applyCodeBuddyCdpArgv({
+    const cursor = applyCursorCdpArgv({
       serverUrl: serverUrl.replace(/\/+$/, ''),
       agentToken,
       cdpUrl,
@@ -219,7 +234,8 @@ export async function cmdSetup(serverUrlFlag?: string, codeFlag?: string): Promi
       managedCdpArgv: existing?.managedCdpArgv,
       managedCodebuddyCdpArgv: existing?.managedCodebuddyCdpArgv,
       includeProcess: existing?.includeProcess,
-    });
+    }, { isLegacyPresent: () => legacyCursor });
+    const codebuddy = applyCodeBuddyCdpArgv(cursor.config);
     saveCliConfig(withPersistedCliProviders({
       config: codebuddy.config,
       existing,
@@ -229,6 +245,9 @@ export async function cmdSetup(serverUrlFlag?: string, codeFlag?: string): Promi
 
     log('');
     row('config', shortPath(cliConfigPath()));
+    if (cursor.state !== 'skipped') {
+      for (const line of cdpArgvLines('Cursor', cursor.state, [cursorArgvPath()], 0)) detail(line);
+    }
     for (const line of cdpArgvLines('CodeBuddy', codebuddy.state, codebuddy.paths, 0)) {
       detail(line);
     }

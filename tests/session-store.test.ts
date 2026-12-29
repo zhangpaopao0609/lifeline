@@ -435,23 +435,23 @@ describe('SessionStore', () => {
     }
   });
 
-  it('writeIndex and mergeIndex ignore sessions with unknown or retired ide (including cursor) instead of folding them', () => {
+  it('writeIndex and mergeIndex accept cursor while ignoring unknown or retired-ide rows', () => {
     const retired = meta({ ref: { ide: 'retired-ide' as never, workspaceId: 'ws', sessionId: 's-retired' }, title: 'Old' });
-    const cursorRow = meta({ ref: { ide: 'cursor' as never, workspaceId: 'ws', sessionId: 's-cursor' }, title: 'Legacy Cursor' });
+    const cursorRow = meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's-cursor' }, title: 'Legacy Cursor' });
     const valid = meta({ ref: { ide: 'codebuddy', workspaceId: 'ws', sessionId: 's-cb' }, title: 'Valid' });
 
     store.writeIndex('agent-a', [retired, cursorRow, valid]);
     assert.deepEqual(
-      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
-      ['codebuddy:s-cb'],
+      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`).sort(),
+      ['codebuddy:s-cb', 'cursor:s-cursor'],
     );
 
     const retired2 = meta({ ref: { ide: 'retired-ide' as never, workspaceId: 'ws', sessionId: 's-retired-2' }, title: 'Old2' });
-    const cursorRow2 = meta({ ref: { ide: 'cursor' as never, workspaceId: 'ws', sessionId: 's-cursor-2' }, title: 'Legacy Cursor 2' });
+    const cursorRow2 = meta({ ref: { ide: 'cursor', workspaceId: 'ws', sessionId: 's-cursor-2' }, title: 'Legacy Cursor 2' });
     store.mergeIndex('agent-a', [retired2, cursorRow2]);
     assert.deepEqual(
-      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
-      ['codebuddy:s-cb'],
+      store.readIndex('agent-a').map(r => `${r.ref.ide}:${r.ref.sessionId}`).sort(),
+      ['codebuddy:s-cb', 'cursor:s-cursor', 'cursor:s-cursor-2'],
     );
   });
 
@@ -500,10 +500,10 @@ describe('SessionStore', () => {
     }
 
     const prunedA = store.pruneSlotsNotIn('agent-a', new Set(['grok-build', 'codebuddy']));
-    assert.deepEqual(prunedA, ['codebuddy-insiders']);
+    assert.deepEqual([...prunedA].sort(), ['codebuddy-insiders', 'cursor']);
 
     const prunedB = store.pruneSlotsNotIn('agent-b', new Set(['grok-build', 'codebuddy']));
-    assert.deepEqual(prunedB, []);
+    assert.deepEqual(prunedB, ['cursor']);
 
     const verify = new Database(dbPath);
     try {
@@ -527,7 +527,7 @@ describe('SessionStore', () => {
     }
   });
 
-  it('AgentDirectory.restoreContentIdes and readSessionIndex ignore pre-existing cursor and retired-ide rows in SQLite', async () => {
+  it('AgentDirectory.restoreContentIdes and readSessionIndex keep cursor while ignoring retired-ide rows in SQLite', async () => {
     const { loadBetterSqlite3 } = await import('../packages/server/src/load-sqlite.js');
     const Database = loadBetterSqlite3();
     const dbPath = join(dir, 'sessions.sqlite');
@@ -564,15 +564,21 @@ describe('SessionStore', () => {
       const directory = new AgentDirectory(identity, { persistDebounceMs: 0, sessionStore: store });
       try {
         assert.deepEqual(
-          directory.readSessionIndex('agent-mixed').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
-          ['codebuddy:s-cb'],
+          directory.readSessionIndex('agent-mixed').map(r => `${r.ref.ide}:${r.ref.sessionId}`).sort(),
+          ['codebuddy:s-cb', 'cursor:s-cur-mixed'],
         );
-        assert.deepEqual(directory.readSessionIndex('agent-cursor-only'), []);
+        assert.deepEqual(
+          directory.readSessionIndex('agent-cursor-only').map(r => `${r.ref.ide}:${r.ref.sessionId}`),
+          ['cursor:s-cur-only'],
+        );
         assert.deepEqual(directory.readSessionIndex('agent-retired-only'), []);
 
         const machines = directory.listMachines();
-        assert.deepEqual(machines.find(m => m.agentId === 'agent-mixed')?.contentIdes, ['codebuddy']);
-        assert.equal(machines.find(m => m.agentId === 'agent-cursor-only')?.contentIdes, undefined);
+        assert.deepEqual(
+          [...(machines.find(m => m.agentId === 'agent-mixed')?.contentIdes ?? [])].sort(),
+          ['codebuddy', 'cursor'],
+        );
+        assert.deepEqual(machines.find(m => m.agentId === 'agent-cursor-only')?.contentIdes, ['cursor']);
         assert.equal(machines.find(m => m.agentId === 'agent-retired-only')?.contentIdes, undefined);
       }
       finally {

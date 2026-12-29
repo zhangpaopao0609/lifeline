@@ -7,7 +7,7 @@ import type { CodeBuddyExtractor } from '../drivers/codebuddy/extractor.js';
 import type { IdeSlot } from '../ide-slot.js';
 import type { ContentSource } from '../sources/content-source.js';
 import type { StateManager } from '../state-manager.js';
-import type { AgentConfig, CursorState, IdeKind, WindowKind } from '../types.js';
+import type { AgentConfig, CursorState, IdeKind, SelectorConfig, WindowKind } from '../types.js';
 
 export type AnyExtractor = Pick<CodeBuddyExtractor, 'start' | 'stop' | 'pause' | 'resume' | 'pollNow' | 'setClient'>;
 export type AnyExecutor = CommandExecutorApi;
@@ -51,6 +51,7 @@ export interface LiveSlotHandle {
 
 /** Extractor factory context. */
 export interface ExtractorFactoryContext {
+  selectors?: SelectorConfig;
   onExtraction: (state: CursorState | null, errorMessage?: string | null) => void;
   /** Workbench active-window title. */
   activeWindowTitle: () => string;
@@ -60,6 +61,7 @@ export interface ExtractorFactoryContext {
 
 /** Executor factory context. */
 export interface ExecutorFactoryContext {
+  selectors?: SelectorConfig;
   /** Executor window-kind provider. */
   windowKindProvider: () => 'agents' | 'project';
 }

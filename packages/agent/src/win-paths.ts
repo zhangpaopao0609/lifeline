@@ -84,6 +84,20 @@ export function cursorArgvPath(env: WinEnv = process.env, home: string = homedir
 }
 
 /**
+ * Candidate **file paths** for `DevToolsActivePort` (**not the port**).
+ *
+ * The `File` in the name is deliberate: `cdp-endpoint.ts` has another
+ * `cursorActivePortCandidates(home, platform)` with the same meaning but
+ * different parameters; the same name would force import aliases at call
+ * sites and is easy to misread. Returning an array (even with one entry)
+ * matches CodeBuddy's multi-candidate shape so callers uniformly `.some()` /
+ * `.find()`.
+ */
+export function cursorActivePortFileCandidates(env: WinEnv = process.env, home: string = homedir()): string[] {
+  return [win32.join(cursorUserDataDir(env, home), 'DevToolsActivePort')];
+}
+
+/**
  * CodeBuddy desktop channel names, in preference order: Chinese stable, then
  * international, then the Chinese **Insiders** channel.
  *
@@ -213,11 +227,13 @@ export function installedCodeBuddyImageNames(
 }
 
 /** Image name in `tasklist /FI "IMAGENAME eq <name>"`. */
+export const CURSOR_IMAGE_NAME = 'Cursor.exe';
 export const CODEBUDDY_IMAGE_NAMES = ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe'];
 /** VSCode's image name (CodeBuddy plugin host). */
 export const VSCODE_IMAGE_NAME = 'Code.exe';
 
 /** Executable names that may be registered under `App Paths`. */
+export const CURSOR_APP_PATHS_EXES = ['Cursor.exe'];
 export const CODEBUDDY_APP_PATHS_EXES = ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe'];
 export const VSCODE_APP_PATHS_EXES = ['Code.exe'];
 

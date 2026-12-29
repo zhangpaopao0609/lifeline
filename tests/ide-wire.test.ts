@@ -10,23 +10,26 @@ import {
 import { emptyCursorState } from '../packages/server/src/pages/empty-state.js';
 
 describe('ide wire', () => {
-  it('exposes the 5 active IDE_KINDS and IDE_LABELS in canonical order', () => {
-    assert.deepEqual(IDE_KINDS, ['grok-build', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity']);
+  it('exposes the 6 active IDE_KINDS and IDE_LABELS in canonical order', () => {
+    assert.deepEqual(IDE_KINDS, ['grok-build', 'cursor', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity']);
     assert.deepEqual(IDE_LABELS, {
       'grok-build': 'Grok Build',
+      'cursor': 'Cursor',
       'codebuddy': 'CodeBuddy',
       'codebuddy-insiders': 'CodeBuddy Insiders',
       'vscode': 'VS Code',
       'antigravity': 'Antigravity Hub',
     });
-    assert.equal(isIdeKind('cursor'), false);
+    assert.equal(isIdeKind('cursor'), true);
+    assert.equal(isIdeKind('retired-ide'), false);
     assert.equal(isIdeKind('grok-build'), true);
   });
 
-  it('parseIde defaults unknown and retired cursor values to grok-build', () => {
+  it('parseIde recognizes cursor and defaults unknown or retired values to grok-build', () => {
     assert.equal(parseIde('codebuddy'), 'codebuddy');
     assert.equal(parseIde('grok-build'), 'grok-build');
-    assert.equal(parseIde('cursor'), 'grok-build');
+    assert.equal(parseIde('cursor'), 'cursor');
+    assert.equal(parseIde('retired-ide'), 'grok-build');
     assert.equal(parseIde(undefined), 'grok-build');
     assert.equal(parseIde('vscode'), 'vscode');
     assert.equal(parseIde('codebuddy-vscode'), 'grok-build');

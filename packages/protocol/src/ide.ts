@@ -72,6 +72,7 @@ export function isIdeKind(raw: unknown): raw is IdeKind {
 /** Console display name (shared label source of truth for machine rows / ⌘K / top bar, etc.). */
 export const IDE_LABELS: Record<IdeKind, string> = {
   'grok-build': 'Grok Build',
+  'cursor': 'Cursor',
   'codebuddy': 'CodeBuddy',
   'codebuddy-insiders': 'CodeBuddy Insiders',
   'vscode': 'VS Code',

@@ -8,6 +8,9 @@ import {
   codeBuddyDataRoot,
   codeBuddyExeCandidates,
   codeBuddyUserDataDirs,
+  CURSOR_APP_PATHS_EXES,
+  CURSOR_IMAGE_NAME,
+  cursorActivePortFileCandidates,
   cursorArgvPath,
   cursorMoltenPrefsPath,
   cursorUserDataDir,
@@ -51,6 +54,9 @@ describe('win-paths', () => {
       `${ENV.APPDATA}\\Cursor\\molten\\prefs.json`,
     );
     assert.equal(cursorArgvPath(ENV, HOME), `${ENV.APPDATA}\\Cursor\\argv.json`);
+    assert.deepEqual(cursorActivePortFileCandidates(ENV, HOME), [
+      `${ENV.APPDATA}\\Cursor\\DevToolsActivePort`,
+    ]);
   });
 
   it('resolves CodeBuddy userData paths with CN first, Insiders last', () => {
@@ -115,6 +121,8 @@ describe('win-paths', () => {
   });
 
   it('exposes the image names used by tasklist/taskkill (实测 CodeBuddy 带空格)', () => {
+    assert.equal(CURSOR_IMAGE_NAME, 'Cursor.exe');
+    assert.deepEqual(CURSOR_APP_PATHS_EXES, ['Cursor.exe']);
     assert.deepEqual(CODEBUDDY_IMAGE_NAMES, ['CodeBuddy CN.exe', 'CodeBuddy.exe', 'CodeBuddy CN Insiders.exe']);
   });
 });

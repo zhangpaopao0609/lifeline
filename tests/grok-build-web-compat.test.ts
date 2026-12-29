@@ -32,7 +32,9 @@ describe('protocol local-API helpers and grok-build registration', () => {
   it('classifies local-API IDEs (antigravity, grok-build) vs CDP IDEs', () => {
     assert.equal(isLocalApiIde('antigravity'), true);
     assert.equal(isLocalApiIde('grok-build'), true);
-    assert.equal(isIdeKind('cursor'), false);
+    assert.equal(isIdeKind('cursor'), true);
+    assert.equal(isIdeKind('retired-ide'), false);
+    assert.equal(isLocalApiIde('cursor'), false);
     assert.equal(isLocalApiIde('codebuddy'), false);
     assert.equal(isLocalApiIde('codebuddy-insiders'), false);
     assert.equal(isLocalApiIde('vscode'), false);
@@ -135,8 +137,7 @@ describe('web local-API unification source guards', () => {
     assert.doesNotMatch(targetBar, /selectedIde === 'antigravity'/);
 
     const toolGroup = readWeb('components/ToolGroup.tsx');
-    assert.match(toolGroup, /const folded = isLocalApiIde\(ide\);/);
-    assert.doesNotMatch(toolGroup, /ide === 'cursor'/);
+    assert.match(toolGroup, /const folded = ide === 'cursor' \|\| isLocalApiIde\(ide\);/);
     assert.doesNotMatch(toolGroup, /ide === 'antigravity'/);
 
     const windowOrder = readWeb('lib/useWindowOrder.ts');

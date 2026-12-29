@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { IDE_KINDS, IDE_LABELS } from '../packages/protocol/src/index.js';
 import { ideSubject, ideTitle } from '../packages/web/src/lib/ide-label.ts';
 
 describe('ideTitle', () => {
@@ -28,7 +29,11 @@ describe('ideTitle', () => {
     assert.equal(ideTitle('vscode', undefined), 'VS Code');
   });
 
-  it('labels the hub slot without inventing a host', () => {
+  it('labels the hub and cursor slots without inventing a host', () => {
+    assert.deepEqual(IDE_KINDS, ['grok-build', 'cursor', 'codebuddy', 'codebuddy-insiders', 'vscode', 'antigravity']);
+    assert.equal(IDE_LABELS.cursor, 'Cursor');
+    assert.equal(ideTitle('cursor', undefined), 'Cursor');
+    assert.equal(ideTitle('cursor', 'vscode'), 'Cursor');
     assert.equal(ideTitle('antigravity', undefined), 'Antigravity Hub');
   });
 });
@@ -38,6 +43,7 @@ describe('ideSubject', () => {
     assert.equal(ideSubject('codebuddy', 'ide'), 'CodeBuddy');
     assert.equal(ideSubject('codebuddy', 'vscode'), 'VS Code');
     assert.equal(ideSubject('codebuddy', undefined), 'CodeBuddy');
+    assert.equal(ideSubject('cursor', undefined), 'Cursor');
     assert.equal(ideSubject('grok-build', undefined), 'Grok Build');
     assert.equal(ideSubject('antigravity', undefined), 'Antigravity Hub');
   });

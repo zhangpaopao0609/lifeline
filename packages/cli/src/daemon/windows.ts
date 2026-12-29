@@ -3,7 +3,7 @@ import type { DaemonOpts, DaemonOutcome } from '../ui.js';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BUILD_VERSION } from '../build-version.js';
-import { applyCodeBuddyCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
+import { applyCodeBuddyCdpArgv, applyCursorCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
 import { CONFIG_DIR, loadCliConfig, LOG_DIR, saveCliConfig } from '../config.js';
 import { rebuildSqliteFor } from '../installer.js';
 import { log, requireConfig, resolveCliEntry } from '../ui.js';
@@ -157,7 +157,7 @@ function taskDidNotStart(opts: DaemonOpts, detail?: string): DaemonOutcome {
 function applyIdeArgv(): void {
   const cfg = loadCliConfig();
   if (cfg)
-    saveCliConfig(applyCodeBuddyCdpArgv(cfg).config);
+    saveCliConfig(applyCodeBuddyCdpArgv(applyCursorCdpArgv(cfg).config).config);
 }
 
 /**

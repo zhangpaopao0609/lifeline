@@ -56,6 +56,7 @@ describe('WindowMonitor IDE extract guard', () => {
       new StateManager(10),
       { start() {}, stop() {} },
       dummyConfig(),
+      undefined,
       {
         kind: 'codebuddy',
         extractCodeBuddyLive: async () => {
@@ -82,6 +83,7 @@ describe('WindowMonitor IDE extract guard', () => {
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
+      undefined,
       {
         kind: 'codebuddy',
         listTargets: async () => [
@@ -168,6 +170,7 @@ describe('WindowMonitor IDE extract guard', () => {
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
+      undefined,
       {
         kind: 'codebuddy',
         listTargets: async () => [
@@ -203,6 +206,7 @@ describe('WindowMonitor IDE extract guard', () => {
       new StateManager(10),
       { start() {}, stop() {} },
       dummyConfig(),
+      undefined,
       {
         kind: 'codebuddy',
         listTargets: async () => [
@@ -261,6 +265,7 @@ describe('WindowMonitor IDE extract guard', () => {
       sm,
       { start() {}, stop() {} },
       dummyConfig(),
+      undefined,
       {
         kind: 'vscode',
         listTargets: async () => [
@@ -373,6 +378,7 @@ describe('WindowMonitor IDE extract guard', () => {
       new StateManager(10),
       { start() {}, stop() {} },
       dummyConfig(),
+      undefined,
       {
         kind: 'codebuddy',
         listTargets: async () => [

@@ -8,13 +8,14 @@ import {
   codeBuddyArgvCandidates,
   cursorArgvPath,
   ensureCodeBuddyCdpArgv,
+  ensureCursorCdpArgv,
   isVscodeArgvPath,
   removeCodeBuddyCdpArgv,
   removeCursorCdpArgv,
   resolveCodeBuddyArgvPath,
   resolveCodeBuddyArgvPaths,
 } from '../packages/cli/src/cdp-argv-file.js';
-import { cdpSummary } from '../packages/cli/src/cdp-argv-state.js';
+import { applyCursorCdpArgv, cdpNotReachable, cdpSummary } from '../packages/cli/src/cdp-argv-state.js';
 import {
   ensureRemoteDebuggingPortInText,
   hasRemoteDebuggingPort,
@@ -309,12 +310,67 @@ describe('removeCursorCdpArgv (uninstall retention)', () => {
     assert.equal(removeCursorCdpArgv(home, process.platform, env), false);
   });
 
-  it('no longer exports Cursor CDP write or probe helpers', async () => {
-    const argvFileMod = await import('../packages/cli/src/cdp-argv-file.js');
-    const argvStateMod = await import('../packages/cli/src/cdp-argv-state.js');
-    assert.equal('ensureCursorCdpArgv' in argvFileMod, false);
-    assert.equal('applyCursorCdpArgv' in argvStateMod, false);
-    assert.equal('cdpNotReachable' in argvStateMod, false);
+  it('exports Cursor CDP write and probe helpers', () => {
+    assert.equal(typeof ensureCursorCdpArgv, 'function');
+    assert.equal(typeof applyCursorCdpArgv, 'function');
+    assert.equal(typeof cdpNotReachable, 'function');
+  });
+});
+
+describe('applyCursorCdpArgv', () => {
+  const BASE_CONFIG = {
+    serverUrl: 'https://lifeline.example',
+    agentToken: 'tok',
+    cdpUrl: 'http://127.0.0.1:9222',
+    pollIntervalMs: 500,
+    debounceMs: 300,
+  };
+
+  it('skips without calling ensure when legacy Cursor is absent', () => {
+    let called = false;
+    const result = applyCursorCdpArgv(BASE_CONFIG, {
+      isLegacyPresent: () => false,
+      ensure: () => {
+        called = true;
+        return 'created';
+      },
+    });
+    assert.equal(called, false);
+    assert.equal(result.state, 'skipped');
+    assert.equal(result.config, BASE_CONFIG);
+    assert.equal(result.config.managedCdpArgv, undefined);
+  });
+
+  it('sets managedCdpArgv when legacy Cursor is present and ensure writes', () => {
+    const added = applyCursorCdpArgv(BASE_CONFIG, {
+      isLegacyPresent: () => true,
+      ensure: () => 'added',
+    });
+    assert.equal(added.state, 'wrote');
+    assert.equal(added.config.managedCdpArgv, true);
+
+    const created = applyCursorCdpArgv(BASE_CONFIG, {
+      isLegacyPresent: () => true,
+      ensure: () => 'created',
+    });
+    assert.equal(created.state, 'wrote');
+    assert.equal(created.config.managedCdpArgv, true);
+  });
+
+  it('preserves managedCdpArgv when legacy Cursor is present and ensure returns already', () => {
+    const unset = applyCursorCdpArgv(BASE_CONFIG, {
+      isLegacyPresent: () => true,
+      ensure: () => 'already',
+    });
+    assert.equal(unset.state, 'already');
+    assert.equal(unset.config.managedCdpArgv, false);
+
+    const managed = applyCursorCdpArgv(
+      { ...BASE_CONFIG, managedCdpArgv: true },
+      { isLegacyPresent: () => true, ensure: () => 'already' },
+    );
+    assert.equal(managed.state, 'already');
+    assert.equal(managed.config.managedCdpArgv, true);
   });
 });
 
@@ -370,7 +426,7 @@ describe('cdpSummary', () => {
   const IDE_ARGV = '/Users/x/.codebuddycn/argv.json';
 
   it('never tells a VSCode user that a manual restart is pointless', () => {
-    const s = cdpSummary('wrote', { codebuddyPaths: [VSCODE_ARGV] });
+    const s = cdpSummary('skipped', 'wrote', { codebuddyPaths: [VSCODE_ARGV] });
     assert.equal(s.value, 'CodeBuddy');
     if (!canControlIde()) {
       assert.deepEqual(s.notes, ['This machine only reads session data (Linux); the debug port is not used here.']);
@@ -381,26 +437,39 @@ describe('cdpSummary', () => {
   });
 
   it('tells the standalone-IDE user the port was written and is read at startup', () => {
-    const s = cdpSummary('wrote', { codebuddyPaths: [IDE_ARGV] });
+    const s = cdpSummary('skipped', 'wrote', { codebuddyPaths: [IDE_ARGV] });
     assert.equal(s.value, 'CodeBuddy');
+    assert.equal(s.value.includes('Cursor'), false);
     if (!canControlIde())
       return;
     // CodeBuddy applies argv.json at startup (measured), so the copy must NOT claim
     // a manual restart is pointless — that was true only for the wrong file path.
     assert.equal(s.notes.some(n => n.includes('Do NOT restart')), false);
+    assert.equal(s.notes.some(n => n.includes('Cursor')), false);
     assert.equal(s.notes.some(n => n.includes(IDE_ARGV)), true);
     assert.equal(s.notes.some(n => n.includes('reads it at startup')), true);
   });
 
+  it('includes Cursor only when legacy Cursor is not skipped', () => {
+    const s = cdpSummary('wrote', 'skipped');
+    assert.equal(s.value, 'Cursor');
+    if (!canControlIde())
+      return;
+    assert.equal(s.notes.some(n => n.includes('Do NOT restart Cursor by hand')), true);
+
+    const both = cdpSummary('wrote', 'wrote', { codebuddyPaths: [IDE_ARGV] });
+    assert.equal(both.value, 'Cursor · CodeBuddy');
+  });
+
   it('reports no CodeBuddy / VS Code install found when skipped', () => {
-    const s = cdpSummary('skipped');
+    const s = cdpSummary('skipped', 'skipped');
     assert.equal(s.value, 'no CodeBuddy / VS Code install found');
     if (canControlIde())
       assert.deepEqual(s.notes, []);
   });
 
   it('says nothing when nothing was written', () => {
-    const s = cdpSummary('already', { codebuddyPaths: [IDE_ARGV] });
+    const s = cdpSummary('skipped', 'already', { codebuddyPaths: [IDE_ARGV] });
     assert.equal(s.value, 'CodeBuddy');
     if (!canControlIde())
       return;

@@ -250,14 +250,14 @@ describe('sessions store strict inbound IDE guards', () => {
     useSessionsStore.getState().clearBodies();
   });
 
-  it('ignores applySessionFull, applySessionAppend, applySessionPatch, applySessionSync, and applySessionUnavailable when ide is absent, cursor, or unrecognized', () => {
+  it('ignores applySessionFull, applySessionAppend, applySessionPatch, applySessionSync, and applySessionUnavailable when ide is absent or unrecognized', () => {
     const store = useSessionsStore.getState();
     const grokKey = sessionBodyKey('s1', 'grok-build');
     // Seed both grok-build and codebuddy slots to verify invalid payloads never mutate either or create folded keys.
     store.applySessionFull({ sessionId: 's1', ide: 'grok-build', messages: [a('g1', 0)], seq: 2 }, '');
     store.applySessionFull(page([a('a1', 0)], { seq: 1 }), '');
 
-    for (const badIde of [undefined, 'cursor' as never, 'retired-ide' as never]) {
+    for (const badIde of [undefined, 'retired-ide' as never]) {
       // Test append FIRST on an unseen sessionId so `'stale'` comes from the IDE guard, not a prior seq.
       assert.equal(
         store.applySessionAppend({ sessionId: 's-unseen', ide: badIde, messages: [a('bad-append', 0)], seq: 1 }),

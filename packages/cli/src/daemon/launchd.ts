@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { acpProfileFor } from '../../../agent/src/drivers/acp/profiles.js';
 import { buildChildEnv, withCliBinOnPath } from '../../../agent/src/drivers/acp/readiness.js';
 import { BUILD_VERSION } from '../build-version.js';
-import { applyCodeBuddyCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
+import { applyCodeBuddyCdpArgv, applyCursorCdpArgv, revertCodeBuddyCdpArgvIfManaged, revertCursorCdpArgvIfManaged } from '../cdp-argv-state.js';
 import { loadCliConfig, LOG_DIR, saveCliConfig } from '../config.js';
 import { rebuildSqliteFor } from '../installer.js';
 import { log, requireConfig, resolveCliEntry, tryRun } from '../ui.js';
@@ -378,7 +378,7 @@ export function cmdDaemonLaunchd(action: string, opts: DaemonOpts = {}, probe?: 
       }
       const cfg = loadCliConfig();
       if (cfg)
-        saveCliConfig(applyCodeBuddyCdpArgv(cfg).config);
+        saveCliConfig(applyCodeBuddyCdpArgv(applyCursorCdpArgv(cfg).config).config);
       summary = ok ? `started (launchd ${DAEMON_LABEL})` : 'not started';
       headline = ok ? `Installed and started: ${DAEMON_LABEL}` : `Could not start ${DAEMON_LABEL}.`;
     }

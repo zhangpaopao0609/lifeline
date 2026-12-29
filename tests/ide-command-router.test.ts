@@ -79,7 +79,7 @@ function targetOf(
 }
 
 describe('attachIdeCommandHandlers', () => {
-  it('rejects omitted ide and retired cursor ide with IDE unavailable instead of routing to grok-build or codebuddy', async () => {
+  it('rejects omitted ide, unknown retired-ide, and unregistered cursor slot with IDE unavailable', async () => {
     const grok = mockExecutor();
     const buddy = mockExecutor();
     const results: CommandResult[] = [];
@@ -95,16 +95,23 @@ describe('attachIdeCommandHandlers', () => {
       text: 'hello',
     });
     await bus.emit('command:send_message', {
+      commandId: 'c1-retired',
+      type: 'send_message',
+      text: 'hello',
+      ide: 'retired-ide' as CommandPayload['ide'],
+    });
+    await bus.emit('command:send_message', {
       commandId: 'c1-cursor',
       type: 'send_message',
       text: 'hello',
-      ide: 'cursor' as CommandPayload['ide'],
+      ide: 'cursor',
     });
 
     assert.equal(grok.calls, 0);
     assert.equal(buddy.calls, 0);
     assert.deepEqual(results, [
       { commandId: 'c1-missing', ok: false, error: 'IDE unavailable: unknown' },
+      { commandId: 'c1-retired', ok: false, error: 'IDE unavailable: retired-ide' },
       { commandId: 'c1-cursor', ok: false, error: 'IDE unavailable: cursor' },
     ]);
   });
@@ -175,6 +182,27 @@ describe('attachIdeCommandHandlers', () => {
     assert.equal(results[0]?.error, 'unsupported');
     assert.equal(grok.calls, 0);
     assert.equal(buddy.calls, 0);
+  });
+
+  it('allows get_plan_full on cursor (returns Plan file not found rather than unsupported)', async () => {
+    const cursor = mockExecutor();
+    const results: CommandResult[] = [];
+    const bus = createBus();
+    attachIdeCommandHandlers(bus.on, {
+      cursor: targetOf(cursor.executor, results),
+    });
+
+    await bus.emit('command:get_plan_full', {
+      commandId: 'c4-cursor',
+      type: 'get_plan_full',
+      planLabel: 'nonexistent-plan-for-router-test.md',
+      ide: 'cursor',
+    });
+
+    assert.deepEqual(results, [
+      { commandId: 'c4-cursor', ok: false, error: 'Plan file not found' },
+    ]);
+    assert.equal(cursor.calls, 0);
   });
 
   it('routes set_permission_mode with its canonical permission id, rejects invalid ids, and refreshes state', async () => {

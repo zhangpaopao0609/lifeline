@@ -11,7 +11,7 @@ import { includeProcessEnabled, loadCliConfig } from '../../cli/src/config.js';
 import { IDE_KINDS, IDE_LABELS, SYNC_REASON_PATCH_GAP } from '../../protocol/src/index.js';
 import { staticCliAcp } from './cli-capability.js';
 import { attachIdeCommandHandlers } from './command-router.js';
-import { loadConfig } from './config.js';
+import { loadConfig, loadSelectors } from './config.js';
 import { applyContentSource, ContentLiveRuntime } from './content-runtime.js';
 import {
   loadWatermarks,
@@ -114,6 +114,8 @@ async function main(): Promise<void> {
   }
   console.log(`[agent] pid=${process.pid} agentId=${agentId} v${BUILD_VERSION} remote=${config.remoteUrl}`);
   console.log(`[agent] lock ${agentLockPath()} (held by pid ${process.pid})`);
+
+  const selectors = loadSelectors(config);
 
   const drivers = registeredDrivers();
   // The startup banner is the only remaining CDP-only consumer: slot lifecycle,
@@ -338,6 +340,7 @@ async function main(): Promise<void> {
       slots[kind] = createIdeSlot({
         kind,
         cdpUrl: driver.cdpUrlOf(config),
+        selectors,
         config,
         runtime: runtimes[kind] ?? null,
         onPatch: (patch) => {

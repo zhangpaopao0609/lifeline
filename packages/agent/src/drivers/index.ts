@@ -3,6 +3,7 @@ import type { CdpIdeDriver, IdeDriver } from './types.js';
 import { IDE_KINDS } from '../../../protocol/src/index.js';
 import { antigravityDriver } from './antigravity/driver.js';
 import { codebuddyDriver, codebuddyInsidersDriver } from './codebuddy/driver.js';
+import { cursorDriver } from './cursor/driver.js';
 import { grokBuildDriver } from './grok-build/driver.js';
 import { vscodeDriver } from './vscode/driver.js';
 
@@ -19,6 +20,7 @@ import { vscodeDriver } from './vscode/driver.js';
  * plugin-less machines see zero change.
  */
 export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
+  'cursor': cursorDriver,
   'grok-build': grokBuildDriver,
   'codebuddy': codebuddyDriver,
   'codebuddy-insiders': codebuddyInsidersDriver,
@@ -39,6 +41,7 @@ export const DRIVERS: Partial<Record<IdeKind, IdeDriver>> = {
  * `SurfaceDef` / `SurfaceBinding` split described in the design doc, §2.2.
  */
 export const SURFACES = {
+  'cursor-composer': { kind: 'builtin', label: 'Cursor', hosts: ['cursor'] },
   'coding-copilot': { kind: 'extension', label: 'CodeBuddy', extensionId: 'tencent-cloud.coding-copilot', hosts: ['codebuddy', 'codebuddy-insiders', 'vscode'] },
   'antigravity-hub': { kind: 'builtin', label: 'Antigravity Hub', hosts: ['antigravity'] },
   'grok-build-daemon': { kind: 'builtin', label: 'Grok Build', hosts: ['grok-build'] },
@@ -48,6 +51,7 @@ export type SurfaceId = keyof typeof SURFACES;
 
 /** Which surface each slot hosts **today** (one per slot; Stage B makes it a set). */
 export const SURFACE_OF: Record<IdeKind, SurfaceId> = {
+  'cursor': 'cursor-composer',
   'grok-build': 'grok-build-daemon',
   'codebuddy': 'coding-copilot',
   'codebuddy-insiders': 'coding-copilot',

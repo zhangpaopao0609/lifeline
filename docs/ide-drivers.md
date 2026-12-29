@@ -7,15 +7,15 @@
 ```
 index.ts (walks registeredDrivers() and wires them)
   ├─ driver.transport === 'hub-api' → driver.createSlot(opts)   (grok-build, antigravity)
-  └─ createIdeSlot(kind)            ← CDP skeleton: lookup DRIVERS[kind], one lifecycle (codebuddy, codebuddy-insiders, vscode)
+  └─ createIdeSlot(kind)            ← CDP skeleton: lookup DRIVERS[kind], one lifecycle (cursor [gated < 3.32.4], codebuddy, codebuddy-insiders, vscode)
        ├─ driver.bridgeOptions()     CDP bridge diffs (titleSuffixes/appNames/relauncher/quietWake)
-       ├─ driver.createExtractor()   CodeBuddyExtractor (or future CDP extractor)
-       ├─ driver.createExecutor()    CodeBuddyExecutor (or future CDP executor)
+       ├─ driver.createExtractor()   DOMExtractor (legacy cursor) / CodeBuddyExtractor
+       ├─ driver.createExecutor()    CommandExecutor (legacy cursor) / CodeBuddyExecutor
        ├─ driver.attachLive(handle)  how live state attaches after connect
        └─ WindowMonitor              kind + driver.windowMonitor (declarative diffs)
 ```
 
-**One driver = all wiring for one IDE**: for CDP drivers (`CdpIdeDriver`), `cdpUrlOf` (config field map), `portCandidates` (DevToolsActivePort discovery), `argvPaths` (declarative `argv.json` paths; CLI writes via `cdp-argv-file.ts`), `hasLiveApp` (probe — **quiet policy only, never a gate**), `openDiskAdapter` (on-disk session source: CodeBuddy JSONL + legacy JSON history), `capabilities` (command matrix, e.g. `getPlanFull`). Local-API drivers (`HubApiIdeDriver`, `transport: 'hub-api'`) omit CDP hooks and provide `createSlot`.
+**One driver = all wiring for one IDE**: for CDP drivers (`CdpIdeDriver`), `cdpUrlOf` (config field map), `portCandidates` (DevToolsActivePort discovery), `argvPaths` (declarative `argv.json` paths; CLI writes via `cdp-argv-file.ts`), `hasLiveApp` (probe — **quiet policy only, never a gate**), `openDiskAdapter` (on-disk session source: legacy Cursor SQLite / CodeBuddy JSONL + legacy JSON history), `capabilities` (command matrix, e.g. `getPlanFull`). Local-API drivers (`HubApiIdeDriver`, `transport: 'hub-api'`) omit CDP hooks and provide `createSlot`.
 
 ## Hub API transport (`antigravity`)
 
@@ -42,6 +42,24 @@ Transport is **HTTP/2 Connect-JSON over a local IPC socket** (`node:http2` + `no
 - **`SendAction` & `InterruptTurn`**: verified with `AGENT_MODE_PLAN` + `auto-smart` (`optimize_for=balanced`, `settledMode=AGENT_MODE_PLAN`, reply `OK`, `AGENT_HOST_TURN_OUTCOME_COMPLETED`), with `AGENT_MODE_ASK` + `grok-4.7` (`context=256k`, `reasoning_effort=low`, `fast=false`, `settledMode=AGENT_MODE_ASK`, reply `OK`, thinking + assistant decoded cleanly), and `InterruptTurn` (`interrupted: true`, `AGENT_HOST_TURN_OUTCOME_INTERRUPTED`). Also observed `SendAction` returns `deliveredAs: AGENT_HOST_SEND_DELIVERY_QUEUE` even on idle turns, so `GrokBuildExecutor` only writes `composerQueue` when the session was already busy.
 - **`WatchSessions` keepalive**: 0 keepalive frames observed over 65s (confirmed statically in `daemon.cjs` `AgentHostSessionWatchers`: local `WatchSessions` emits `snapshot`/`added`/`updated`/`deleted` only). The silence watchdog on `WatchSessions` is therefore disabled by default (`DEFAULT_WATCH_KEEPALIVE_TIMEOUT_MS = 0`).
 - **Pending live checks**: `RespondToInteraction` against live `exec_approval` / `ask_question` prompts (unit-tested only) and Windows Named Pipe IPC.
+
+## Gated legacy Cursor slot (`cursor`)
+
+`cursor` remains in `IDE_KINDS` strictly as a presence-gated CDP slot for legacy Cursor (`< 3.32.4`). Its gate lives in `drivers/cursor/presence.ts` (`isLegacyCursorPresent()`, kept acyclic from `relaunch.ts`) and enables the slot only when all four conditions hold:
+
+1. `canControlIde(platform, env)` allows IDE control (`darwin`, `win32`, or `linux` with `LIFELINE_LINUX_CDP=1`).
+2. A Cursor `.app` bundle (macOS) or `Cursor.exe` (Windows) candidate exists.
+3. That candidate's `product.json` (when readable) does **not** identify an in-place upgraded Grok Build install (`isGrokBuildProductJson`).
+4. That candidate's Electron `EnableNodeCliInspectArguments` fuse (`cdp/electron-fuses.ts`) is strictly `'enabled'` (rejecting both `'disabled'` on Cursor 3.32.4+ and `'unknown'`).
+
+Dual-install relaunch safety (`drivers/cursor/relaunch.ts`):
+- **macOS**: `Grok Build.app` shares `CFBundleIdentifier` (`com.todesktop.230313mzl4w4u92`), `CFBundleExecutable` (`Cursor`), `CFBundleName`, and `CFBundleDisplayName` with legacy `Cursor.app`. Running detection, graceful quit, and reopen target only the resolved non-Grok-Build `.app` bundle path (`findDarwinRunningAppBundles('Cursor')` filtered by `!isGrokBuildCursorInstall`, `osascript` `POSIX file "<bundle>" as text`, `open -a <bundle>`). `reopenLegacyCursorDarwin()` never falls back to `/Applications/Cursor.app`, avoiding launching Grok Build or Cursor 3.32.4+ if the app exited or upgraded mid-relaunch. Simultaneous macOS `Cursor.app` + `Grok Build.app` quit behavior under the shared bundle ID has not been live-tested.
+- **Windows**: `defaultFindCursorExe()` excludes Grok Build `Cursor.exe` via `product.json`, and `quitCursorWin()` refuses to run `taskkill /IM Cursor.exe` when `hasGrokBuildCursorExeWin()` is true so an upgraded Grok Build process is never terminated.
+- **CLI & web**: legacy Cursor ignores `remote-debugging-port` in `argv.json`, so CLI `argv.json` setup/status are gated on legacy presence and `Timeline.tsx` passes `argvHonoured={selectedIde !== 'cursor'}` (without restoring the retired `CursorCdpNotice` banner). Tool-group summaries and `"Worked for"` turn folding (`cursor-activity.ts`) apply when `ide === 'cursor'`.
+
+Explicit wire-empty `slots: []` pruning (`packages/server/src/agent-hub.ts`): `AgentDirectory.register()` sets `explicitEmptySlots = Array.isArray(info.slots) && info.slots.length === 0`. `pruneOrphanedSlots()` runs when `slots` is non-empty **or** `explicitEmptySlots` is true, so an upgraded agent whose machine now exposes zero slots (e.g. after upgrading legacy Cursor away) clears stale slots across SQLite, memory, and `missingSessionsAt` and notifies browsers. Omitted `slots` (old agents) and arrays containing only unknown/retired strings that filter to `[]` never trigger pruning.
+
+CLI ACP (`cursor-cli`) is unaffected by the desktop gate and continues to run via `drivers/acp/`.
 
 ## Design decisions (do not overturn these)
 

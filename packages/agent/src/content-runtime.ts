@@ -20,6 +20,7 @@ import {
 import { CodeBuddyAdapter } from './sources/codebuddy-adapter.js';
 import { CODEBUDDY_DB_DEFAULT, CODEBUDDY_JSONL_ROOT_DEFAULT, CodeBuddyJsonlAdapter } from './sources/codebuddy-jsonl-adapter.js';
 import { CompositeContentSource } from './sources/composite-content-source.js';
+import { CursorAdapter } from './sources/cursor-adapter.js';
 import { timingLastBubble, timingLog } from './timing-log.js';
 import { codeBuddyDataRoot, cursorMoltenPrefsPath, cursorVscdbPath } from './win-paths.js';
 
@@ -88,6 +89,7 @@ export function defaultCodeBuddyRoot(
 /** The one CodeBuddy slot kind this file accepts (`vscode` = plugin host). */
 export type CodeBuddySlotKind = 'codebuddy' | 'codebuddy-insiders' | 'vscode';
 
+export const DEFAULT_CURSOR_VSCDB = defaultCursorVscdb();
 export const DEFAULT_CODEBUDDY_ROOT = defaultCodeBuddyRoot();
 
 /**
@@ -153,6 +155,21 @@ export function codeBuddyJsonlShardExists(
   dbPath: string = CODEBUDDY_DB_DEFAULT,
 ): boolean {
   return existsSync(jsonlRoot) && existsSync(dbPath);
+}
+
+/** Open Cursor's state.vscdb. On failure: log and return null — never crash. */
+export function tryOpenCursorAdapter(
+  dbPath = DEFAULT_CURSOR_VSCDB,
+  opts?: { includeProcess?: boolean },
+): CursorAdapter | null {
+  try {
+    return new CursorAdapter(dbPath, opts);
+  }
+  catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[content-live] Failed to open Cursor DB at ${dbPath}: ${message}`);
+    return null;
+  }
 }
 
 /** Open CodeBuddy JSON history. Missing root: warn and return null — never throw. */

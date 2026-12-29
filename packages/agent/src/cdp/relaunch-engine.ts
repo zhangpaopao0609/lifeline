@@ -379,6 +379,33 @@ function darwinCommandLines(run: typeof spawnSync, now: () => number): string {
 }
 
 /**
+ * Find all `.app` bundle paths of running macOS application instances from
+ * the cached `ps` snapshot (deduplicated, preserving `ps` order).
+ *
+ * Anchored on `/<appName>.app/Contents/MacOS/` so `NotCursor.app` and nested
+ * `Cursor Helper.app` processes never match.
+ */
+export function findDarwinRunningAppBundles(appName: string, deps: DarwinProcDeps = {}): string[] {
+  const run = deps.run ?? spawnSync;
+  const now = deps.now ?? Date.now;
+  const text = darwinCommandLines(run, now);
+  if (!text)
+    return [];
+  const escaped = appName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^\\s*\\d+\\s+(\\/[^\\r\\n]*?\\/${escaped}\\.app)\\/Contents\\/MacOS\\/`, 'gm');
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    const bundle = m[1];
+    if (bundle && !seen.has(bundle)) {
+      seen.add(bundle);
+      out.push(bundle);
+    }
+  }
+  return out;
+}
+
+/**
  * Find the `.app` bundle path of a running macOS application from the cached
  * `ps` snapshot (handles custom install directories outside `/Applications`).
  *
@@ -386,14 +413,7 @@ function darwinCommandLines(run: typeof spawnSync, now: () => number): string {
  * `Cursor Helper.app` processes never match.
  */
 export function findDarwinRunningAppBundle(appName: string, deps: DarwinProcDeps = {}): string | undefined {
-  const run = deps.run ?? spawnSync;
-  const now = deps.now ?? Date.now;
-  const text = darwinCommandLines(run, now);
-  if (!text)
-    return undefined;
-  const escaped = appName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^\\s*\\d+\\s+(\\/[^\\r\\n]*?\\/${escaped}\\.app)\\/Contents\\/MacOS\\/`, 'm');
-  return re.exec(text)?.[1];
+  return findDarwinRunningAppBundles(appName, deps)[0];
 }
 
 /**

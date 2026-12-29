@@ -7,6 +7,8 @@ import type { CommandPayload, CommandResult, IdeKind, SendMessageOptions, StopOp
 import { COMMAND_EVENTS, IDE_LABELS, isPermissionCommandId, withAttachmentPaths } from '../../protocol/src/index.js';
 import { mimeOfFile, NATIVE_ATTACH_MAX_BYTES } from './attach-files.js';
 import { defaultUploadDir, materializeAttachments, totalAttachmentBytes } from './attachments.js';
+import { readPlanFile } from './drivers/cursor/plan-files.js';
+import { DRIVERS } from './drivers/index.js';
 import { timingLog, timingPreview } from './timing-log.js';
 import { isIdeKind, parseIde } from './types.js';
 
@@ -351,10 +353,28 @@ async function dispatchCommand(
       return;
     }
     case 'command:get_plan_full': {
+      if (!isIdeKind(payload.ide) || !DRIVERS[payload.ide]?.capabilities.getPlanFull) {
+        done({
+          commandId: payload.commandId ?? 'unknown',
+          ok: false,
+          error: 'unsupported',
+        } satisfies CommandResult);
+        return;
+      }
+      if (!payload.commandId || !payload.planLabel)
+        return fail(payload.commandId, 'Missing commandId or planLabel');
+      const planFile = readPlanFile(payload.planLabel);
+      if (!planFile) {
+        done({ commandId: payload.commandId, ok: false, error: 'Plan file not found' } satisfies CommandResult);
+        return;
+      }
       done({
-        commandId: payload.commandId ?? 'unknown',
-        ok: false,
-        error: 'unsupported',
+        commandId: payload.commandId,
+        ok: true,
+        data: {
+          todos: planFile.todos,
+          body: planFile.body,
+        },
       } satisfies CommandResult);
       return;
     }

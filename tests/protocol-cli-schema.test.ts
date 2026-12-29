@@ -238,6 +238,11 @@ describe('commandPayloadSchema', () => {
       commandId: 'c1',
       text: 'hi',
       ide: 'cursor',
+    }).success, true);
+    assert.equal(commandPayloadSchema.safeParse({
+      commandId: 'c1',
+      text: 'hi',
+      ide: 'retired-ide',
     }).success, false);
     assert.equal(commandPayloadSchema.safeParse({
       commandId: 'c1',

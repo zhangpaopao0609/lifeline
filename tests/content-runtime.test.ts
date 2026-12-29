@@ -2,9 +2,12 @@ import type { ContentSource } from '../packages/agent/src/sources/content-source
 import type { IdeKind, MessageHeader, SessionMeta, SourceProbe } from '../packages/agent/src/sources/types.js';
 import type { AssistantMessage, ChatElement, ToolCallElement } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { ContentLiveRuntime, DEFAULT_CODEBUDDY_ROOT, defaultCodeBuddyRoot, defaultCursorMoltenPrefs, defaultCursorVscdb } from '../packages/agent/src/content-runtime.js';
+import Database from 'better-sqlite3';
+import { ContentLiveRuntime, DEFAULT_CODEBUDDY_ROOT, DEFAULT_CURSOR_VSCDB, defaultCodeBuddyRoot, defaultCursorMoltenPrefs, defaultCursorVscdb, tryOpenCursorAdapter } from '../packages/agent/src/content-runtime.js';
 import { CompositeContentSource } from '../packages/agent/src/sources/composite-content-source.js';
 
 // Platform-specific path pure functions. Measured: Cursor's DB is under %APPDATA%, while CodeBuddy's **content root**
@@ -54,8 +57,9 @@ describe('default content roots', () => {
     );
   });
 
-  // The constant is the production path value (default arg of `tryOpenCodeBuddyAdapter`); tests always go through the function.
+  // The constants are the production path values (default args of `tryOpen*Adapter`); tests always go through the functions.
   it('exports constants equal to the platform function with defaults', () => {
+    assert.equal(DEFAULT_CURSOR_VSCDB, defaultCursorVscdb());
     assert.equal(DEFAULT_CODEBUDDY_ROOT, defaultCodeBuddyRoot());
   });
 
@@ -638,6 +642,64 @@ describe('ContentLiveRuntime', () => {
     assert.doesNotThrow(() => rt.tick());
     assert.equal(rec.index.length, 0);
     assert.equal(rec.full.length, 0);
+  });
+
+  it('tryOpenCursorAdapter forwards includeProcess false', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cursor-rt-'));
+    const dbPath = join(dir, 'state.vscdb');
+    try {
+      const db = new Database(dbPath);
+      db.exec(`
+        CREATE TABLE composerHeaders (
+          composerId TEXT PRIMARY KEY, workspaceId TEXT,
+          createdAt INTEGER, lastUpdatedAt INTEGER,
+          isArchived INTEGER, isSubagent INTEGER, value TEXT
+        );
+        CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);
+      `);
+      db.prepare(`INSERT INTO composerHeaders VALUES (?,?,?,?,?,?,?)`).run(
+        'cid1',
+        'ws1',
+        1,
+        2,
+        0,
+        0,
+        JSON.stringify({ name: 'Demo', unifiedMode: 'agent' }),
+      );
+      db.prepare(`INSERT INTO cursorDiskKV VALUES (?,?)`).run(
+        'composerData:cid1',
+        JSON.stringify({
+          _v: 18,
+          composerId: 'cid1',
+          fullConversationHeadersOnly: [
+            { bubbleId: 'h1', type: 1, createdAt: '2026-01-01T00:00:00.000Z', grouping: { isRenderable: true, textPreview: 'hi' } },
+            { bubbleId: 't1', type: 2, createdAt: '2026-01-01T00:00:01.000Z', grouping: { isRenderable: true } },
+          ],
+        }),
+      );
+      db.prepare(`INSERT INTO cursorDiskKV VALUES (?,?)`).run(
+        'bubbleId:cid1:h1',
+        JSON.stringify({ bubbleId: 'h1', type: 1, text: 'hi' }),
+      );
+      db.prepare(`INSERT INTO cursorDiskKV VALUES (?,?)`).run(
+        'bubbleId:cid1:t1',
+        JSON.stringify({
+          bubbleId: 't1',
+          type: 2,
+          toolFormerData: { toolCallId: 'tc1', name: 'run_terminal_command_v2', status: 'loading', params: { command: 'ls' } },
+        }),
+      );
+      db.close();
+
+      const a = tryOpenCursorAdapter(dbPath, { includeProcess: false });
+      assert.ok(a);
+      const msgs = a.projectSession('cid1');
+      assert.equal(msgs.some(m => m.type === 'tool' || m.type === 'thought'), false);
+      a.close();
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

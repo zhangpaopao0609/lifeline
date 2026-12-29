@@ -2,11 +2,12 @@ import type { CdpEndpointSource } from '../../protocol/src/index.js';
 import type { CommandExecutorApi } from './command-router.js';
 import type { ContentLiveRuntime } from './content-runtime.js';
 import type { AnyExtractor, CdpTargetFields, LiveSlotHandle } from './drivers/types.js';
-import type { AgentConfig, CursorState, IdeKind } from './types.js';
+import type { AgentConfig, CursorState, IdeKind, SelectorConfig } from './types.js';
 import { CDPBridge } from './cdp/bridge.js';
 import { CdpClient } from './cdp/client.js';
 import { resolveEndpoint } from './cdp/endpoint.js';
 import { probeCdpEndpoint } from './cdp/probe.js';
+import { getDefaultSelectors } from './config.js';
 import { DRIVERS } from './drivers/index.js';
 import { StateManager } from './state-manager.js';
 import { WindowMonitor } from './window-monitor.js';
@@ -18,6 +19,7 @@ const TARGET_FETCH_TIMEOUT_MS = 5000;
 export interface CreateIdeSlotOptions {
   kind: IdeKind;
   cdpUrl: string;
+  selectors?: SelectorConfig;
   config: AgentConfig;
   runtime: ContentLiveRuntime | null;
   onPatch: (patch: Partial<CursorState>) => void;
@@ -117,6 +119,7 @@ export async function fetchCdpTargets(cdpUrl: string): Promise<CdpTargetFields[]
  */
 export function createIdeSlot(options: CreateIdeSlotOptions): CdpIdeSlot {
   const { kind, config, onPatch, onConnection } = options;
+  const selectors = options.selectors ?? getDefaultSelectors();
   const driver = DRIVERS[kind];
   if (!driver) {
     throw new Error(`no IDE driver registered for "${kind}" (see drivers/index.ts)`);
@@ -165,12 +168,14 @@ export function createIdeSlot(options: CreateIdeSlotOptions): CdpIdeSlot {
   };
 
   const extractor = driver.createExtractor({
+    selectors,
     onExtraction,
     activeWindowTitle: () => cdp.windows.find(w => w.id === cdp.activeTargetId)?.title ?? '',
     activeWindowKind: () => cdp.windows.find(w => w.id === cdp.activeTargetId)?.kind ?? 'project',
   });
 
   const executor = driver.createExecutor({
+    selectors,
     windowKindProvider: () =>
       (cdp.windows.find(w => w.id === cdp.activeTargetId)?.kind ?? 'project') === 'agents' ? 'agents' : 'project',
   });
@@ -225,7 +230,7 @@ export function createIdeSlot(options: CreateIdeSlotOptions): CdpIdeSlot {
     stateManager.setCdpIssue(issue);
   });
 
-  const windowMonitor = new WindowMonitor(cdp, stateManager, extractor, slotConfig, {
+  const windowMonitor = new WindowMonitor(cdp, stateManager, extractor, slotConfig, selectors, {
     kind,
     // Follow the **resolved** endpoint, not the configured one in slotConfig: a vscode slot's port comes
     // from `Code/DevToolsActivePort` (e.g. 52286) while the config default is 9225, and a frozen copy

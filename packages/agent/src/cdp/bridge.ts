@@ -46,16 +46,28 @@ export function isWorkbenchPage(t: CdpPageTarget): boolean {
   return t.type === 'page' && t.url.includes('workbench');
 }
 
+/** CDP title Cursor's Agents overview window uses (a name it chose; does not follow the project) */
+const AGENTS_DASHBOARD_TITLE = 'cursor agents';
+
 /**
- * Agents overview page (not a project window): CodeBuddy's
- * `workbench/agentManager.html` (title empty / a raw vscode-file string); only
- * the `workbench` path segment lets `isWorkbenchPage` pick it up.
+ * Agents overview page (not a project window). Each IDE has one; recognition differs:
+ *
+ * - Cursor: the global agent list in the top-left; the page is still
+ *   `workbench.html`, recognized by the title `Cursor Agents`.
+ *   Its sidebar is a global rail mixed across repos, rows have no
+ *   data-composer-id, the list is paginated (More rows in the middle) and
+ *   regroups with the "current agent" — measured: clicking a row grew the
+ *   list from 42 to 49 rows and the clicked row itself vanished.
+ * - CodeBuddy: `workbench/agentManager.html` (title empty / a raw vscode-file
+ *   string); only the workbench in the path lets isWorkbenchPage pick it up.
  *
  * Treating it as a project window in `windows[]` adds a non-project group to
  * the web session bar that cannot be targeted with `switch_tab`.
  */
 export function isAgentsDashboardPage(t: CdpPageTarget): boolean {
-  return /agentmanager\.html/i.test(t.url);
+  if (/agentmanager\.html/i.test(t.url))
+    return true;
+  return t.title.trim().toLowerCase() === AGENTS_DASHBOARD_TITLE;
 }
 
 /** A page that can be "a window": workbench and not the Agents overview */
@@ -63,13 +75,23 @@ export function isProjectWindowPage(t: CdpPageTarget): boolean {
   return isWorkbenchPage(t) && !isAgentsDashboardPage(t);
 }
 
+/** Display name of the Agents window in our UI (its own CDP title is `Cursor Agents`). */
+export const AGENTS_WINDOW_TITLE = 'Agents';
+
 /** CodeBuddy's Agents overview (`workbench/agentManager.html`): not attached this round; still treated as a non-window. */
 export function isCodeBuddyAgentsManagerPage(t: CdpPageTarget): boolean {
   return /agentmanager\.html/i.test(t.url);
 }
 
+/** Cursor's Agents overview window (= the one we attach). */
+export function isCursorAgentsWindow(t: CdpPageTarget): boolean {
+  return isAgentsDashboardPage(t) && !isCodeBuddyAgentsManagerPage(t);
+}
+
 /**
- * Window kind. Project workbenches vs the Agents overview page.
+ * Window kind. The Agents overview is a real window (CDP target, its own
+ * current agent), but it has no project workspace and the sidebar is a
+ * cross-repo global list, so extract/commands take a separate branch.
  */
 export function windowKindOf(t: CdpPageTarget): 'project' | 'agents' {
   return isAgentsDashboardPage(t) ? 'agents' : 'project';
@@ -966,9 +988,20 @@ export class CDPBridge extends EventEmitter {
   }
 
   private targetsToWindows(targets: CDPTarget[]): CursorWindow[] {
+    const includeAgents = this.ideKind === 'cursor' && this.config.agentsWindow !== false;
     const windows = targets
-      .filter(t => isProjectWindowPage(t))
+      .filter(t => isProjectWindowPage(t) || (includeAgents && isCursorAgentsWindow(t)))
       .map((t) => {
+        // Agents overview window: no project workspace; title is our display name; behavior branches on kind
+        if (isCursorAgentsWindow(t)) {
+          return {
+            id: t.id,
+            title: AGENTS_WINDOW_TITLE,
+            url: t.url,
+            wsUrl: t.webSocketDebuggerUrl,
+            kind: 'agents' as const,
+          };
+        }
         // For the connected window, prefer the workspace name extracted via Runtime.evaluate
         if (t.id === this._activeTargetId && this._activeWorkspaceName) {
           return { id: t.id, title: this._activeWorkspaceName, url: t.url, wsUrl: t.webSocketDebuggerUrl };

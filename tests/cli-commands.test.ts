@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { cdpStatusEntries } from '../packages/cli/src/commands/status.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_DIR = join(ROOT, 'packages/cli/src');
@@ -182,15 +183,29 @@ describe('CLI command surface', () => {
   });
 
   it('status prints a daemon row from daemonProbe after CDP and before remote', () => {
+    const absent = cdpStatusEntries({
+      cursorCdpUrl: 'http://127.0.0.1:9222',
+      codebuddyCdpUrl: 'http://127.0.0.1:9223',
+      vscodeCdpUrl: 'http://127.0.0.1:9225',
+      isLegacyPresent: () => false,
+    });
+    assert.deepEqual(absent.map(e => e.ide), ['codebuddy', 'vscode']);
+
+    const present = cdpStatusEntries({
+      cursorCdpUrl: 'http://127.0.0.1:9222',
+      codebuddyCdpUrl: 'http://127.0.0.1:9223',
+      vscodeCdpUrl: 'http://127.0.0.1:9225',
+      isLegacyPresent: () => true,
+    });
+    assert.deepEqual(present.map(e => e.ide), ['cursor', 'codebuddy', 'vscode']);
+
     const body = functionBody(cli, 'cmdStatus');
-    assert.equal(body.includes('logCdpStatus(\'cursor\''), false, 'status no longer probes cursor CDP');
-    const codebuddyAt = body.indexOf('logCdpStatus(\'codebuddy\'');
-    const vscodeAt = body.indexOf('logCdpStatus(\'vscode\'');
+    const entriesAt = body.indexOf('cdpStatusEntries(');
     const probeAt = body.indexOf('daemonProbe()');
     const remoteAt = body.indexOf('/healthz');
-    assert.ok(codebuddyAt >= 0, 'status probes codebuddy CDP');
-    assert.ok(vscodeAt > codebuddyAt, 'vscode CDP after codebuddy');
-    assert.ok(probeAt > vscodeAt, 'daemon row after codebuddy and vscode CDP');
+    assert.ok(entriesAt >= 0, 'status builds CDP rows via cdpStatusEntries');
+    assert.match(body, /isLegacyPresent:\s*deps\?\.isLegacyPresent/, 'cmdStatus forwards injectable legacy presence seam');
+    assert.ok(probeAt > entriesAt, 'daemon row after CDP rows');
     assert.ok(remoteAt > probeAt, 'daemon row before remote health');
     // The probe result is reused for the agent rows below, so the probe and the print are two
     // statements now: what matters is that the row is still built from `daemonProbe()`.
@@ -229,28 +244,26 @@ describe('CLI command surface', () => {
     assert.match(main, /case 'daemon':/);
   });
 
-  it('does not write or probe Cursor CDP while keeping legacy Cursor argv cleanup on uninstall', () => {
-    const noApplyFiles = [
-      'commands/setup.ts',
-      'commands/start.ts',
-      'daemon/launchd.ts',
-      'daemon/systemd.ts',
-      'daemon/windows.ts',
-    ];
-    for (const file of noApplyFiles) {
-      const src = readFileSync(join(CLI_DIR, file), 'utf-8');
-      assert.doesNotMatch(src, /\bapplyCursorCdpArgv\b/, `${file} must not call applyCursorCdpArgv`);
-    }
-
+  it('gates Cursor CDP setup, status, and daemon apply hooks on legacy presence while keeping uninstall cleanup unconditional', () => {
     const setupSrc = readFileSync(join(CLI_DIR, 'commands/setup.ts'), 'utf-8');
-    assert.doesNotMatch(setupSrc, /Cursor CDP URL|cdpNotReachable|cdpArgvLines\('Cursor'/);
+    assert.match(setupSrc, /applyCursorCdpArgv\(/);
+    assert.match(setupSrc, /applyCodeBuddyCdpArgv\(cursor\.config\)/);
+    assert.match(setupSrc, /isLegacyCursorPresent\(\)/);
+    assert.match(setupSrc, /legacyCursor\s*\?\s*\(\(await asker\.ask\(`Cursor CDP URL/);
+    assert.match(setupSrc, /cursor\.state !== 'skipped' && canControlIde\(\) \? await cdpNotReachable\(cdpUrl\) : undefined/);
+    assert.match(setupSrc, /if \(cursor\.state !== 'skipped'\)/);
+    assert.match(setupSrc, /cdpArgvLines\('Cursor'/);
     assert.match(setupSrc, /row\('next', 'lifeline status\s+check IDEs \+ server'\)/);
 
     const startSrc = readFileSync(join(CLI_DIR, 'commands/start.ts'), 'utf-8');
-    assert.doesNotMatch(startSrc, /selectors\.json/);
+    assert.match(startSrc, /SELECTORS_PATH/);
+    assert.match(startSrc, /selectors\.json/);
 
     const statusSrc = readFileSync(join(CLI_DIR, 'commands/status.ts'), 'utf-8');
-    assert.doesNotMatch(statusSrc, /cursorActivePortCandidates|isCursorCdpDisabled|formatCdpDisabledLine|drivers\/cursor/);
+    assert.match(statusSrc, /cursorActivePortCandidates/);
+    assert.match(statusSrc, /isLegacyCursorPresent/);
+    assert.match(statusSrc, /isCursorCdpDisabled/);
+    assert.match(statusSrc, /formatCdpDisabledLine/);
 
     const daemonFiles: Array<{ file: string; fn: string }> = [
       { file: 'daemon/launchd.ts', fn: 'cmdDaemonLaunchd' },
@@ -259,6 +272,7 @@ describe('CLI command surface', () => {
     ];
     for (const { file, fn } of daemonFiles) {
       const src = readFileSync(join(CLI_DIR, file), 'utf-8');
+      assert.match(src, /applyCodeBuddyCdpArgv\(applyCursorCdpArgv\(cfg\)\.config\)\.config/, `${file} must chain applyCursorCdpArgv before applyCodeBuddyCdpArgv`);
       const body = functionBody(src, fn);
       const uninstallIdx = body.indexOf('action === \'uninstall\'');
       assert.ok(uninstallIdx >= 0, `${file} must handle uninstall`);

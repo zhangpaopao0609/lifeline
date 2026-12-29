@@ -116,6 +116,7 @@ function setup(): { bridge: FakeBridge; sm: StateManager; monitor: WindowMonitor
     sm,
     { start() {}, stop() {} },
     dummyConfig(),
+    undefined,
     {
       kind: 'codebuddy',
       listTargets: async () => [],

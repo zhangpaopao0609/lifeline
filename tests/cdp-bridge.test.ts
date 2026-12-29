@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   isAgentsDashboardPage,
+  isCodeBuddyAgentsManagerPage,
+  isCursorAgentsWindow,
   isProjectWindowPage,
   isRaiseMatched,
   pickWorkbenchTarget,
@@ -13,6 +15,14 @@ const workbench = 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Conten
 const agentManager = 'vscode-file://vscode-app/Applications/CodeBuddy CN.app/Contents/Resources/app/out/vs/code/electron-browser/workbench/agentManager.html';
 
 describe('pickWorkbenchTarget', () => {
+  it('prefers a workspace page over Cursor Agents when reconnecting without an id', () => {
+    const target = pickWorkbenchTarget([
+      { id: 'agents', type: 'page', title: 'Cursor Agents', url: workbench, webSocketDebuggerUrl: 'ws://agents' },
+      { id: 'ws', type: 'page', title: 'demo-repo', url: workbench, webSocketDebuggerUrl: 'ws://ws' },
+    ]);
+    assert.equal(target?.id, 'ws');
+  });
+
   it('prefers a workspace page over agentManager.html when reconnecting without an id', () => {
     const target = pickWorkbenchTarget([
       { id: 'agents', type: 'page', title: 'Agent Manager', url: agentManager, webSocketDebuggerUrl: 'ws://agents' },
@@ -50,8 +60,18 @@ describe('pickWorkbenchTarget', () => {
 describe('isProjectWindowPage', () => {
   const page = (title: string, url = workbench) => ({ id: title || 'x', type: 'page', title, url });
 
+  it('treats the Cursor Agents dashboard as not-a-window (any casing)', () => {
+    assert.equal(isAgentsDashboardPage(page('Cursor Agents')), true);
+    assert.equal(isCursorAgentsWindow(page('Cursor Agents')), true);
+    assert.equal(isCodeBuddyAgentsManagerPage(page('Cursor Agents')), false);
+    assert.equal(isProjectWindowPage(page('Cursor Agents')), false);
+    assert.equal(isProjectWindowPage(page('  cursor agents  ')), false);
+  });
+
   it('treats CodeBuddy agentManager.html as not-a-window even when untitled or in different casing', () => {
     assert.equal(isAgentsDashboardPage(page(agentManager, agentManager)), true);
+    assert.equal(isCodeBuddyAgentsManagerPage(page(agentManager, agentManager)), true);
+    assert.equal(isCursorAgentsWindow(page(agentManager, agentManager)), false);
     assert.equal(isAgentsDashboardPage(page('Agent Manager', agentManager.replace('agentManager', 'AgentManager'))), true);
     assert.equal(isProjectWindowPage(page(agentManager, agentManager)), false);
     // A project window in the same app is still a window

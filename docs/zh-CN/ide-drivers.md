@@ -7,15 +7,15 @@
 ```
 index.ts（遍历 registeredDrivers() 组装）
   ├─ driver.transport === 'hub-api' → driver.createSlot(opts)   （grok-build、antigravity）
-  └─ createIdeSlot(kind)            ← CDP 骨架：查 DRIVERS[kind]，生命周期唯一（codebuddy、codebuddy-insiders、vscode）
+  └─ createIdeSlot(kind)            ← CDP 骨架：查 DRIVERS[kind]，生命周期唯一（cursor [门控 < 3.32.4]、codebuddy、codebuddy-insiders、vscode）
        ├─ driver.bridgeOptions()     CDP 桥差异（titleSuffixes/appNames/relauncher/quietWake）
-       ├─ driver.createExtractor()   CodeBuddyExtractor（或后续 CDP extractor）
-       ├─ driver.createExecutor()    CodeBuddyExecutor（或后续 CDP executor）
+       ├─ driver.createExtractor()   DOMExtractor（旧版 cursor） / CodeBuddyExtractor
+       ├─ driver.createExecutor()    CommandExecutor（旧版 cursor） / CodeBuddyExecutor
        ├─ driver.attachLive(handle)  连上后怎么接活态
        └─ WindowMonitor              kind + driver.windowMonitor（声明式差异）
 ```
 
-**一个 driver = 一种 IDE 的全部接线**：对 CDP driver（`CdpIdeDriver`），包含 `cdpUrlOf`（config 字段映射）、`portCandidates`（DevToolsActivePort 发现）、`argvPaths`（声明式 `argv.json` 路径；CLI 经 `cdp-argv-file.ts` 写入）、`hasLiveApp`（探测，**只做安静策略绝不做闸门**）、`openDiskAdapter`（磁盘会话源：CodeBuddy JSONL + 旧版 JSON 历史）、`capabilities`（命令能力矩阵，如 `getPlanFull`）。本地 API driver（`HubApiIdeDriver`，`transport: 'hub-api'`）不实现 CDP 钩子，直接提供 `createSlot`。
+**一个 driver = 一种 IDE 的全部接线**：对 CDP driver（`CdpIdeDriver`），包含 `cdpUrlOf`（config 字段映射）、`portCandidates`（DevToolsActivePort 发现）、`argvPaths`（声明式 `argv.json` 路径；CLI 经 `cdp-argv-file.ts` 写入）、`hasLiveApp`（探测，**只做安静策略绝不做闸门**）、`openDiskAdapter`（磁盘会话源：旧版 cursor SQLite / CodeBuddy JSONL + 旧版 JSON 历史）、`capabilities`（命令能力矩阵，如 `getPlanFull`）。本地 API driver（`HubApiIdeDriver`，`transport: 'hub-api'`）不实现 CDP 钩子，直接提供 `createSlot`。
 
 ## Grok Build 本地守护进程传输（`grok-build`）
 
@@ -32,6 +32,24 @@ index.ts（遍历 registeredDrivers() 组装）
 - **`SendAction` 与 `InterruptTurn`**：实测通过 `AGENT_MODE_PLAN` + `auto-smart`（`optimize_for=balanced`，`settledMode=AGENT_MODE_PLAN`，回复 `OK`，`AGENT_HOST_TURN_OUTCOME_COMPLETED`）、`AGENT_MODE_ASK` + `grok-4.7`（`context=256k`、`reasoning_effort=low`、`fast=false`，`settledMode=AGENT_MODE_ASK`，回复 `OK`，thinking 与 assistant 解码完整）以及 `InterruptTurn`（`interrupted: true`，`AGENT_HOST_TURN_OUTCOME_INTERRUPTED`）。另实测空闲会话调 `SendAction` 也会返回 `deliveredAs: AGENT_HOST_SEND_DELIVERY_QUEUE`，已将 `GrokBuildExecutor` 的 `noteQueuedTurn` 收窄为仅在会话原本处于忙碌/运行态时入队。
 - **`WatchSessions` keepalive 周期**：65s 实测观测到 0 条 keepalive 帧，且静态核实 `daemon.cjs` `AgentHostSessionWatchers` 仅推送 `snapshot`/`added`/`updated`/`deleted`。因此默认关闭 `WatchSessions` 静默超时看门狗（`DEFAULT_WATCH_KEEPALIVE_TIMEOUT_MS = 0`）。
 - **待补实机项**：真实 `exec_approval` / `ask_question` 审批与问答的 `RespondToInteraction`（目前为单测覆盖）以及 Windows 命名管道实机复核。
+
+## 门控的旧版 Cursor 槽位（`cursor`）
+
+`cursor` 保留在 `IDE_KINDS` 中，但仅作为面向旧版 Cursor（`< 3.32.4`）的严格门控 CDP 槽位。存在性判定收口在无环的 `drivers/cursor/presence.ts`（`isLegacyCursorPresent()`），仅当以下 4 个条件**同时满足**时启用：
+
+1. `canControlIde(platform, env)` 允许控制 IDE（`darwin`、`win32`，或带 `LIFELINE_LINUX_CDP=1` 的 `linux`）。
+2. 本机存在 Cursor `.app` bundle（macOS）或 `Cursor.exe`（Windows）候选。
+3. 可读到的 `product.json` **不**属于就地升级版 Grok Build（`isGrokBuildProductJson`）。
+4. 目标二进制的 Electron `EnableNodeCliInspectArguments` fuse（`cdp/electron-fuses.ts`）严格为 `'enabled'`（拒绝 3.32.4+ 的 `'disabled'` 与不可判定的 `'unknown'`）。
+
+双装安全重拉（`drivers/cursor/relaunch.ts`）：
+- **macOS**：运行探测、优雅退出与重开全部严格限定在解析出的非 Grok Build `.app` bundle 路径上（`findDarwinRunningAppBundles('Cursor')` 过滤 `!isGrokBuildCursorInstall`、`osascript` `POSIX file "<bundle>" as text`、`open -a <bundle>`）。`reopenLegacyCursorDarwin()` 绝不回退到 `/Applications/Cursor.app`，避免退出或升级瞬间误拉起 Grok Build 或 Cursor 3.32.4+。
+- **Windows**：`defaultFindCursorExe()` 经 `product.json` 排除 Grok Build `Cursor.exe`；`quitCursorWin()` 在 `hasGrokBuildCursorExeWin()` 为真时拒绝执行 `taskkill /IM Cursor.exe`，防止误杀就地升级版 Grok Build。
+- **CLI 与 Web**：旧版 Cursor 不读 `argv.json` 的 `remote-debugging-port`，CLI 的 `argv.json` 写入与状态探测按旧版存在性门控，`Timeline.tsx` 传 `argvHonoured={selectedIde !== 'cursor'}`（不恢复已移除的 `CursorCdpNotice`）；`ide === 'cursor'` 时恢复工具分组摘要与 `"Worked for"` 轮次折叠（`cursor-activity.ts`）。
+
+显式空 `slots: []` 裁剪（`packages/server/src/agent-hub.ts`）：`AgentDirectory.register()` 记录 `explicitEmptySlots = Array.isArray(info.slots) && info.slots.length === 0`。`pruneOrphanedSlots()` 在 `slots` 非空**或** `explicitEmptySlots` 为真时执行，使升级后本机槽位归零（如旧版 Cursor 已升级离开）的 agent 也能清掉 SQLite、内存与 `missingSessionsAt` 中的残留槽位并通知浏览器；省略 `slots` 的老 agent 或仅含未知/已退役字符串（过滤后变空）的数组绝不触发裁剪。
+
+CLI ACP（`cursor-cli`）不受桌面端门控影响，继续经 `drivers/acp/` 运行。
 
 ## 关键设计决策（改的时候别推翻）
 

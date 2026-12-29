@@ -43,10 +43,10 @@ function meta(sessionId: string, ide: unknown) {
 }
 
 describe('readInboundIde', () => {
-  it('accepts a known kind and drops an unknown or retired one', () => {
+  it('accepts a known kind (including cursor) and drops an unknown or retired one', () => {
     assert.equal(readInboundIde(undefined, 'codebuddy', 't'), 'codebuddy');
     assert.equal(readInboundIde(undefined, 'vscode', 't'), 'vscode');
-    assert.equal(readInboundIde(undefined, 'cursor', 'state:patch'), null);
+    assert.equal(readInboundIde(undefined, 'cursor', 'state:patch'), 'cursor');
     assert.equal(readInboundIde(undefined, 'retired-ide', 'state:patch'), null);
     assert.equal(readInboundIde(undefined, 'nope', 't'), null);
     assert.equal(readInboundIde(undefined, 42, 't'), null);
@@ -86,18 +86,18 @@ describe('inbound strictness through AgentDirectory', () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  it('drops unknown-ide and retired cursor rows from sessions:index instead of folding them', () => {
+  it('drops unknown and retired-ide rows from sessions:index while accepting cursor and codebuddy', () => {
     const agent = fakeSocket('agent');
-    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'codebuddy'] });
+    d.register(agent, { agentId: 'm1', hostname: 'h', slots: ['grok-build', 'cursor', 'codebuddy'] });
 
     d.applySessionsIndex(agent, {
-      sessions: [meta('s-unknown', 'nope'), meta('s-cursor', 'cursor'), meta('s-cb', 'codebuddy')] as never,
-      reportedIdes: ['nope', 'cursor', 'codebuddy'] as never,
+      sessions: [meta('s-unknown', 'nope'), meta('s-retired', 'retired-ide'), meta('s-cursor', 'cursor'), meta('s-cb', 'codebuddy')] as never,
+      reportedIdes: ['nope', 'retired-ide', 'cursor', 'codebuddy'] as never,
       mode: 'delta',
     });
 
-    const ids = d.readSessionIndex('m1').map(row => row.ref.sessionId);
-    assert.deepEqual(ids, ['s-cb']);
+    const ids = d.readSessionIndex('m1').map(row => `${row.ref.ide}:${row.ref.sessionId}`).sort();
+    assert.deepEqual(ids, ['codebuddy:s-cb', 'cursor:s-cursor']);
     assert.equal(d.getCursorState('m1').chatTabs?.length ?? 0, 0);
   });
 
@@ -228,88 +228,99 @@ describe('inbound strictness through AgentDirectory', () => {
     assert.equal(agent.events.filter(([ev]) => ev.startsWith('command:')).length, 0);
   });
 
-  it('strips, drops, and rejects retired cursor traffic from an older live-fleet agent while keeping codebuddy intact', () => {
+  it('strips, drops, and rejects retired-ide traffic while accepting cursor and codebuddy', () => {
     const agent = fakeSocket('s-old');
     const reply = fakeSocket('web');
     const id = d.registerInbound(agent, {
       agentId: 'm-old',
       hostname: 'old-mac',
-      liveIdes: ['cursor', 'codebuddy'],
-      slots: ['cursor', 'codebuddy'],
+      liveIdes: ['retired-ide', 'cursor', 'codebuddy'],
+      slots: ['retired-ide', 'cursor', 'codebuddy'],
     });
     assert.equal(id, 'm-old');
 
     const connMap = (d as unknown as {
       agents: Map<string, { liveIdes?: string[]; slots?: string[] }>;
     }).agents;
-    assert.deepEqual(connMap.get('m-old')?.liveIdes, ['codebuddy']);
-    assert.deepEqual(connMap.get('m-old')?.slots, ['codebuddy']);
+    assert.deepEqual(connMap.get('m-old')?.liveIdes, ['cursor', 'codebuddy']);
+    assert.deepEqual(connMap.get('m-old')?.slots, ['cursor', 'codebuddy']);
 
-    // state:full carrying both cursor and codebuddy strips cursor and keeps codebuddy
+    // state:full carrying retired-ide, cursor, and codebuddy strips retired-ide and keeps cursor + codebuddy
     d.applyFull(agent, {
       ides: {
-        cursor: { ...emptyCursorState(), connected: true, agentStatus: 'generating' },
-        codebuddy: { ...emptyCursorState(), connected: true, agentStatus: 'idle' },
+        'retired-ide': { ...emptyCursorState(), connected: true, agentStatus: 'generating' },
+        'cursor': { ...emptyCursorState(), connected: true, agentStatus: 'idle' },
+        'codebuddy': { ...emptyCursorState(), connected: true, agentStatus: 'idle' },
       } as never,
     });
-    assert.deepEqual(Object.keys(d.getState('m-old')?.ides ?? {}), ['codebuddy']);
+    assert.deepEqual(Object.keys(d.getState('m-old')?.ides ?? {}).sort(), ['codebuddy', 'cursor']);
+    assert.equal(d.getState('m-old')?.ides.cursor?.connected, true);
     assert.equal(d.getState('m-old')?.ides.codebuddy?.connected, true);
     assert.equal(d.getState('m-old')?.ides.codebuddy?.agentStatus, 'idle');
 
-    // state:patch and connection:status targeting cursor are dropped without mutating codebuddy
-    d.applyPatch(agent, { ide: 'cursor', patch: { agentStatus: 'generating' } });
-    d.applyConnection(agent, { ide: 'cursor' as never, connected: true });
-    assert.deepEqual(Object.keys(d.getState('m-old')?.ides ?? {}), ['codebuddy']);
+    // state:patch and connection:status targeting retired-ide are dropped without mutating cursor or codebuddy
+    d.applyPatch(agent, { ide: 'retired-ide', patch: { agentStatus: 'generating' } });
+    d.applyConnection(agent, { ide: 'retired-ide' as never, connected: true });
+    assert.deepEqual(Object.keys(d.getState('m-old')?.ides ?? {}).sort(), ['codebuddy', 'cursor']);
+    assert.equal(d.getState('m-old')?.ides.cursor?.agentStatus, 'idle');
     assert.equal(d.getState('m-old')?.ides.codebuddy?.agentStatus, 'idle');
 
-    // codebuddy patch continues to work undisturbed
+    // cursor and codebuddy patches continue to work
+    d.applyPatch(agent, { ide: 'cursor', patch: { agentStatus: 'generating' } });
     d.applyPatch(agent, { ide: 'codebuddy', patch: { agentStatus: 'generating' } });
+    assert.equal(d.getState('m-old')?.ides.cursor?.agentStatus, 'generating');
     assert.equal(d.getState('m-old')?.ides.codebuddy?.agentStatus, 'generating');
 
-    // Cursor-only sessions:index emits zero events and writes nothing
+    // retired-ide-only sessions:index emits zero events and writes nothing
     const emitted: unknown[] = [];
     d.on('sessions:index', (_agentId: string, payload: unknown) => emitted.push(payload));
 
     d.applySessionsIndex(agent, {
-      sessions: [meta('s-cur-1', 'cursor')] as never,
-      reportedIdes: ['cursor'] as never,
+      sessions: [meta('s-ret-1', 'retired-ide')] as never,
+      reportedIdes: ['retired-ide'] as never,
     });
     assert.equal(emitted.length, 0);
     assert.deepEqual(sessionStore.readIndex('m-old'), []);
     assert.equal(d.listMachines().find(m => m.agentId === 'm-old')?.contentIdes, undefined);
 
-    // Seed a valid codebuddy session and verify a subsequent Cursor-only tick still emits nothing
+    // Seed valid cursor + codebuddy sessions and verify a subsequent retired-ide-only tick still emits nothing
     d.applySessionsIndex(agent, {
-      sessions: [meta('s-cb-1', 'codebuddy')] as never,
-      reportedIdes: ['codebuddy'],
+      sessions: [meta('s-cur-1', 'cursor'), meta('s-cb-1', 'codebuddy')] as never,
+      reportedIdes: ['cursor', 'codebuddy'],
     });
     assert.equal(emitted.length, 1);
     emitted.length = 0;
 
     d.applySessionsIndex(agent, {
-      sessions: [meta('s-cur-2', 'cursor')] as never,
-      reportedIdes: ['cursor'] as never,
+      sessions: [meta('s-ret-2', 'retired-ide')] as never,
+      reportedIdes: ['retired-ide'] as never,
     });
     assert.equal(emitted.length, 0);
-    assert.deepEqual(sessionStore.readIndex('m-old').map(r => `${r.ref.ide}:${r.ref.sessionId}`), ['codebuddy:s-cb-1']);
+    assert.deepEqual(
+      sessionStore.readIndex('m-old').map(r => `${r.ref.ide}:${r.ref.sessionId}`).sort(),
+      ['codebuddy:s-cb-1', 'cursor:s-cur-1'],
+    );
 
-    // sendCommand targeting cursor is rejected while codebuddy forwards normally
+    // sendCommand targeting retired-ide is rejected while cursor and codebuddy forward normally
     agent.events.length = 0;
-    d.sendCommand('m-old', 'command:send_message', { commandId: 'c-cursor', ide: 'cursor' as never, text: 'hi' }, reply);
+    d.sendCommand('m-old', 'command:send_message', { commandId: 'c-retired', ide: 'retired-ide' as never, text: 'hi' }, reply);
+    d.sendCommand('m-old', 'command:send_message', { commandId: 'c-cursor', ide: 'cursor', text: 'hi' }, reply);
     d.sendCommand('m-old', 'command:send_message', { commandId: 'c-cb', ide: 'codebuddy', text: 'hello' }, reply);
 
     const results = reply.events
       .filter(([ev]) => ev === 'command:result')
       .map(([, args]) => args[0] as { commandId: string; ok: boolean; errorCode?: string });
     assert.deepEqual(results, [{
-      commandId: 'c-cursor',
+      commandId: 'c-retired',
       ok: false,
       error: 'Missing or unsupported IDE slot',
       errorCode: 'ide-agent-incompatible',
     }]);
     const forwarded = agent.events.filter(([ev]) => ev === 'command:send_message');
-    assert.equal(forwarded.length, 1);
-    assert.equal((forwarded[0]?.[1][0] as { commandId: string; ide: string }).commandId, 'c-cb');
-    assert.equal((forwarded[0]?.[1][0] as { commandId: string; ide: string }).ide, 'codebuddy');
+    assert.equal(forwarded.length, 2);
+    assert.equal((forwarded[0]?.[1][0] as { commandId: string; ide: string }).commandId, 'c-cursor');
+    assert.equal((forwarded[0]?.[1][0] as { commandId: string; ide: string }).ide, 'cursor');
+    assert.equal((forwarded[1]?.[1][0] as { commandId: string; ide: string }).commandId, 'c-cb');
+    assert.equal((forwarded[1]?.[1][0] as { commandId: string; ide: string }).ide, 'codebuddy');
   });
 });

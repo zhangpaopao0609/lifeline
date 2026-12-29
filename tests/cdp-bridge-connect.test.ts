@@ -1,5 +1,6 @@
 import type { CdpClient } from '../packages/agent/src/cdp/client.js';
 import type { ProbeResult } from '../packages/agent/src/cdp/probe.js';
+import type { AgentConfig } from '../packages/agent/src/types.js';
 import type { CdpIssue, CdpIssueKind } from '../packages/protocol/src/index.js';
 import type { ServerConfig } from '../packages/server/src/types.js';
 import assert from 'node:assert/strict';
@@ -563,5 +564,76 @@ describe('CDPBridge.refreshWindows', () => {
     assert.deepEqual(windows.map(w => w.id), ['home', 'cb']);
     assert.deepEqual(windows.map(w => w.kind ?? 'project'), ['project', 'project']);
     assert.deepEqual(windows.map(w => w.title), ['demo-repo', 'demo-app']);
+  });
+
+  const cursorWorkbench = 'vscode-file://vscode-app/Applications/Cursor.app/workbench.html';
+
+  function cursorTargets() {
+    return [
+      pageTarget(),
+      {
+        id: 'agents',
+        type: 'page',
+        title: 'Cursor Agents',
+        url: cursorWorkbench,
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/agents',
+      },
+      {
+        id: 'agentmanager',
+        type: 'page',
+        title: agentManagerUrl,
+        url: agentManagerUrl,
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9223/devtools/page/agentmanager',
+      },
+      {
+        id: 'cb',
+        type: 'page',
+        title: 'demo-app',
+        url: cursorWorkbench,
+        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/cb',
+      },
+    ];
+  }
+
+  it('includes the Cursor Agents window as kind=agents on the cursor slot, keeps agentManager out', async () => {
+    const bridge = new CDPBridge({ ...dummyConfig(), agentsWindow: true } as unknown as AgentConfig, {
+      ide: 'cursor',
+      relauncher: { maybeRelaunch: async () => 'skipped-cooldown' },
+      fetchTargets: async () => cursorTargets(),
+      createClient: () => new FakeCdpClient() as unknown as CdpClient,
+    });
+
+    const windows = await bridge.refreshWindows();
+
+    assert.deepEqual(windows.map(w => w.id), ['home', 'agents', 'cb']);
+    assert.deepEqual(windows.map(w => w.kind ?? 'project'), ['project', 'agents', 'project']);
+    assert.deepEqual(windows.map(w => w.title), ['demo-repo', 'Agents', 'demo-app']);
+    assert.equal(windows[1].wsUrl, 'ws://127.0.0.1:9222/devtools/page/agents');
+  });
+
+  it('drops the Agents window on the cursor slot when AGENTS_WINDOW=0', async () => {
+    const bridge = new CDPBridge({ ...dummyConfig(), agentsWindow: false } as unknown as AgentConfig, {
+      ide: 'cursor',
+      relauncher: { maybeRelaunch: async () => 'skipped-cooldown' },
+      fetchTargets: async () => cursorTargets(),
+      createClient: () => new FakeCdpClient() as unknown as CdpClient,
+    });
+
+    const windows = await bridge.refreshWindows();
+
+    assert.deepEqual(windows.map(w => w.id), ['home', 'cb']);
+  });
+
+  it('does not expose Cursor Agents windows on non-cursor slots', async () => {
+    const bridge = new CDPBridge({ ...dummyConfig(), agentsWindow: true } as unknown as AgentConfig, {
+      ide: 'codebuddy',
+      relauncher: { maybeRelaunch: async () => 'skipped-cooldown' },
+      fetchTargets: async () => cursorTargets(),
+      createClient: () => new FakeCdpClient() as unknown as CdpClient,
+    });
+
+    const windows = await bridge.refreshWindows();
+
+    assert.deepEqual(windows.map(w => w.id), ['home', 'cb']);
   });
 });

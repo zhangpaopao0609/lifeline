@@ -101,14 +101,44 @@ describe('cursor activity summary', () => {
 });
 
 describe('worked-for fold', () => {
-  it('formats the turn clock', () => {
+  it('formats the turn clock like Cursor', () => {
     assert.equal(formatWorkDuration(18 * 60 * 1000), '18m');
     assert.equal(formatWorkDuration(21 * 60 * 1000 + 35 * 1000), '21m 35s');
     assert.equal(formatWorkDuration(10 * 1000), '10s');
     assert.equal(formatWorkDuration(324_380), '5m 25s');
   });
 
-  it('returns all undefined for grok-build, codebuddy, and every IDE kind', () => {
+  it('folds the process and leaves the final answer and trailing edits outside', () => {
+    const start = 1_700_000_000_000;
+    const marks = markWork([
+      { kind: 'single', key: 'h', el: { type: 'human', createdAt: start } },
+      { kind: 'single', key: 't', el: { type: 'thought', createdAt: start } },
+      { kind: 'single', key: 'a1', el: { type: 'assistant', createdAt: start + 2000 } },
+      { kind: 'tools', key: 'g1', items: [{ status: 'completed', createdAt: start + 18 * 60 * 1000 }] },
+      { kind: 'single', key: 'a2', el: { type: 'assistant', createdAt: start + 18 * 60 * 1000 + 30_000 } },
+      { kind: 'tools', key: 'g2', items: [{ status: 'completed', createdAt: start + 19 * 60 * 1000 }] },
+    ], 'cursor');
+    assert.equal(marks[0], undefined);
+    assert.equal(marks[1]?.head?.id, 'work:t');
+    assert.equal(formatWorkDuration(marks[1]?.head?.durationMs ?? 0), '18m');
+    assert.equal(marks[2]?.groupId, 'work:t');
+    assert.equal(marks[2]?.head, undefined);
+    assert.equal(marks[3]?.groupId, 'work:t');
+    assert.equal(marks[4], undefined);
+    assert.equal(marks[5], undefined);
+  });
+
+  it('hides earlier replies and leaves only the last message outside', () => {
+    const marks = markWork([
+      { kind: 'single', key: 'h', el: { type: 'human' } },
+      { kind: 'single', key: 'a1', el: { type: 'assistant' } },
+      { kind: 'single', key: 'a2', el: { type: 'assistant' } },
+    ], 'cursor');
+    assert.equal(marks[1]?.head?.id, 'work:a1');
+    assert.equal(marks[2], undefined);
+  });
+
+  it('leaves non-Cursor turns flat — other IDEs have no "Worked for" row', () => {
     const start = 1_700_000_000_000;
     const segments = [
       { kind: 'single', key: 'h', el: { type: 'human', createdAt: start } },
@@ -118,9 +148,10 @@ describe('worked-for fold', () => {
       { kind: 'single', key: 'a2', el: { type: 'assistant', createdAt: start + 18 * 60 * 1000 + 30_000 } },
     ];
     const expected = [undefined, undefined, undefined, undefined, undefined];
-    assert.deepEqual(markWork(segments, 'grok-build'), expected);
-    assert.deepEqual(markWork(segments, 'codebuddy'), expected);
-    for (const ide of IDE_KINDS)
+    for (const ide of IDE_KINDS) {
+      if (ide === 'cursor')
+        continue;
       assert.deepEqual(markWork(segments, ide), expected);
+    }
   });
 });

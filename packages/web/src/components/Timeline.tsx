@@ -40,13 +40,15 @@ function HubDisconnected({ ideLabel, error }: { ideLabel: string; error: string 
   );
 }
 
-function IdeDisconnected({ ideLabel, error }: { ideLabel: string; error: string | null }) {
-  // All remaining CDP hosts (VSCode, CodeBuddy CN, CodeBuddy CN Insiders) apply
+function IdeDisconnected({ ideLabel, argvHonoured, error }: { ideLabel: string; argvHonoured: boolean; error: string | null }) {
+  // CodeBuddy hosts (VSCode, CodeBuddy CN, CodeBuddy CN Insiders) apply
   // `remote-debugging-port` from argv.json when written as a JSON string (a JSON
-  // number is dropped silently). On Windows this is also the only manual step
-  // that works: the plugin-only quit path cannot self-heal (`quitProcessWin`
-  // never sees the exit).
-  const manual = '手动完全退出再打开也有效：这个版本会读 argv.json。';
+  // number is dropped silently). Legacy Cursor (< 3.32.4) ignores it. On
+  // Windows this is also the only manual step that works: the plugin-only quit
+  // path cannot self-heal (`quitProcessWin` never sees the exit).
+  const manual = argvHonoured
+    ? '手动完全退出再打开也有效：这个版本会读 argv.json。'
+    : '手动「退出再打开」没有用：这个版本不读 argv.json。';
   const fixText = `${ideLabel} 未连接：先确认它开着 —— lifeline 会自动退出并用调试参数重新打开它（约 2 秒），不需要手动操作。${manual}`;
   return (
     <div className="tl-hint">
@@ -63,10 +65,23 @@ function IdeDisconnected({ ideLabel, error }: { ideLabel: string; error: string 
         {' '}
         已经打开 —— lifeline 会自动退出并用调试参数重新打开它（约 2 秒），不需要手动操作。
         <div className="text-[var(--text-weak)]">
-          手动完全退出再打开也有效：这个版本会读
-          {' '}
-          <span className="mono">argv.json</span>
-          。
+          {argvHonoured
+            ? (
+                <>
+                  手动完全退出再打开也有效：这个版本会读
+                  {' '}
+                  <span className="mono">argv.json</span>
+                  。
+                </>
+              )
+            : (
+                <>
+                  手动「退出再打开」没有用：这个版本不读
+                  {' '}
+                  <span className="mono">argv.json</span>
+                  。
+                </>
+              )}
         </div>
         {error && (
           <div className="mono mt-1.5 text-[11px]">
@@ -281,6 +296,9 @@ export function Timeline() {
     return (
       <IdeDisconnected
         ideLabel={ideSubject(selectedIde, state.host)}
+        // Every CodeBuddy host + the VSCode plugin host read argv.json; only
+        // legacy Cursor ignores it. (See `IdeDisconnected`.)
+        argvHonoured={selectedIde !== 'cursor'}
         error={state.lastExtractionError ?? null}
       />
     );

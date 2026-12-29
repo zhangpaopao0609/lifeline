@@ -13,6 +13,7 @@ export type ProbeFetch = typeof fetch;
  * machine on a rename.
  */
 const OUR_UA_TOKEN: Record<IdeKind, RegExp> = {
+  'cursor': /Cursor/i,
   // Both CodeBuddy channels: `CodeBuddyCN/1.106.1` (stable) and
   // `CodeBuddyCNInsiders/1.122.1` (Insiders). `/CodeBuddy/i` matches both.
   'codebuddy': /CodeBuddy/i,
@@ -35,10 +36,23 @@ const OUR_UA_TOKEN: Record<IdeKind, RegExp> = {
  */
 const FOREIGN_UA_TOKEN_BASE = /HeadlessChrome\/|Chrome\/|Firefox\/|Edg\/|VSCodium\/|Windsurf\/|Trae\//;
 
-/** The standalone CodeBuddy IDE's token — foreign to `vscode`. */
+/**
+ * Plain VSCode's UA token, now **the `vscode` slot's own token** (the port belongs
+ * to the VSCode process). Measured shape:
+ * `Mozilla/5.0 … Code/1.96.0 Chrome/128.0.6613.186 Electron/32.2.6 Safari/537.36`.
+ *
+ * Still checked **before** the foreign list: VSCode's UA carries both ` Code/<n>`
+ * and `Chrome/`, so leaving `Chrome/` to decide would report the host as someone
+ * else's product.
+ */
+const VSCODE_UA_TOKEN = / Code\/\d/;
+
+/** The standalone CodeBuddy IDE's token — foreign to `vscode` and to `cursor`. */
 const CODEBUDDY_UA_TOKEN = /CodeBuddy/i;
 
 function foreignUaToken(ide: IdeKind): RegExp {
+  if (ide === 'cursor')
+    return new RegExp(`${FOREIGN_UA_TOKEN_BASE.source}|${VSCODE_UA_TOKEN.source}`);
   if (ide === 'vscode')
     return new RegExp(`${FOREIGN_UA_TOKEN_BASE.source}|${CODEBUDDY_UA_TOKEN.source}`);
   return FOREIGN_UA_TOKEN_BASE;
@@ -75,6 +89,7 @@ export function identityOf(ua: string | undefined, ide: IdeKind): 'match' | 'for
  * `vscode` slot's own workbench lives in `Visual Studio Code.app`, which therefore
  * must **not** be in its foreign list.
  */
+const CURSOR_FOREIGN_APP_PATH = /\/(Visual Studio Code|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
 const CODEBUDDY_FOREIGN_APP_PATH = /\/(Cursor|Visual Studio Code|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
 // Insiders is listed separately: `CodeBuddy CN` alone does **not** match
 // `CodeBuddy CN Insiders.app` (the `.app` must follow the name immediately), so
@@ -83,6 +98,8 @@ const CODEBUDDY_FOREIGN_APP_PATH = /\/(Cursor|Visual Studio Code|VSCodium|Windsu
 const VSCODE_FOREIGN_APP_PATH = /\/(Cursor|CodeBuddy CN Insiders|CodeBuddy CN|CodeBuddy|VSCodium|Windsurf|Trae|Google Chrome|Chromium)\.app\//;
 
 function foreignAppPathRe(ide: IdeKind): RegExp {
+  if (ide === 'cursor')
+    return CURSOR_FOREIGN_APP_PATH;
   return ide === 'vscode' ? VSCODE_FOREIGN_APP_PATH : CODEBUDDY_FOREIGN_APP_PATH;
 }
 

@@ -85,7 +85,7 @@ describe('useIdesStore defaults and strict inbound guards', () => {
     assert.equal(useIdesStore.getState().selectedIde, 'codebuddy');
   });
 
-  it('ignores applyStatePatch payloads with missing, cursor, or unknown ide without mutating grok-build or codebuddy', () => {
+  it('ignores applyStatePatch payloads with missing or unknown/retired ide without mutating grok-build or codebuddy', () => {
     const initialGrok = { ...emptyCursorState(), agentStatus: 'idle' as const };
     const initialCodebuddy = { ...emptyCursorState(), agentStatus: 'idle' as const };
     useIdesStore.setState({
@@ -95,11 +95,6 @@ describe('useIdesStore defaults and strict inbound guards', () => {
 
     // Bare legacy patch (missing ide)
     useIdesStore.getState().applyStatePatch({ agentStatus: 'generating' });
-    // Retired cursor ide patch
-    useIdesStore.getState().applyStatePatch({
-      ide: 'cursor' as never,
-      patch: { agentStatus: 'generating' },
-    });
     // Unknown / retired ide patch
     useIdesStore.getState().applyStatePatch({
       ide: 'retired-ide' as never,
@@ -112,10 +107,10 @@ describe('useIdesStore defaults and strict inbound guards', () => {
     assert.equal(useIdesStore.getState().ides['grok-build']?.agentStatus, 'idle');
     assert.equal(useIdesStore.getState().ides.codebuddy?.agentStatus, 'idle');
 
-    // applyStateFull strips retired cursor key while keeping grok-build and codebuddy intact
+    // applyStateFull strips unknown/retired key while keeping grok-build and codebuddy intact
     useIdesStore.getState().applyStateFull({
       ides: {
-        'cursor': { ...emptyCursorState(), connected: true, agentStatus: 'generating' },
+        'retired-ide': { ...emptyCursorState(), connected: true, agentStatus: 'generating' },
         'grok-build': { ...emptyCursorState(), connected: true, agentStatus: 'idle' },
         'codebuddy': { ...emptyCursorState(), connected: true, agentStatus: 'idle' },
       } as never,
