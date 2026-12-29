@@ -4,14 +4,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInstallOs } from '../lib/enroll-os';
 import { ideTitle } from '../lib/ide-label';
 import { machineLabel } from '../lib/machine-name';
+import { isReadOnlyIde, nextIdeForMachine, SESSION_SOURCE_LABEL } from '../lib/session-source';
 import { noteUserSwitch } from '../lib/useViewState';
 import { visibleSlots } from '../lib/visible-slots';
 import { installCommand, setupCommand } from '../net/enroll';
 import { isLocalApiIde } from '../net/protocol';
-import { sendCommand, sendCommandAwaitResult } from '../net/socket';
+import { sendCommand, sendCommandAwaitResult, socket } from '../net/socket';
 import { cliSourceLabel, cliStatusLabel, paletteCliEntries, sessionsOf, useCliStore } from '../store/cli';
-import { activeTabOf, isSyntheticComposerId, useIdesStore } from '../store/ides';
+import { activeTabOf, isDraftTab, isSyntheticComposerId, useIdesStore } from '../store/ides';
 import { useMachinesStore } from '../store/machines';
+import { sessionBodyKey, useSessionsStore } from '../store/sessions';
 import { useUiStore } from '../store/ui';
 
 interface CmdItem {
@@ -54,7 +56,9 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   }
 
   const state = ides[selectedIde];
-  const canPickModel = !isLocalApiIde(selectedIde) || Boolean(state?.model?.currentId);
+  const selectedMachine = machines.find(item => item.agentId === selectedAgentId);
+  const readOnlySlot = isReadOnlyIde(selectedMachine, selectedIde);
+  const canPickModel = !readOnlySlot && (!isLocalApiIde(selectedIde) || Boolean(state?.model?.currentId));
   const finish = (fn: () => void) => () => { fn(); onClose(); };
 
   useEffect(() => {
@@ -78,12 +82,14 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const items = useMemo<CmdItem[]>(() => {
     const out: CmdItem[] = [];
 
-    out.push({
-      id: 'op:new-chat',
-      group: '操作',
-      label: '新会话',
-      run: finish(() => { noteUserSwitch(); showIde(selectedIde); sendCommand('command:new_chat', { ide: selectedIde }); }),
-    });
+    if (!readOnlySlot) {
+      out.push({
+        id: 'op:new-chat',
+        group: '操作',
+        label: '新会话',
+        run: finish(() => { noteUserSwitch(); showIde(selectedIde); sendCommand('command:new_chat', { ide: selectedIde }); }),
+      });
+    }
     out.push({
       id: 'op:copy-enroll',
       group: '操作',
@@ -102,6 +108,22 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         hint: tab.isActive ? '当前' : undefined,
         run: finish(() => {
           const wid = tab.windowId || state?.activeWindowId;
+          if (readOnlySlot) {
+            noteUserSwitch();
+            showIde(selectedIde);
+            if (tab.composerId) {
+              useIdesStore.getState().markLocalActive(selectedIde, wid ?? '', tab.composerId);
+              const key = sessionBodyKey(tab.composerId, selectedIde);
+              if (
+                !isSyntheticComposerId(tab.composerId)
+                && !isDraftTab(tab)
+                && !useSessionsStore.getState().bodies[key]
+              ) {
+                socket.emit('session:get', { sessionId: tab.composerId, ide: selectedIde });
+              }
+            }
+            return;
+          }
           // isActive is "the active tab of each window": if we're still looking at another window, we have to switch.
           if (tab.isActive && wid === state?.activeWindowId)
             return;
@@ -118,8 +140,10 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       });
     }
 
-    if (!isLocalApiIde(selectedIde)) {
+    if (!readOnlySlot && !isLocalApiIde(selectedIde)) {
       for (const w of state?.windows ?? []) {
+        if (w.id.startsWith('content:'))
+          continue;
         out.push({
           id: `win:${w.id}`,
           group: '窗口',
@@ -131,11 +155,15 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     }
 
     visibleSlots(Object.keys(ides)).forEach((ide) => {
+      const hint = [
+        isReadOnlyIde(selectedMachine, ide) ? SESSION_SOURCE_LABEL : '',
+        ide === selectedIde ? '当前' : '',
+      ].filter(Boolean).join(' · ') || undefined;
       out.push({
         id: `ide:${ide}`,
         group: 'IDE',
         label: ideTitle(ide, ides[ide]?.host),
-        hint: ide === selectedIde ? '当前' : undefined,
+        hint,
         run: finish(() => { setSelectedIde(ide); showIde(ide); }),
       });
     });
@@ -147,21 +175,34 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
         label: machineLabel(m),
         // If an alias was set, put the real hostname in the hint: ⌘K is the "find a machine by name" entry, both names must match.
         hint: `${m.connected ? '在线' : '离线'}${m.displayName ? ` · ${m.hostname}` : ''}${m.agentId === selectedAgentId ? ' · 当前' : ''}`,
-        run: finish(() => selectMachine(m.agentId)),
+        run: finish(() => {
+          const nextIde = nextIdeForMachine(m, selectedIde);
+          if (nextIde === null) {
+            selectMachine(m.agentId);
+            return;
+          }
+          noteUserSwitch();
+          selectMachine(m.agentId);
+          if (nextIde !== selectedIde)
+            setSelectedIde(nextIde);
+          showIde(nextIde);
+        }),
       });
     });
 
-    for (const m of state?.mode?.available ?? []) {
-      out.push({
-        id: `mode:${m.id}`,
-        group: 'Mode',
-        label: `Mode: ${m.label}`,
-        hint: m.label === state?.mode?.current ? '当前' : undefined,
-        run: finish(() => {
-          sendCommand('command:set_mode', { ide: selectedIde, modeId: m.id });
-          pushToast(`Mode: ${m.label}`);
-        }),
-      });
+    if (!readOnlySlot) {
+      for (const m of state?.mode?.available ?? []) {
+        out.push({
+          id: `mode:${m.id}`,
+          group: 'Mode',
+          label: `Mode: ${m.label}`,
+          hint: m.label === state?.mode?.current ? '当前' : undefined,
+          run: finish(() => {
+            sendCommand('command:set_mode', { ide: selectedIde, modeId: m.id });
+            pushToast(`Mode: ${m.label}`);
+          }),
+        });
+      }
     }
 
     for (const opt of (canPickModel ? modelOptions ?? [] : [])) {
@@ -194,7 +235,6 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       });
     }
 
-    const selectedMachine = machines.find(item => item.agentId === selectedAgentId);
     for (const entry of paletteCliEntries(selectedMachine)) {
       out.push({
         id: entry.id,
@@ -240,7 +280,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
 
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [machines, selectedAgentId, state, selectedIde, modelOptions, cliAgent, showCli, showIde, pushToast]);
+  }, [machines, selectedAgentId, state, selectedIde, readOnlySlot, canPickModel, modelOptions, cliAgent, showCli, showIde, pushToast]);
 
   const q = query.trim().toLowerCase();
   const filtered = q ? items.filter(i => `${i.group} ${i.label}`.toLowerCase().includes(q)) : items;

@@ -129,7 +129,7 @@ describe('drivers registry', () => {
       assert.equal(field in driver, false, field);
   });
 
-  it('grok-build hasLiveApp checks Grok Build.app on macOS, Grok Build.exe (never Cursor.exe) on Windows, and stays false on Linux without LIFELINE_LINUX_CDP=1', () => {
+  it('grok-build hasLiveApp checks Grok Build.app on macOS, Grok Build.exe (never Cursor.exe) on Windows, and ~/.grok/agent-host-daemon on Linux without LIFELINE_LINUX_CDP', () => {
     const driver = hubDriver('grok-build');
     assert.equal(
       driver.hasLiveApp(p => p === '/Applications/Grok Build.app', '/Users/x', 'darwin', {}),
@@ -167,7 +167,15 @@ describe('drivers registry', () => {
       ),
       false,
     );
-    assert.equal(driver.hasLiveApp(() => true, '/home/x', 'linux', {}), false);
+    assert.equal(
+      driver.hasLiveApp(p => p === '/home/x/.grok/agent-host-daemon/daemon.sock', '/home/x', 'linux', {}),
+      true,
+    );
+    assert.equal(
+      driver.hasLiveApp(p => p === '/home/x/.cursor-server', '/home/x', 'linux', {}),
+      false,
+    );
+    assert.equal(driver.hasLiveApp(() => false, '/home/x', 'linux', {}), false);
   });
 
   it('the hub driver exposes no CDP fields', () => {

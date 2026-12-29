@@ -1,3 +1,4 @@
+import type { LiveBodyAction } from '../lib/live-body-sync';
 import type {
   CliAppend,
   CliApprovalEvent,
@@ -19,7 +20,9 @@ import type {
   StatePatchWire,
   UserInfo,
 } from './protocol';
+import { createLiveBodySync } from '../lib/live-body-sync';
 import { newChatLanded } from '../lib/new-chat';
+import { machineReadOnlyIdes } from '../lib/session-source';
 import { noteUserSwitch } from '../lib/useViewState';
 import { dispatchCli, nextActiveTarget, setCliEffectHandler, useCliStore } from '../store/cli';
 import { useConnectionStore } from '../store/connection';
@@ -47,6 +50,15 @@ const LIVE_BODY_RETRY_MS = 5000;
 let liveBodyReqKey = '';
 let liveBodyReqAt = 0;
 let liveBodyRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function resetLiveBodyRetry(): void {
+  liveBodyReqKey = '';
+  liveBodyReqAt = 0;
+  if (liveBodyRetryTimer !== undefined) {
+    clearTimeout(liveBodyRetryTimer);
+    liveBodyRetryTimer = undefined;
+  }
+}
 
 /**
  * When the cooldown expires, fire one more fetch: don't count on the next state:patch happening to knock —
@@ -215,6 +227,13 @@ export function bindSocket(): void {
   const connection = () => useConnectionStore.getState();
   const machines = () => useMachinesStore.getState();
   const sessions = () => useSessionsStore.getState();
+  const liveBodySync = createLiveBodySync();
+  const applyLiveBodyAction = (action: LiveBodyAction): void => {
+    if (action === 'verify')
+      ensureLiveBody({ verify: true });
+    else if (action === 'fetch')
+      ensureLiveBody();
+  };
 
   setCliEffectHandler((before, after, effects) => {
     const ide = useIdesStore.getState().selectedIde;
@@ -252,7 +271,8 @@ export function bindSocket(): void {
     machines().reselect();
     dispatchCli({ type: 'reconnect', now: Date.now() });
     // Appends during the disconnect are not replayed — after reconnect, reconcile once (zero body transfer if consistent).
-    ensureLiveBody({ verify: true });
+    if (!liveBodySync.isAwaitingStateFull())
+      ensureLiveBody({ verify: true });
   });
   socket.on('disconnect', (reason) => {
     connection().setStatus('offline');
@@ -276,17 +296,25 @@ export function bindSocket(): void {
   socket.on('agent:uplink', (data: { connected?: boolean }) => machines().applyUplink(!!data?.connected));
 
   socket.on('state:full', (wire: StateFullWire) => {
-    useIdesStore.getState().applyStateFull(wire);
+    liveBodySync.onStateFullStart();
+    const { machines: machineList, selectedAgentId } = machines();
+    const selectedMachine = machineList.find(m => m.agentId === selectedAgentId);
+    useIdesStore.getState().applyStateFull(wire, machineReadOnlyIdes(selectedMachine));
     const { selectedIde } = useIdesStore.getState();
     const ui = useUiStore.getState();
     if (ui.activeTarget.kind === 'ide' && ui.activeTarget.ide !== selectedIde)
       ui.showIde(selectedIde);
-    ensureLiveBody();
+    const key = currentLiveKey();
+    const sess = sessions();
+    applyLiveBodyAction(
+      liveBodySync.onStateFullSettled(key, Boolean(sess.bodies[key]), Boolean(sess.unavailable[key])),
+    );
     reconcilePendingState();
   });
   socket.on('state:patch', (wire: StatePatchWire) => {
     useIdesStore.getState().applyStatePatch(wire);
-    ensureLiveBody();
+    if (!liveBodySync.isAwaitingStateFull())
+      ensureLiveBody();
     reconcilePendingState();
   });
 
@@ -409,29 +437,26 @@ export function bindSocket(): void {
   socket.on('connection:status', () => {});
 
   /**
-   * Switching to a cached session must reconcile once (production mobile pass, 2026-10-04):
-   * appends during a disconnect (phone lock) or while another session was viewed are NOT replayed,
-   * the reconnect verify only covers the session live at reconnect time, and a cached body makes
-   * `ensureLiveBody()` a no-op — so switching back to a session whose agent already finished kept
-   * showing the stale tail forever. Track the settled live key (`currentLiveKey` semantics — the
-   * optimistic pending target is NOT fetched here; the verify fires when the switch lands in
-   * `state:patch`); on change, verify if that session is cached. Cheap when fresh: `sinceSeq` →
-   * `session:sync` (a few bytes); only a real gap re-projects the body.
+   * Switching sessions or IDE slots on the same machine (including live <-> read-only slots where
+   * `selectMachine` is a no-op and no `state:full` arrives) must load an uncached body or reconcile
+   * a cached one once (production mobile pass, 2026-10-04). Track the settled live key (`currentLiveKey`
+   * semantics — the optimistic pending target is NOT fetched here; the fetch/verify fires when the switch
+   * lands in `state:patch` or when `selectedIde` flips). Suppressed while a cross-machine switch is
+   * waiting on the new machine's `state:full`.
    */
-  let lastVerifiedKey = '';
   useIdesStore.subscribe((s) => {
     const key = liveSessionKeyOf(s.selectedIde, s.ides[s.selectedIde]);
-    if (key === lastVerifiedKey || !key)
-      return;
-    lastVerifiedKey = key;
-    const sessions = useSessionsStore.getState();
-    if (sessions.bodies[key] && !sessions.unavailable[key])
-      ensureLiveBody({ verify: true });
+    const sess = sessions();
+    applyLiveBodyAction(
+      liveBodySync.onLiveKeyChange(key, Boolean(sess.bodies[key]), Boolean(sess.unavailable[key])),
+    );
   });
 
   useMachinesStore.subscribe((state, prev) => {
     if (state.selectedAgentId === prev.selectedAgentId)
       return;
+    liveBodySync.onMachineChange(state.selectedAgentId);
+    resetLiveBodyRetry();
     dispatchCli({ type: 'select-agent', agentId: state.selectedAgentId });
   });
 }

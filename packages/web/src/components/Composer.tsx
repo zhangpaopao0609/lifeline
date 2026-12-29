@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { cdpIssueCopy } from '../lib/cdp-issue-copy';
 import { ideSubject } from '../lib/ide-label';
+import { isReadOnlyIde } from '../lib/session-source';
 import { isLocalApiIde, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL_BYTES } from '../net/protocol';
 import { selectCliModel, selectCliThinking, sendCliMessage, sendUserMessage, stopCliSession, stopSession } from '../net/send';
 import {
@@ -109,8 +110,8 @@ function IdeComposer() {
   const target = state ? sendTargetOf(state) : null;
   const selectedMachine = machines.find(m => m.agentId === selectedAgentId);
   const machineOffline = selectedMachine?.connected === false;
-  // Content-only machine (remote dev box) has no IDE: sessions are readable, but input/approvals cannot be taken over.
-  const machineContentOnly = selectedMachine?.contentOnly === true;
+  // Read-only slot (content-only machine or Linux read-only CDP slot): sessions are readable, but input/approvals cannot be taken over.
+  const readOnlySlot = isReadOnlyIde(selectedMachine, selectedIde);
   // Only used to name the product inside issue copy ("… 没在运行，打开它即可"): for the
   // plugin host that product is VS Code, which is what the user has to open / we would restart.
   const ideLabel = ideSubject(selectedIde, state?.host);
@@ -149,13 +150,13 @@ function IdeComposer() {
   const backgroundRunning = !working && tab?.isActive === true && tab?.backgroundRunning === true;
   const ideConnected = state?.connected === true;
   /** Same gate as the textarea: a file can only be attached when the machine can take a send. */
-  const attachDisabled = !ideConnected || machineOffline || machineContentOnly || inputLocked;
+  const attachDisabled = !ideConnected || machineOffline || readOnlySlot || inputLocked;
   // Files alone are enough to send (a bare screenshot is a normal message).
   const canSend
     = (draft.trim().length > 0 || (!isHub && files.length > 0))
       && !!target
       && !machineOffline
-      && !machineContentOnly
+      && !readOnlySlot
       && !pendingHere
       && !pendingNewHere
       && !inputLocked
@@ -165,7 +166,7 @@ function IdeComposer() {
   // `[data-stop-button="true"]` / `aria-label="Stop generation"` (when not generating the agent returns
   // `Not generating`, explained in a toast — not a silent failure).
   const canStop
-    = working && !!target && !machineOffline && !machineContentOnly && !pendingHere && !pendingNewHere && ideConnected;
+    = working && !!target && !machineOffline && !readOnlySlot && !pendingHere && !pendingNewHere && ideConnected;
 
   const autoGrow = () => {
     const ta = taRef.current;
@@ -249,7 +250,7 @@ function IdeComposer() {
 
   const send = () => {
     const current = isHub ? [] : filesRef.current;
-    if ((!draft.trim() && current.length === 0) || !target || !state || machineContentOnly || pendingHere || pendingNewHere || inputLocked || !state.connected)
+    if ((!draft.trim() && current.length === 0) || !target || !state || readOnlySlot || pendingHere || pendingNewHere || inputLocked || !state.connected)
       return;
     if (!sendUserMessage(draft, current))
       return;
@@ -286,7 +287,7 @@ function IdeComposer() {
                   ? '该 IDE 无状态'
                   : cdpIssue
                     ? cdpIssueCopy(cdpIssue, ideLabel).text
-                    : machineContentOnly
+                    : readOnlySlot
                       ? '会话源·只读：这台机器不接管输入'
                       : machineOffline
                         ? '机器已离线，无法发送'
@@ -333,7 +334,7 @@ function IdeComposer() {
         </div>
       )}
       <div className="content-col mb-1.5 flex flex-wrap items-center gap-2">
-        <ModeModelPicker />
+        {!readOnlySlot && <ModeModelPicker />}
         <QueuePopover />
       </div>
       {visibleFiles.length > 0 && (

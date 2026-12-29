@@ -1039,7 +1039,7 @@ describe('CLI 布局与 IDE 分界', () => {
     assert.ok(ideAt >= 0 && cliAt > ideAt);
     const ide = composer.slice(ideAt, cliAt);
     const cli = composer.slice(cliAt);
-    assert.match(ide, /machineContentOnly/);
+    assert.match(ide, /isReadOnlyIde/);
     assert.match(ide, /ModeModelPicker/);
     assert.match(ide, /QueuePopover/);
     assert.doesNotMatch(ide, /composerDraftBucket/);

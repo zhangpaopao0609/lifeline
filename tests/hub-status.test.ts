@@ -100,10 +100,13 @@ describe('formatGrokBuildStatus', () => {
 });
 
 describe('cmdStatus grok-build row (source guard)', () => {
-  it('discovers the daemon, formats status without probing CDP, and preserves platform gate', () => {
-    assert.match(STATUS_SOURCE, /discoverGrokBuildDaemon\(\)/);
-    assert.match(STATUS_SOURCE, /formatGrokBuildStatus\(/);
-    assert.match(STATUS_SOURCE, /grokBuildInstalled\(\)/);
+  it('discovers the daemon unconditionally without probing CDP or gating behind control', () => {
+    assert.match(STATUS_SOURCE, /const grokBuild = discoverGrokBuildDaemon\(\);/);
+    assert.doesNotMatch(STATUS_SOURCE, /control\s*\?\s*discoverGrokBuildDaemon/);
+    assert.match(
+      STATUS_SOURCE,
+      /formatGrokBuildStatus\(grokBuild !== null \|\| grokBuildInstalled\(\), grokBuild\)/,
+    );
     assert.doesNotMatch(STATUS_SOURCE, /logCdpStatus\('grok-build'/);
   });
 });

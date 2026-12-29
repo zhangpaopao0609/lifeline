@@ -595,6 +595,8 @@ export interface MachineInfo {
   ides?: Partial<Record<IdeKind, MachineIdeStatus>>;
   contentIdes?: IdeKind[];
   contentOnly?: boolean;
+  /** IDE slots on this machine that serve read-only disk history (no live control). */
+  readOnlyIdes?: IdeKind[];
   cliVersion?: string;
   /**
    * OS of **this machine**. The console uses it to issue platform-matching commands (uninstall / upgrade) —

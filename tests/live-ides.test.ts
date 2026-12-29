@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { canControlIde, detectLiveIdes } from '../packages/agent/src/live-ides.js';
+import { canControlIde, canControlSlot, detectLiveIdes } from '../packages/agent/src/live-ides.js';
 
 describe('canControlIde', () => {
   it('is true everywhere except Linux', () => {
@@ -29,6 +29,27 @@ describe('canControlIde', () => {
   it('defaults unknown platforms to content-source, not to live control', () => {
     assert.equal(canControlIde('freebsd', {}), false);
     assert.equal(canControlIde('aix', {}), false);
+  });
+});
+
+describe('canControlSlot', () => {
+  it('allows hub-api drivers on darwin, win32, and linux without LIFELINE_LINUX_CDP or DISPLAY', () => {
+    const hub = { transport: 'hub-api' as const };
+    assert.equal(canControlSlot(hub, 'darwin', {}), true);
+    assert.equal(canControlSlot(hub, 'win32', {}), true);
+    assert.equal(canControlSlot(hub, 'linux', {}), true);
+    assert.equal(canControlSlot(hub, 'freebsd', {}), false);
+  });
+
+  it('keeps cdp and default (omitted transport) drivers gated on canControlIde', () => {
+    for (const driver of [{ transport: 'cdp' as const }, {}]) {
+      assert.equal(canControlSlot(driver, 'darwin', {}), true);
+      assert.equal(canControlSlot(driver, 'win32', {}), true);
+      assert.equal(canControlSlot(driver, 'linux', {}), false);
+      assert.equal(canControlSlot(driver, 'linux', { DISPLAY: ':0' }), false);
+      assert.equal(canControlSlot(driver, 'linux', { LIFELINE_LINUX_CDP: '1' }), true);
+      assert.equal(canControlSlot(driver, 'freebsd', {}), false);
+    }
   });
 });
 
@@ -105,6 +126,17 @@ describe('detectLiveIdes', () => {
       'linux',
     );
     assert.deepEqual(ids, []);
+  });
+
+  it('detects headless grok-build on Linux via ~/.grok/agent-host-daemon without LIFELINE_LINUX_CDP', () => {
+    assert.deepEqual(
+      detectLiveIdes(p => p === '/home/u/.grok/agent-host-daemon/daemon.sock', '/home/u', 'linux', {}),
+      ['grok-build'],
+    );
+    assert.deepEqual(
+      detectLiveIdes(() => false, '/home/u', 'linux', {}),
+      [],
+    );
   });
 
   // Windows: paths come from win-paths.ts (measured: IDEs install under LOCALAPPDATA\Programs)

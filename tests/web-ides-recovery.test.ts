@@ -48,6 +48,59 @@ describe('recoverSelectedIde', () => {
       IDE_KINDS[0],
     );
   });
+
+  it('keeps explicitly selected read-only codebuddy unchanged when it exists alongside live grok-build', () => {
+    assert.equal(
+      recoverSelectedIde(
+        'codebuddy',
+        {
+          'grok-build': emptyCursorState(),
+          'codebuddy': emptyCursorState(),
+        },
+        ['codebuddy'],
+      ),
+      'codebuddy',
+    );
+  });
+
+  it('prefers live slots over earlier read-only slots when recovering a missing selectedIde', () => {
+    assert.equal(
+      recoverSelectedIde(
+        'grok-build',
+        {
+          codebuddy: emptyCursorState(),
+          antigravity: emptyCursorState(),
+        },
+        ['codebuddy'],
+      ),
+      'antigravity',
+    );
+    assert.equal(
+      recoverSelectedIde(
+        'codebuddy-insiders',
+        {
+          codebuddy: emptyCursorState(),
+          antigravity: emptyCursorState(),
+        },
+        ['codebuddy'],
+      ),
+      'antigravity',
+    );
+  });
+
+  it('falls back to the first present slot when all slots in ides are read-only', () => {
+    assert.equal(
+      recoverSelectedIde(
+        'grok-build',
+        {
+          codebuddy: emptyCursorState(),
+          vscode: emptyCursorState(),
+        },
+        ['codebuddy', 'vscode'],
+      ),
+      'codebuddy',
+    );
+  });
 });
 
 describe('unwrapIdes', () => {
@@ -83,6 +136,20 @@ describe('useIdesStore defaults and strict inbound guards', () => {
       },
     });
     assert.equal(useIdesStore.getState().selectedIde, 'codebuddy');
+  });
+
+  it('forwards readOnlyIdes from applyStateFull to recoverSelectedIde', () => {
+    useIdesStore.getState().setSelectedIde('grok-build');
+    useIdesStore.getState().applyStateFull(
+      {
+        ides: {
+          codebuddy: emptyCursorState(),
+          antigravity: emptyCursorState(),
+        },
+      },
+      ['codebuddy'],
+    );
+    assert.equal(useIdesStore.getState().selectedIde, 'antigravity');
   });
 
   it('ignores applyStatePatch payloads with missing or unknown/retired ide without mutating grok-build or codebuddy', () => {

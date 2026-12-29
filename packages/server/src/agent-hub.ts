@@ -38,6 +38,7 @@ import {
   isCliPlatform,
   isCliSource,
   isIdeKind,
+  isLocalApiIde,
   MACHINE_NAME_MAX_LENGTH,
   SYNC_REASON_PATCH_GAP,
   toAgentPlatform,
@@ -106,6 +107,8 @@ export interface MachineInfo {
   contentIdes?: IdeKind[];
   /** No IDE has live state, but it provides content → the page folds it into the "content source" group, not a machine slot */
   contentOnly?: boolean;
+  /** IDE slots on this machine that serve read-only disk history (no live control). */
+  readOnlyIdes?: IdeKind[];
   /** Version this machine's agent (CLI) self-reported; old agents omit it → the page shows "unknown", no new/old comparison */
   cliVersion?: string;
   /**
@@ -462,8 +465,9 @@ export class AgentDirectory extends EventEmitter {
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
     const unordered = conns.filter(conn => conn.sortOrder == null);
     return [...ordered, ...unordered].map((conn) => {
-      const ides = ideStatusOf(conn.latestState);
+      const ides = liveIdesStatusOf(conn);
       const contentIdes = [...conn.contentIdes];
+      const readOnlyIdes = this.readOnlyIdesOf(conn);
       return {
         agentId: conn.agentId,
         hostname: conn.hostname,
@@ -472,6 +476,7 @@ export class AgentDirectory extends EventEmitter {
         connected: !!conn.socket?.connected,
         lastSeenAt: conn.lastSeenAt,
         ides,
+        ...(readOnlyIdes.length > 0 ? { readOnlyIdes } : {}),
         ...(contentIdes.length > 0 ? { contentIdes, contentOnly: isContentOnlyConn(conn) } : {}),
         ...(conn.cliVersion ? { cliVersion: conn.cliVersion } : {}),
         ...(conn.platform ? { platform: conn.platform } : {}),
@@ -509,7 +514,7 @@ export class AgentDirectory extends EventEmitter {
    * dots/badges must keep up (IDE on/off, approvals coming and going).
    */
   private emitIfIdeStatusChanged(conn: AgentConn, before: string): void {
-    if (ideStatusSignature(conn.latestState) !== before)
+    if (ideStatusSignature(conn) !== before)
       this.emit('machines:changed');
   }
 
@@ -530,19 +535,50 @@ export class AgentDirectory extends EventEmitter {
   }
 
   /**
-   * A content-only machine has no IDE DOM/live state; its session list can only come from the ledger
-   * it reported. Project that ledger into "read-only tabs": composerId is the real sessionId, so
-   * opening still goes `session:get` → the body is pushed from this machine, and the page uses the
-   * same list/body view — no separate render path for content sources. Machines with live state are returned as-is.
+   * Read-only IDE slots on this machine: content-source IDEs that are not live slots.
+   * On hybrid machines (at least one live slot alongside read-only slots), filter out IDEs with
+   * zero non-subagent sessions so an empty census (e.g. `~/.codebuddy/projects` holding only
+   * `codebuddy-cli` transcripts) never renders a phantom read-only sub-row.
+   */
+  private readOnlyIdesOf(conn: AgentConn, preloadedSessions?: SessionMeta[]): IdeKind[] {
+    if (!canHaveReadOnlySlots(conn))
+      return [];
+    const candidates = IDE_KINDS.filter(ide => conn.contentIdes.has(ide) && !isLiveSlotOnConn(conn, ide));
+    if (candidates.length === 0)
+      return [];
+    if (Object.keys(liveIdesStatusOf(conn)).length > 0 && this.sessionStore) {
+      const nonSubagentIdes = new Set<IdeKind>();
+      for (const session of preloadedSessions ?? this.readSessionIndex(conn.agentId)) {
+        if (!session.isSubagent)
+          nonSubagentIdes.add(session.ref.ide);
+      }
+      return candidates.filter(ide => nonSubagentIdes.has(ide));
+    }
+    return candidates;
+  }
+
+  /**
+   * Combine live slots with per-slot projected read-only `content:<ide>` tabs for machines that
+   * serve disk history without live CDP control (pure content-only hosts and hybrid Linux hosts).
+   * Non-content-source machines with live state are returned as-is.
    */
   private outwardState(conn: AgentConn): AgentIdesState {
-    if (!this.isContentOnlyMachine(conn))
+    if (!canHaveReadOnlySlots(conn))
       return conn.latestState;
+    const ides: AgentIdesState['ides'] = {};
+    for (const ide of IDE_KINDS) {
+      const slot = conn.latestState.ides[ide];
+      if (slot && isLiveSlotOnConn(conn, ide))
+        ides[ide] = slot;
+    }
+    const candidates = IDE_KINDS.filter(ide => conn.contentIdes.has(ide) && !isLiveSlotOnConn(conn, ide));
+    if (candidates.length === 0)
+      return { ides };
     const sessions = this.readSessionIndex(conn.agentId);
     if (sessions.length === 0)
-      return conn.latestState;
-    const ides: AgentIdesState['ides'] = { ...conn.latestState.ides };
-    for (const ide of conn.contentIdes) {
+      return { ides };
+    const readOnlyIdes = this.readOnlyIdesOf(conn, sessions);
+    for (const ide of readOnlyIdes) {
       const mine = sessions
         .filter(s => s.ref.ide === ide && !s.isSubagent)
         .sort((a, b) => (b.lastUpdatedAt ?? 0) - (a.lastUpdatedAt ?? 0));
@@ -818,14 +854,14 @@ export class AgentDirectory extends EventEmitter {
     if (!this.isActiveSocket(socket))
       return;
     const conn = this.agents.get(this.socketToAgent.get(socket.id)!)!;
-    const idesBefore = ideStatusSignature(conn.latestState);
+    const idesBefore = ideStatusSignature(conn);
     const next = stripIdesState(wrapIncomingFull(payload));
     conn.latestState = next;
     conn.patchTrack = readPatchBaseline(payload);
     conn.lastSeenAt = this.now();
     this.persistNow(conn);
-    this.emit('state:full', conn.agentId, this.outwardState(conn));
     this.emitIfIdeStatusChanged(conn, idesBefore);
+    this.emit('state:full', conn.agentId, this.outwardState(conn));
   }
 
   applyPatch(socket: AgentSocket, payload: unknown): void {
@@ -838,7 +874,7 @@ export class AgentDirectory extends EventEmitter {
     const { ide, patch } = read;
     const { messages: _drop, ...rest } = patch;
     this.trackPatchSeq(conn, ide, payload);
-    const idesBefore = ideStatusSignature(conn.latestState);
+    const idesBefore = ideStatusSignature(conn);
     conn.latestState = stripIdesState(applyIdePatch(conn.latestState, ide, rest));
     conn.lastSeenAt = this.now();
     this.schedulePersist(conn);
@@ -937,6 +973,9 @@ export class AgentDirectory extends EventEmitter {
     // what keeps the "transient empty index" protection this guard was written for.
     // Mirror failure must not drop the live event or crash the process — browsers
     // still need the index.
+    // Capture before mutating sessionStore / contentIdes so hybrid readOnlyIdes transitions fire machines:changed and state:full.
+    const readOnlyBefore = conn ? this.readOnlyIdesOf(conn) : [];
+    const contentIdesBefore = conn ? [...conn.contentIdes].sort().join(',') : '';
     const authoritative = !delta && (reportedIdes?.length ?? 0) > 0;
     if (sessions.length > 0 || (delta && removed.length > 0) || authoritative) {
       try {
@@ -959,14 +998,24 @@ export class AgentDirectory extends EventEmitter {
 
     // Census reported = this machine is a content source for those IDEs; a first change affects the machine list (content-only machines fold into the group).
     if (conn) {
-      const before = [...conn.contentIdes].sort().join(',');
       for (const row of rows)
         conn.contentIdes.add(row.ide);
       for (const ide of reportedIdes ?? []) conn.contentIdes.add(ide);
-      if ([...conn.contentIdes].sort().join(',') !== before)
+      const readOnlyAfter = this.readOnlyIdesOf(conn);
+      const contentIdesChanged = [...conn.contentIdes].sort().join(',') !== contentIdesBefore;
+      const readOnlyChanged = readOnlyBefore.join(',') !== readOnlyAfter.join(',');
+      if (contentIdesChanged || readOnlyChanged)
         this.emit('machines:changed');
-      // Ledger changed → a content-only machine's read-only session list must refresh too (the page list is driven by state).
-      if (this.isContentOnlyMachine(conn))
+      const touchedIdes = new Set<IdeKind>();
+      for (const row of rows)
+        touchedIdes.add(row.ide);
+      for (const row of removed)
+        touchedIdes.add(row.ide);
+      for (const ide of reportedIdes ?? [])
+        touchedIdes.add(ide);
+      const touchedReadOnly = readOnlyAfter.some(ide => touchedIdes.has(ide));
+      // Ledger changed → refresh read-only session lists (content-only machines or touched read-only slots on hybrid machines).
+      if (this.isContentOnlyMachine(conn) || readOnlyChanged || touchedReadOnly)
         this.emit('state:full', agentId, this.outwardState(conn));
     }
 
@@ -1730,7 +1779,7 @@ export class AgentDirectory extends EventEmitter {
     const ide = readInboundIde(conn, payload.ide, 'connection:status');
     if (ide === null)
       return;
-    const idesBefore = ideStatusSignature(conn.latestState);
+    const idesBefore = ideStatusSignature(conn);
     conn.latestState = applyIdePatch(conn.latestState, ide, {
       connected: payload.connected,
     });
@@ -1950,6 +1999,16 @@ export class AgentDirectory extends EventEmitter {
           ok: false,
           errorCode: 'ide-agent-incompatible',
           error: ide ? `Agent does not report the ${ide} slot` : 'Missing or unsupported IDE slot',
+        } satisfies CommandResult);
+        return;
+      }
+      if (conn.contentSource === true && !isLiveSlotOnConn(conn, ide)) {
+        timingLog('hub:ide-agent-incompatible', { agentId, event, ide, commandId: payload.commandId });
+        replyTo.emit('command:result', {
+          commandId: payload.commandId,
+          ok: false,
+          errorCode: 'ide-agent-incompatible',
+          error: `Agent cannot control read-only ${ide} slot`,
         } satisfies CommandResult);
         return;
       }
@@ -2694,7 +2753,68 @@ function ideStatusOf(state: AgentIdesState): Partial<Record<IdeKind, MachineIdeS
 }
 
 /**
- * Content-source group: has a census, no live state, **and this machine itself declares "I am content-source only"**.
+ * Effective `contentSource` flag: honors the agent-reported value while online, and falls back
+ * to `true` for offline Linux machines reloaded from SQLite (`machines` persists `platform`, not
+ * `contentSource`) so hybrid Linux machines keep their per-slot classification across restarts.
+ */
+function effectiveContentSourceOf(conn: AgentConn): boolean | undefined {
+  if (conn.contentSource !== undefined)
+    return conn.contentSource;
+  return conn.platform === 'linux' ? true : undefined;
+}
+
+function hasAnyConnectedSlot(conn: AgentConn): boolean {
+  return Object.values(conn.latestState.ides).some(slot => slot?.connected === true);
+}
+
+/**
+ * Per-slot live classification:
+ * - `contentSource === false` (desktop / `LIFELINE_LINUX_CDP=1`): every present slot is live.
+ * - `contentSource === true` (Linux / offline Linux): headless local-API slots (`grok-build`,
+ *   `antigravity`) stay live even while disconnected (`connected: false`), while CDP slots count
+ *   as live only when actively `connected === true` (excluding dormant `0.8.0` Linux slots).
+ * - `undefined` (legacy agent without `contentSource` & not Linux, or offline non-Linux host):
+ *   slots are live unless this is a legacy content-only connection (`contentIdes` non-empty,
+ *   zero connected slots, and no declared `liveIdes`).
+ */
+function isLiveSlotOnConn(conn: AgentConn, ide: IdeKind): boolean {
+  const slot = conn.latestState.ides[ide];
+  if (!slot)
+    return false;
+  const cs = effectiveContentSourceOf(conn);
+  if (cs === false)
+    return true;
+  if (cs === true)
+    return isLocalApiIde(ide) || slot.connected === true;
+  if (slot.connected === true)
+    return true;
+  if (conn.liveIdes !== undefined && conn.liveIdes.length > 0)
+    return true;
+  if (hasAnyConnectedSlot(conn))
+    return true;
+  return conn.contentIdes.size === 0;
+}
+
+function liveIdesStatusOf(conn: AgentConn): Partial<Record<IdeKind, MachineIdeStatus>> {
+  const all = ideStatusOf(conn.latestState);
+  const out: Partial<Record<IdeKind, MachineIdeStatus>> = {};
+  for (const ide of IDE_KINDS) {
+    if (all[ide] && isLiveSlotOnConn(conn, ide))
+      out[ide] = all[ide];
+  }
+  return out;
+}
+
+function canHaveReadOnlySlots(conn: AgentConn): boolean {
+  const cs = effectiveContentSourceOf(conn);
+  return cs === true
+    || (cs === undefined
+      && Object.keys(liveIdesStatusOf(conn)).length === 0
+      && (conn.liveIdes === undefined || conn.liveIdes.length === 0));
+}
+
+/**
+ * Content-source group: has a census, zero live slots, **and this machine itself declares "I am content-source only"**.
  *
  * The criterion is the agent-reported `contentSource` (decided by **platform**: Linux = true), **not** `liveIdes`:
  * "app not on the list" (Setapp / Homebrew custom dirs / enterprise distro) is not "no GUI";
@@ -2703,13 +2823,13 @@ function ideStatusOf(state: AgentIdesState): Partial<Record<IdeKind, MachineIdeS
  * Only old agents without `contentSource` fall back to the previous-version criterion.
  */
 function isContentOnlyConn(conn: AgentConn): boolean {
+  if (Object.keys(liveIdesStatusOf(conn)).length > 0)
+    return false;
   if (conn.contentIdes.size === 0)
     return false;
-  const hasLive = Object.values(ideStatusOf(conn.latestState)).some(row => row?.connected === true);
-  if (hasLive)
-    return false;
-  if (conn.contentSource !== undefined)
-    return conn.contentSource;
+  const cs = effectiveContentSourceOf(conn);
+  if (cs !== undefined)
+    return cs;
   const liveCapable = conn.liveIdes;
   return liveCapable === undefined || liveCapable.length === 0;
 }
@@ -2735,12 +2855,14 @@ function canRouteTo(conn: AgentConn | undefined, ide: IdeKind): boolean {
   return (conn?.slots ?? LEGACY_ROUTABLE_SLOTS).includes(ide);
 }
 
-function ideStatusSignature(state: AgentIdesState): string {
-  const status = ideStatusOf(state);
-  return IDE_KINDS.map((ide) => {
+function ideStatusSignature(conn: AgentConn): string {
+  const status = liveIdesStatusOf(conn);
+  const ides = IDE_KINDS.map((ide) => {
     const s = status[ide];
     return s ? `${s.connected ? '1' : '0'}:${s.pendingApprovals}:${s.host ?? '-'}` : '-';
   }).join('|');
+  const contentOnly = conn.contentIdes.size > 0 ? (isContentOnlyConn(conn) ? '1' : '0') : '-';
+  return `${ides}#${contentOnly}`;
 }
 
 /**

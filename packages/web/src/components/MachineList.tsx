@@ -21,10 +21,9 @@ import { machineNotice } from '../lib/duplicate-agent';
 import { ideTitle } from '../lib/ide-label';
 import { collapsedPendingApprovals } from '../lib/machine-collapse';
 import { machineLabel } from '../lib/machine-name';
-import { SESSION_SOURCE_LABEL, sessionSourceIdes } from '../lib/session-source';
+import { nextIdeForMachine, SESSION_SOURCE_LABEL, splitMachineSlots } from '../lib/session-source';
 import { noteUserSwitch } from '../lib/useViewState';
 import { isOutdated } from '../lib/version';
-import { visibleSlots } from '../lib/visible-slots';
 
 import { cliRailDot, useCliStore, visibleCliSources } from '../store/cli';
 import { useIdesStore } from '../store/ides';
@@ -141,7 +140,7 @@ function SortableMachineBlock({
   const cliSources = visibleCliSources(machine);
   const liveSessions = selected && cliAgent?.epoch ? cliAgent.order.length : undefined;
   const cliDot = cliRailDot(machine.connected, cliSources, liveSessions);
-  const readOnlyIdes = machine.contentOnly ? sessionSourceIdes(machine.contentIdes) : [];
+  const { liveSlots, readOnlySlots } = splitMachineSlots(machine, selected, ides);
   // A controllable machine always offers Agent CLI. A read-only machine offers it only when this agent declared sources.
   const showCli = !machine.contentOnly || cliSources.length > 0;
   const approvalsOf = (ide: IdeKind) => ides[ide]?.pendingApprovals?.length ?? 0;
@@ -250,55 +249,54 @@ function SortableMachineBlock({
       {/* IDE sub-rows are expanded by default and hidden when the user folds this machine. */}
       {!collapsed && (
         <div className="mt-1 flex flex-col gap-0.5">
-          {machine.contentOnly
-            ? readOnlyIdes.map(ide => (
-                <SessionSourceRow
-                  key={ide}
-                  ide={ide}
-                  active={selected && activeTarget.kind === 'ide' && ide === selectedIde}
-                  onOpen={() => {
-                    noteUserSwitch();
-                    setSelectedIde(ide);
-                    selectMachine(machine.agentId);
-                    useUiStore.getState().showIde(ide);
-                    onNavigate?.();
-                  }}
-                />
-              ))
-            : visibleSlots(Object.keys(selected && Object.keys(ides).length > 0 ? ides : (machine.ides ?? {}))).map((ide) => {
-              // The selected machine uses the live store (faster); others only have the summary from machines:list.
-                const status = selected
-                  ? { connected: ideConnected(ide), pendingApprovals: approvalsOf(ide), host: ides[ide]?.host }
-                  : machine.ides?.[ide];
-                const n = status?.pendingApprovals ?? 0;
-                // When the machine is offline, IDE status is frozen and a green dot would be a lie.
-                const ideOnline = machine.connected && status?.connected === true;
-                const active = selected && activeTarget.kind === 'ide' && ide === selectedIde;
-                return (
-                  <button
-                    key={ide}
-                    type="button"
-                    onClick={() => { noteUserSwitch(); selectMachine(machine.agentId); setSelectedIde(ide); useUiStore.getState().showIde(ide); onNavigate?.(); }}
-                    className={`ml-5 flex w-[calc(100%-20px)] items-center gap-2 rounded-[var(--radius-md)] border-0 px-2.5 py-1.5 text-left text-[length:var(--text-chrome)] text-[var(--text-secondary)] ${
-                      active ? 'bg-[var(--bg-3)]' : 'bg-transparent'
-                    }`}
-                  >
-                    <Cpu size={14} />
-                    {/* `truncate`: the plugin label ("CodeBuddy · VS Code 插件") is ~2x the name — the rail is 240px and must not wrap. */}
-                    <span className="flex-1 truncate">{ideTitle(ide, status?.host)}</span>
-                    {/* No summary (older server): don't draw a dot. Not drawing = unknown, more honest than a gray dot. */}
-                    {status && (
-                      <span className={`dot-sm ${ideOnline ? 'bg-[var(--ok)]' : 'bg-[var(--text-weak)]'}`} />
-                    )}
-                    {n > 0 && (
-                      <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)]">
-                        <WarningCircle size={12} weight="fill" />
-                        {n}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+          {liveSlots.map((ide) => {
+            // The selected machine uses the live store (faster); others only have the summary from machines:list.
+            const status = selected
+              ? { connected: ideConnected(ide), pendingApprovals: approvalsOf(ide), host: ides[ide]?.host }
+              : machine.ides?.[ide];
+            const n = status?.pendingApprovals ?? 0;
+            // When the machine is offline, IDE status is frozen and a green dot would be a lie.
+            const ideOnline = machine.connected && status?.connected === true;
+            const active = selected && activeTarget.kind === 'ide' && ide === selectedIde;
+            return (
+              <button
+                key={ide}
+                type="button"
+                onClick={() => { noteUserSwitch(); selectMachine(machine.agentId); setSelectedIde(ide); useUiStore.getState().showIde(ide); onNavigate?.(); }}
+                className={`ml-5 flex w-[calc(100%-20px)] items-center gap-2 rounded-[var(--radius-md)] border-0 px-2.5 py-1.5 text-left text-[length:var(--text-chrome)] text-[var(--text-secondary)] ${
+                  active ? 'bg-[var(--bg-3)]' : 'bg-transparent'
+                }`}
+              >
+                <Cpu size={14} />
+                {/* `truncate`: the plugin label ("CodeBuddy · VS Code 插件") is ~2x the name — the rail is 240px and must not wrap. */}
+                <span className="flex-1 truncate">{ideTitle(ide, status?.host)}</span>
+                {/* No summary (older server): don't draw a dot. Not drawing = unknown, more honest than a gray dot. */}
+                {status && (
+                  <span className={`dot-sm ${ideOnline ? 'bg-[var(--ok)]' : 'bg-[var(--text-weak)]'}`} />
+                )}
+                {n > 0 && (
+                  <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--accent)]">
+                    <WarningCircle size={12} weight="fill" />
+                    {n}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          {readOnlySlots.map(ide => (
+            <SessionSourceRow
+              key={ide}
+              ide={ide}
+              active={selected && activeTarget.kind === 'ide' && ide === selectedIde}
+              onOpen={() => {
+                noteUserSwitch();
+                selectMachine(machine.agentId);
+                setSelectedIde(ide);
+                useUiStore.getState().showIde(ide);
+                onNavigate?.();
+              }}
+            />
+          ))}
           {showCli && (
             <CliEntryRow
               active={selected && (activeTarget.kind === 'cli' || activeTarget.kind === 'cli-home') && activeTarget.agentId === machine.agentId}
@@ -324,19 +322,18 @@ function openMachine(
   selectMachine: (agentId: string) => void,
   onNavigate?: () => void,
 ): void {
-  if (!machine.contentOnly) {
+  const nextIde = nextIdeForMachine(machine, selectedIde);
+  if (nextIde === null) {
     selectMachine(machine.agentId);
     onNavigate?.();
     return;
   }
-  // The session list is filtered by the current IDE. Land on one this machine actually has,
-  // otherwise a Linux box looks empty until the matching row is clicked.
+  // The session list is filtered by the current IDE. Land on a live slot on hybrid Linux boxes
+  // (or an available read-only source on pure content-only boxes) rather than an empty/read-only view.
   noteUserSwitch();
-  const sources = sessionSourceIdes(machine.contentIdes);
-  const nextIde = sources.includes(selectedIde) ? selectedIde : (sources[0] ?? selectedIde);
+  selectMachine(machine.agentId);
   if (nextIde !== selectedIde)
     setSelectedIde(nextIde);
-  selectMachine(machine.agentId);
   useUiStore.getState().showIde(nextIde);
   onNavigate?.();
 }

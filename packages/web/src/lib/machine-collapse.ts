@@ -1,5 +1,5 @@
 import type { CursorState, IdeKind, MachineInfo } from '../net/protocol';
-import { visibleSlots } from './visible-slots';
+import { splitMachineSlots } from './session-source';
 
 /**
  * Optimistically toggle `collapsed` on one machine in the rail list.
@@ -144,9 +144,9 @@ export function collapsedPendingApprovals(
   if (!machine.connected || machine.contentOnly)
     return 0;
   const useLive = selected && Object.keys(liveIdes).length > 0;
-  const slots = visibleSlots(Object.keys(useLive ? liveIdes : (machine.ides ?? {})));
+  const { liveSlots } = splitMachineSlots(machine, selected, liveIdes);
   let total = 0;
-  for (const ide of slots) {
+  for (const ide of liveSlots) {
     total += useLive
       ? (liveIdes[ide]?.pendingApprovals?.length ?? 0)
       : (machine.ides?.[ide]?.pendingApprovals ?? 0);

@@ -175,26 +175,40 @@ describe('index slot dispatch', () => {
     assert.match(source, /slots\[kind\] = createIdeSlot\(\{/);
   });
 
-  it('runs stop/start/full-state over every driver, not only the CDP set', () => {
-    assert.match(source, /await Promise\.all\(drivers\.map\(\(\{ kind \}\) => slots\[kind\]!\.stop\(\)\)\)/);
-    assert.match(source, /await Promise\.all\(drivers\.map\(\(\{ kind \}\) => slots\[kind\]!\.start\(\)\)\)/);
+  it('runs stop/start/full-state over every live driver, not only the CDP set', () => {
+    assert.match(source, /const liveDrivers = drivers\.filter\(\(\{ driver \}\) => canControlSlot\(driver\)\);/);
+    assert.match(source, /await Promise\.all\(liveDrivers\.map\(\(\{ kind \}\) => slots\[kind\]!\.stop\(\)\)\)/);
+    assert.match(source, /await Promise\.all\(liveDrivers\.map\(\(\{ kind \}\) => slots\[kind\]!\.start\(\)\)\)/);
     const sendFull = source.slice(
       source.indexOf('const sendFullState ='),
       source.indexOf(`uplink.on('connected', sendFullState)`),
     );
-    assert.match(sendFull, /of drivers/);
+    const sendIdx = sendFull.indexOf(`uplink.send('state:full'`);
+    assert.ok(sendIdx > 0);
+    assert.match(sendFull.slice(0, sendIdx), /of liveDrivers/);
+    assert.match(sendFull.slice(sendIdx), /of contentSources/);
+    assert.doesNotMatch(sendFull.slice(sendIdx), /of liveDrivers/);
     assert.doesNotMatch(sendFull, /of cdpSlots/);
+
+    // Linux headless startup with local-API live slots (e.g. grok-build) must emit
+    // state:full once if uplink already connected before slots were constructed.
+    const linuxStartup = source.slice(
+      source.indexOf('if (!control && liveDrivers.length > 0)'),
+      source.indexOf('else if (!control)'),
+    );
+    assert.match(linuxStartup, /if \(uplink\.connected\)\s+sendFullState\(\);/);
   });
 
-  // Hub slots have no CDP bridge: command handlers must attach to every driver
-  // and pass `cdpBridge: slot.cdp` (possibly undefined), not assert a bridge.
-  // Only the hub-API driver gets an interaction resolver; CDP must not read Hub state.
-  it('attaches command handlers to every driver, not only the CDP set', () => {
+  // Hub slots have no CDP bridge: command handlers must attach to every live
+  // driver and pass `cdpBridge: slot.cdp` (possibly undefined), not assert a
+  // bridge. Only the hub-API driver gets an interaction resolver; CDP must not
+  // read Hub state.
+  it('attaches command handlers to every live driver, not only the CDP set', () => {
     const attach = source.slice(
       source.indexOf('attachIdeCommandHandlers('),
       source.indexOf('const sendFullState'),
     );
-    assert.match(attach, /drivers\.map\(\(\{ kind, driver \}\) => \{/);
+    assert.match(attach, /liveDrivers\.map\(\(\{ kind, driver \}\) => \{/);
     assert.doesNotMatch(attach, /cdpSlots\.map/);
     assert.match(attach, /cdpBridge: slot\.cdp,/);
     assert.match(attach, /interactions: driver\.transport === 'hub-api'/);

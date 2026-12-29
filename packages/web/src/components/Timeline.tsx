@@ -4,6 +4,7 @@ import { useLiveSessionKey } from '../hooks/useLiveSessionKey';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { ideSubject } from '../lib/ide-label';
 import { draftPaneBody } from '../lib/new-chat';
+import { isReadOnlyIde } from '../lib/session-source';
 import { isLocalApiIde } from '../net/protocol';
 import { socket } from '../net/socket';
 import { draftSessionKeyOf, isDraftTab, useIdesStore, viewedTabOf } from '../store/ides';
@@ -224,8 +225,8 @@ const EMPTY_KEYS: string[] = [];
 export function Timeline() {
   const selectedIde = useIdesStore(s => s.selectedIde);
   const state = useIdesStore(s => s.ides[selectedIde]);
-  const machineContentOnly = useMachinesStore(
-    s => s.machines.find(m => m.agentId === s.selectedAgentId)?.contentOnly === true,
+  const readOnlySlot = useMachinesStore(
+    s => isReadOnlyIde(s.machines.find(m => m.agentId === s.selectedAgentId), selectedIde),
   );
   const pendingSwitch = useUiStore(s => s.pendingSwitch);
   const pendingHere = pendingSwitch && pendingSwitch.ide === selectedIde ? pendingSwitch : null;
@@ -283,7 +284,7 @@ export function Timeline() {
     [draftBody],
   );
 
-  if (state && state.connected === false && !machineContentOnly) {
+  if (state && state.connected === false && !readOnlySlot) {
     if (isLocalApiIde(selectedIde)) {
       return (
         <HubDisconnected

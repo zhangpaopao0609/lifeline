@@ -27,7 +27,10 @@ export const MODEL_OPTIONS_CACHE_TTL_MS = 60_000;
 export function pickerVisibility(
   selectedIde: IdeKind,
   state: Pick<CursorState, 'mode' | 'permission' | 'model'>,
+  readOnlySlot = false,
 ): PickerVisibility {
+  if (readOnlySlot)
+    return { showMode: false, showPermission: false, showModel: false };
   const showPermission = Boolean(state.permission);
   if (!isLocalApiIde(selectedIde)) {
     return { showMode: true, showPermission, showModel: true };

@@ -18,6 +18,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useIsDesktop } from '../hooks/useMediaQuery';
 import { usePendingNewChat } from '../hooks/usePendingNewChat';
 import { groupCliByCwd, normalizeCliCwd } from '../lib/cli-placement';
+import { isReadOnlyIde } from '../lib/session-source';
 import { noteUserSwitch } from '../lib/useViewState';
 import { useWindowOrder } from '../lib/useWindowOrder';
 import { groupTabsBySection, groupTabsByWindow } from '../lib/window-order';
@@ -140,10 +141,9 @@ export function SessionList({
   const state = useIdesStore(s => s.ides[s.selectedIde]);
   const isDesktop = useIsDesktop();
   const agentId = useMachinesStore(s => s.selectedAgentId);
-  // Sessions on a content-source machine (no IDE) still need to be openable: tapping one must not go through the "switch tab" command.
-  const contentOnlyMachine = useMachinesStore(
-    s => s.machines.find(m => m.agentId === s.selectedAgentId)?.contentOnly === true,
-  );
+  const selectedMachine = useMachinesStore(s => s.machines.find(item => item.agentId === s.selectedAgentId));
+  // Sessions on a read-only slot (no live IDE) still need to be openable: tapping one must not go through the "switch tab" command.
+  const readOnlySlot = isReadOnlyIde(selectedMachine, selectedIde);
   const pendingSwitch = useUiStore(s => s.pendingSwitch);
   const setPendingSwitch = useUiStore(s => s.setPendingSwitch);
   const setPendingNewChat = useUiStore(s => s.setPendingNewChat);
@@ -152,8 +152,7 @@ export function SessionList({
   const [overId, setOverId] = useState<string | null>(null);
   // Accordion starts collapsed. Open keys are "machine:IDE:window" and "...:section", so machines don't leak, and a refresh returns to folded.
   const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set());
-  const cliMachine = useMachinesStore(s => s.machines.find(item => item.agentId === s.selectedAgentId));
-  const cliSources = visibleCliSources(cliMachine);
+  const cliSources = visibleCliSources(selectedMachine);
   const cliAgent = useCliStore(s => agentId ? s.cli.agents[agentId] : undefined);
   const activeTarget = useUiStore(s => s.activeTarget);
   const showCli = useUiStore(s => s.showCli);
@@ -342,9 +341,9 @@ export function SessionList({
     // correctly skips sending another command, but the overlay still has to close — otherwise it looks like "tap did nothing,
     // I still have to tap ✕ by hand to see that session" (2026-09-16 feedback).
     onNavigate?.();
-    // A content-source machine has no switchable IDE: skip the "already current session, short-circuit" path and the switch command,
+    // A read-only slot has no switchable IDE: skip the "already current session, short-circuit" path and the switch command,
     // and just land "current session" in local state, fetching the body if needed.
-    if (!contentOnlyMachine) {
+    if (!readOnlySlot) {
       // isActive is "each window's own active tab": if we're still looking at another window, we have to switch to this one
       if (tab.isActive && wid === state?.activeWindowId)
         return;
@@ -353,13 +352,13 @@ export function SessionList({
         return;
     }
     noteUserSwitch();
-    if (contentOnlyMachine) {
+    if (readOnlySlot) {
       useIdesStore.getState().markLocalActive(selectedIde, wid, tab.composerId);
     }
     // Sidebar rows have no id: composerId is "which session to switch to"; same-title index + windowId is "which row was tapped".
     // After clicking, the server re-reads the composer bar to verify; the reply carries landedComposerId — no more false success.
-    // Content-source machines cannot switch tabs (no IDE), so this command is not sent.
-    const commandId = contentOnlyMachine
+    // Read-only slots cannot switch tabs (no live IDE), so this command is not sent.
+    const commandId = readOnlySlot
       ? ''
       : sendCommand('command:switch_tab', {
           ide: selectedIde,
@@ -373,7 +372,7 @@ export function SessionList({
         });
     // Optimistic: list/timeline paint the target session immediately; reconcile when state returns, roll back on failure/timeout
     if (tab.composerId) {
-      if (!contentOnlyMachine) {
+      if (!readOnlySlot) {
         setPendingSwitch({
           commandId,
           ide: selectedIde,
@@ -545,10 +544,10 @@ export function SessionList({
                         >
                           <DotsSixVertical size={14} weight="bold" />
                         </button>
-                        {/* A content-source machine has no CDP: a create can only fail, so don't offer it.
+                        {/* A read-only slot has no live IDE: a create can only fail, so don't offer it.
                             A workspace-only Antigravity bucket (`hub:ws:*`) has no projectId for CreateConversation, so hide +.
                             Grok Build's daemon rejects CreateSession without workspacePaths, so hide + on its ungrouped `hub` bucket. */}
-                        {!contentOnlyMachine
+                        {!readOnlySlot
                           && !(selectedIde === 'antigravity' && g.windowId.startsWith('hub:ws:'))
                           && !(selectedIde === 'grok-build' && g.windowId === 'hub') && (
                           <GroupNewChatButton windowTitle={g.title} onNewChat={() => newChat(g.windowId)} />
@@ -593,7 +592,7 @@ export function SessionList({
                                       {/* IDE section headers each have New Agent: create into that repo.
                               Remote creates always flip Run on to This Mac (a cloud agent's body is not readable on this machine,
                               see spec 3.6) — so the "No Repo" section is also safe to create in. */}
-                                      {!contentOnlyMachine && (
+                                      {!readOnlySlot && (
                                         <button
                                           type="button"
                                           className="sess-add"
@@ -627,7 +626,7 @@ export function SessionList({
                 })}
                 {state && !newHere && groups.every(g => g.tabs.length === 0) && (
                   <div className="p-2.5 text-[length:var(--text-chrome)] text-[var(--text-weak)]">
-                    {contentOnlyMachine
+                    {readOnlySlot
                       ? '暂无会话 —— 这台机器只读，不能新建。'
                       : selectedIde === 'grok-build'
                         ? '暂无会话 —— 请先在 Grok Build 中打开一个项目。'

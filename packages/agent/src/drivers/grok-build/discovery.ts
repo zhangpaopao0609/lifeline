@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join, posix, win32 } from 'node:path';
-import { canControlIde } from '../../live-ides.js';
 import { cursorExeCandidates, localAppDataDir, programFilesDir, programFilesDirX86 } from '../../win-paths.js';
 
 /** Local IPC endpoint exposed by the Grok Build `grok-agents` daemon. */
@@ -219,25 +218,27 @@ function hasInPlaceGrokBuildProduct(
   return false;
 }
 
+const GROK_BUILD_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'win32', 'linux'];
+
 function hasInitializedGrokBuildDaemonDir(
   home: string,
-  platform: 'darwin' | 'win32',
+  platform: 'darwin' | 'win32' | 'linux',
   exists: (path: string) => boolean,
 ): boolean {
   const root = grokBuildDaemonRoot(home, platform);
   const pathImpl = platform === 'win32' ? win32 : posix;
   return exists(pathImpl.join(root, 'daemon.json'))
-    || exists(pathImpl.join(root, 'data.sqlite'));
+    || exists(pathImpl.join(root, 'data.sqlite'))
+    || (platform !== 'win32' && exists(pathImpl.join(root, 'daemon.sock')));
 }
 
 /**
- * Platform-gated existence check for Grok Build desktop.
+ * Platform-gated existence check for Grok Build (`darwin`, `win32`, `linux`).
  *
- * Disabled on platforms where Lifeline cannot control an IDE (e.g. Linux
- * without `LIFELINE_LINUX_CDP=1`). Recognizes standalone `Grok Build` installs,
- * in-place upgraded `Cursor` installs whose `product.json` identifies Grok Build,
- * and already-initialized `~/.grok/agent-host-daemon` directories on macOS/Windows
- * (so a boot-time agent start before the desktop app opens still registers the slot).
+ * Recognizes standalone `Grok Build` installs, in-place upgraded `Cursor`
+ * installs whose `product.json` identifies Grok Build, already-initialized
+ * `~/.grok/agent-host-daemon` directories (including headless Linux Remote-SSH
+ * daemons without `LIFELINE_LINUX_CDP=1`), and live discovered daemons.
  * When custom `exists`/`home`/`platform`/`env` are injected without explicit
  * `discover`/`readFile`, skips real-disk probing so unit tests stay isolated
  * from whatever is installed on the host.
@@ -250,7 +251,7 @@ export function grokBuildInstalled(
   discover?: () => GrokBuildDaemon | null,
   readFile?: (path: string) => string,
 ): boolean {
-  if (!canControlIde(platform, env))
+  if (!GROK_BUILD_PLATFORMS.includes(platform))
     return false;
 
   const isRealHost = exists === existsSync
@@ -285,6 +286,11 @@ export function grokBuildInstalled(
     ) {
       return true;
     }
+  }
+
+  if (platform === 'linux') {
+    if (hasInitializedGrokBuildDaemonDir(home, 'linux', exists))
+      return true;
   }
 
   const probe = discover ?? (isRealHost ? discoverGrokBuildDaemon : () => null);

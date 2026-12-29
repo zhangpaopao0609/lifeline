@@ -228,4 +228,21 @@ describe('collapsedPendingApprovals', () => {
     });
     assert.equal(collapsedPendingApprovals(machine, false, {}), 1);
   });
+
+  it('counts live grok-build approvals and ignores read-only codebuddy on a hybrid Linux machine', () => {
+    const hybrid = makeMachine({
+      contentOnly: false,
+      ides: {
+        'grok-build': { connected: true, pendingApprovals: 2 },
+        'codebuddy': { connected: false, pendingApprovals: 5 },
+      },
+      readOnlyIdes: ['codebuddy'],
+    });
+    const live = {
+      'grok-build': makeLiveIde(3),
+      'codebuddy': makeLiveIde(4),
+    };
+    assert.equal(collapsedPendingApprovals(hybrid, true, live), 3);
+    assert.equal(collapsedPendingApprovals(hybrid, false, {}), 2);
+  });
 });

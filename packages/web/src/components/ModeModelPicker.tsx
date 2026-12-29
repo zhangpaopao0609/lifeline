@@ -25,6 +25,7 @@ import {
   shouldShowUseGlobalSettings,
   shouldUseGroupedModelMenu,
 } from '../lib/mode-model-picker';
+import { isReadOnlyIde } from '../lib/session-source';
 import { PERMISSION_INHERIT } from '../net/protocol';
 import { sendCommandAwaitResult } from '../net/socket';
 import { useIdesStore } from '../store/ides';
@@ -430,6 +431,9 @@ export function ModeModelPicker() {
   const selectedIde = useIdesStore(s => s.selectedIde);
   const applyStatePatch = useIdesStore(s => s.applyStatePatch);
   const selectedAgentId = useMachinesStore(s => s.selectedAgentId);
+  const readOnlySlot = useMachinesStore(
+    s => isReadOnlyIde(s.machines.find(m => m.agentId === s.selectedAgentId), selectedIde),
+  );
   const pushToast = useUiStore(s => s.pushToast);
 
   const targetKey = `${selectedAgentId ?? ''}:${selectedIde}`;
@@ -442,9 +446,9 @@ export function ModeModelPicker() {
   }, [targetKey]);
 
   const state = ides[selectedIde];
-  if (!state)
+  if (!state || readOnlySlot)
     return null;
-  const visibility = pickerVisibility(selectedIde, state);
+  const visibility = pickerVisibility(selectedIde, state, readOnlySlot);
   if (!visibility.showMode && !visibility.showPermission && !visibility.showModel)
     return null;
 

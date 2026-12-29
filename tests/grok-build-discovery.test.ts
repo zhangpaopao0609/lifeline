@@ -400,12 +400,17 @@ describe('grokBuildInstalled', () => {
   it('returns true on macOS when ~/.grok/agent-host-daemon has been initialized even if daemon is stopped', () => {
     const daemonJson = '/Users/x/.grok/agent-host-daemon/daemon.json';
     const dataSqlite = '/Users/x/.grok/agent-host-daemon/data.sqlite';
+    const daemonSock = '/Users/u/.grok/agent-host-daemon/daemon.sock';
     assert.equal(
       grokBuildInstalled(p => p === daemonJson, '/Users/x', 'darwin', {}, () => null),
       true,
     );
     assert.equal(
       grokBuildInstalled(p => p === dataSqlite, '/Users/x', 'darwin', {}, () => null),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(p => p === daemonSock, '/Users/u', 'darwin', {}, () => null),
       true,
     );
   });
@@ -513,31 +518,36 @@ describe('grokBuildInstalled', () => {
     );
   });
 
-  it('returns false on Linux when LIFELINE_LINUX_CDP is unset even if exists and discover return truthy', () => {
+  it('returns true on Linux without LIFELINE_LINUX_CDP when ~/.grok/agent-host-daemon is initialized or daemon is live', () => {
+    const daemonJson = '/home/u/.grok/agent-host-daemon/daemon.json';
+    const dataSqlite = '/home/u/.grok/agent-host-daemon/data.sqlite';
+    const daemonSock = '/home/u/.grok/agent-host-daemon/daemon.sock';
     assert.equal(
-      grokBuildInstalled(() => true, '/home/u', 'linux', {}, () => FAKE_DAEMON),
-      false,
+      grokBuildInstalled(p => p === daemonJson, '/home/u', 'linux', {}, () => null),
+      true,
     );
     assert.equal(
-      grokBuildInstalled(() => true, '/home/u', 'linux', { LIFELINE_LINUX_CDP: '0' }, () => FAKE_DAEMON),
-      false,
+      grokBuildInstalled(p => p === dataSqlite, '/home/u', 'linux', {}, () => null),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(p => p === daemonSock, '/home/u', 'linux', {}, () => null),
+      true,
+    );
+    assert.equal(
+      grokBuildInstalled(() => false, '/home/u', 'linux', {}, () => FAKE_DAEMON),
+      true,
     );
   });
 
-  it('returns true on Linux ONLY when LIFELINE_LINUX_CDP=1 AND a live daemon is discovered', () => {
-    const linuxEnv = { LIFELINE_LINUX_CDP: '1' };
-    // Even if exists returns true, Linux has no app-bundle paths; a live daemon is required.
+  it('returns false on Linux when ~/.grok/agent-host-daemon and live daemon are absent', () => {
     assert.equal(
-      grokBuildInstalled(() => true, '/home/u', 'linux', linuxEnv, () => null),
+      grokBuildInstalled(() => false, '/home/u', 'linux', {}, () => null),
       false,
     );
     assert.equal(
-      grokBuildInstalled(() => true, '/home/u', 'linux', linuxEnv),
+      grokBuildInstalled(p => p === '/home/u/.cursor-server', '/home/u', 'linux', {}, () => null),
       false,
-    );
-    assert.equal(
-      grokBuildInstalled(() => false, '/home/u', 'linux', linuxEnv, () => FAKE_DAEMON),
-      true,
     );
   });
 
@@ -548,23 +558,28 @@ describe('grokBuildInstalled', () => {
     );
   });
 
-  it('never probes real disk when custom exists, home, or platform are injected without discover', () => {
-    // Custom exists only (home and platform default to real host) must not fall through to real discoverGrokBuildDaemon.
+  it('never probes real disk when custom exists, home, platform, or env are injected without discover', () => {
+    // Custom exists only (home, platform, and env default to real host) must not fall through to real discoverGrokBuildDaemon.
     assert.equal(grokBuildInstalled(() => false), false);
-    // Custom home on Linux+escape-hatch (exists defaults to existsSync) must not fall through to real discoverGrokBuildDaemon.
+    // Custom home on Linux (exists defaults to existsSync) must not fall through to real discoverGrokBuildDaemon.
+    assert.equal(
+      grokBuildInstalled(undefined, '/nonexistent-lifeline-test-home', 'linux', {}),
+      false,
+    );
+    // Custom platform only on POSIX (exists, home, and env default to real host) must not fall through to real discoverGrokBuildDaemon.
+    if (process.platform !== 'win32') {
+      assert.equal(grokBuildInstalled(undefined, undefined, 'win32'), false);
+    }
+    else {
+      assert.equal(grokBuildInstalled(() => false, undefined, 'linux'), false);
+    }
+    // Custom env must not fall through to real discoverGrokBuildDaemon.
+    assert.equal(
+      grokBuildInstalled(() => false, undefined, undefined, {}),
+      false,
+    );
     assert.equal(
       grokBuildInstalled(undefined, '/nonexistent-lifeline-test-home', 'linux', { LIFELINE_LINUX_CDP: '1' }),
-      false,
-    );
-    // Custom platform only (exists and home default to real host) must not fall through to real discoverGrokBuildDaemon.
-    const otherPlatform: NodeJS.Platform = process.platform === 'linux' ? 'win32' : 'linux';
-    assert.equal(
-      grokBuildInstalled(undefined, undefined, otherPlatform, { LIFELINE_LINUX_CDP: '1' }),
-      false,
-    );
-    // Custom env only on Linux with escape hatch must not fall through to real discoverGrokBuildDaemon.
-    assert.equal(
-      grokBuildInstalled(undefined, undefined, 'linux', { LIFELINE_LINUX_CDP: '1' }),
       false,
     );
   });

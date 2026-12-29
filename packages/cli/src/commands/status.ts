@@ -95,8 +95,8 @@ export async function cmdStatus(deps?: { isLegacyPresent?: () => boolean }): Pro
   log(`antigravity ${formatAntigravityHubStatus(hubInstalled() || hub !== null, hub)}`);
 
   // Grok Build speaks Connect-RPC over a local Unix socket / named pipe (no CDP
-  // port) and is gated on controllable desktop platforms (`canControlIde()`).
-  const grokBuild = control ? discoverGrokBuildDaemon() : null;
+  // port) on macOS, Windows, and Linux — not gated on `canControlIde()`.
+  const grokBuild = discoverGrokBuildDaemon();
   log(`grok-build  ${formatGrokBuildStatus(grokBuild !== null || grokBuildInstalled(), grokBuild)}`);
 
   const daemon = daemonProbe();

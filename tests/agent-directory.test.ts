@@ -1305,6 +1305,374 @@ describe('AgentDirectory', () => {
       }
     });
   });
+
+  describe('per-slot live / read-only classification (hybrid Linux)', () => {
+    const metaFor = (
+      ide: 'grok-build' | 'codebuddy' | 'codebuddy-insiders' | 'vscode' | 'antigravity',
+      sessionId: string,
+      lastUpdatedAt = 2,
+    ): SessionMeta => ({
+      ...sessionMeta(sessionId),
+      ref: { ide, workspaceId: 'ws1', sessionId },
+      lastUpdatedAt,
+    });
+
+    it('classifies a hybrid Linux machine per slot, routes commands and session:get accurately, and scopes state:full refreshes to read-only slots', () => {
+      const linux = fakeSocket('s-linux');
+      const browser = fakeSocket('br');
+      d.register(linux, {
+        agentId: 'agent-linux',
+        hostname: 'devbox',
+        platform: 'linux',
+        contentSource: true,
+        liveIdes: ['grok-build'],
+        slots: ['grok-build', 'codebuddy'],
+      });
+      d.applyFull(linux, {
+        ides: {
+          'grok-build': { ...emptyCursorState(), connected: true, activeComposerId: 'g1' },
+        },
+      });
+      d.applySessionsIndex(linux, {
+        sessions: [metaFor('codebuddy', 's1', 10), metaFor('grok-build', 'g1', 20)],
+        reportedIdes: ['codebuddy', 'grok-build'],
+      });
+
+      const listed = d.listMachines().find(m => m.agentId === 'agent-linux')!;
+      assert.equal(listed.contentOnly, false);
+      assert.deepEqual(listed.ides, {
+        'grok-build': { connected: true, pendingApprovals: 0 },
+      });
+      assert.deepEqual(listed.readOnlyIdes, ['codebuddy']);
+      assert.deepEqual([...(listed.contentIdes ?? [])].sort(), ['codebuddy', 'grok-build']);
+
+      const outward = d.getStateOrEmpty('agent-linux');
+      assert.equal(outward.ides['grok-build']?.connected, true);
+      assert.equal(outward.ides['grok-build']?.activeComposerId, 'g1');
+      assert.equal(outward.ides.codebuddy?.activeWindowId, 'content:codebuddy');
+      assert.equal(outward.ides.codebuddy?.inputAvailable, false);
+      assert.deepEqual(outward.ides.codebuddy?.chatTabs.map(t => t.composerId), ['s1']);
+
+      // Commands: live grok-build forwards; read-only codebuddy rejects with ide-agent-incompatible
+      linux.events.length = 0;
+      browser.events.length = 0;
+      d.sendCommand('agent-linux', 'command:send_message', { commandId: 'c-grok', ide: 'grok-build', text: 'hi' }, browser);
+      d.sendCommand('agent-linux', 'command:send_message', { commandId: 'c-cb', ide: 'codebuddy', text: 'nope' }, browser);
+
+      const forwarded = linux.events.filter(([ev]) => ev === 'command:send_message');
+      assert.equal(forwarded.length, 1);
+      assert.equal((forwarded[0]?.[1][0] as CommandPayload).commandId, 'c-grok');
+      assert.equal((forwarded[0]?.[1][0] as CommandPayload).ide, 'grok-build');
+
+      const results = browser.events
+        .filter(([ev]) => ev === 'command:result')
+        .map(([, args]) => args[0] as CommandResult);
+      assert.equal(results.length, 1);
+      assert.equal(results[0]?.commandId, 'c-cb');
+      assert.equal(results[0]?.ok, false);
+      assert.equal(results[0]?.errorCode, 'ide-agent-incompatible');
+
+      // session:get still routes to read-only codebuddy slot via conn.slots
+      linux.events.length = 0;
+      browser.events.length = 0;
+      d.handleSessionGet('agent-linux', { sessionId: 's1', ide: 'codebuddy' }, browser);
+      assert.equal(browser.events.some(([ev]) => ev === 'session:unavailable'), false);
+      const getEvents = linux.events.filter(([ev]) => ev === 'session:get');
+      assert.equal(getEvents.length, 1);
+      assert.deepEqual(getEvents[0]?.[1][0], { sessionId: 's1', ide: 'codebuddy' });
+
+      // Subsequent sessions:index touching only live grok-build must NOT emit state:full;
+      // touching read-only codebuddy MUST emit state:full with updated content:codebuddy tabs.
+      const fullEvents: AgentIdesState[] = [];
+      d.on('state:full', (agentId: string, state: AgentIdesState) => {
+        if (agentId === 'agent-linux')
+          fullEvents.push(state);
+      });
+
+      d.applySessionsIndex(linux, {
+        mode: 'delta',
+        sessions: [metaFor('grok-build', 'g2', 30)],
+        reportedIdes: ['grok-build'],
+      });
+      assert.equal(fullEvents.length, 0, 'live-only grok-build census should not emit state:full');
+
+      d.applySessionsIndex(linux, {
+        mode: 'delta',
+        sessions: [metaFor('codebuddy', 's2', 40)],
+        reportedIdes: ['codebuddy'],
+      });
+      assert.equal(fullEvents.length, 1, 'read-only codebuddy census must emit state:full');
+      assert.equal(fullEvents[0]?.ides['grok-build']?.connected, true);
+      assert.equal(fullEvents[0]?.ides.codebuddy?.activeWindowId, 'content:codebuddy');
+      assert.deepEqual(fullEvents[0]?.ides.codebuddy?.chatTabs.map(t => t.composerId), ['s2', 's1']);
+    });
+
+    it('keeps a hybrid Linux machine out of contentOnly when grok-build is temporarily offline', () => {
+      const linux = fakeSocket('s-linux-off');
+      d.register(linux, {
+        agentId: 'agent-linux-off',
+        hostname: 'devbox',
+        platform: 'linux',
+        contentSource: true,
+        liveIdes: ['grok-build'],
+        slots: ['grok-build', 'codebuddy'],
+      });
+      d.applyFull(linux, {
+        ides: {
+          'grok-build': { ...emptyCursorState(), connected: true },
+        },
+      });
+      d.applySessionsIndex(linux, {
+        sessions: [metaFor('codebuddy', 's1', 10)],
+        reportedIdes: ['codebuddy'],
+      });
+
+      let machineChanges = 0;
+      d.on('machines:changed', () => {
+        machineChanges += 1;
+      });
+
+      d.applyFull(linux, {
+        ides: {
+          'grok-build': { ...emptyCursorState(), connected: false },
+        },
+      });
+
+      assert.equal(machineChanges, 1, 'live grok-build offline transition broadcasts machines:changed');
+      const listed = d.listMachines().find(m => m.agentId === 'agent-linux-off')!;
+      assert.equal(listed.contentOnly, false);
+      assert.deepEqual(listed.ides, {
+        'grok-build': { connected: false, pendingApprovals: 0 },
+      });
+      assert.deepEqual(listed.readOnlyIdes, ['codebuddy']);
+
+      const outward = d.getStateOrEmpty('agent-linux-off');
+      assert.equal(outward.ides['grok-build']?.connected, false);
+      assert.equal(outward.ides.codebuddy?.activeWindowId, 'content:codebuddy');
+    });
+
+    it('omits phantom empty read-only slots on hybrid Linux and notifies when sessions appear or disappear', () => {
+      const linux = fakeSocket('s-linux-empty');
+      d.register(linux, {
+        agentId: 'agent-linux-empty',
+        hostname: 'devbox',
+        platform: 'linux',
+        contentSource: true,
+        liveIdes: ['grok-build'],
+        slots: ['grok-build', 'codebuddy'],
+      });
+      d.applyFull(linux, {
+        ides: {
+          'grok-build': { ...emptyCursorState(), connected: true },
+        },
+      });
+      d.applySessionsIndex(linux, {
+        sessions: [],
+        reportedIdes: ['codebuddy'],
+      });
+
+      const initial = d.listMachines().find(m => m.agentId === 'agent-linux-empty')!;
+      assert.equal(initial.contentOnly, false);
+      assert.equal(initial.readOnlyIdes, undefined, 'empty codebuddy census must not surface a phantom read-only slot');
+      assert.equal(d.getStateOrEmpty('agent-linux-empty').ides.codebuddy, undefined);
+
+      let machineChanges = 0;
+      const fullEvents: AgentIdesState[] = [];
+      d.on('machines:changed', () => {
+        machineChanges += 1;
+      });
+      d.on('state:full', (agentId: string, state: AgentIdesState) => {
+        if (agentId === 'agent-linux-empty')
+          fullEvents.push(state);
+      });
+
+      // A real codebuddy session arrives -> readOnlyIdes appears and machines:changed + state:full fire
+      d.applySessionsIndex(linux, {
+        mode: 'delta',
+        sessions: [metaFor('codebuddy', 's1', 10)],
+        reportedIdes: ['codebuddy'],
+      });
+      assert.equal(machineChanges, 1);
+      assert.equal(fullEvents.length, 1);
+      assert.deepEqual(
+        d.listMachines().find(m => m.agentId === 'agent-linux-empty')?.readOnlyIdes,
+        ['codebuddy'],
+      );
+      assert.deepEqual(fullEvents[0]?.ides.codebuddy?.chatTabs.map(t => t.composerId), ['s1']);
+
+      // Removing that session drops readOnlyIdes back to undefined and notifies again
+      d.applySessionsIndex(linux, {
+        mode: 'delta',
+        sessions: [],
+        removed: [{ ide: 'codebuddy', sessionId: 's1' }],
+      });
+      assert.equal(machineChanges, 2);
+      assert.equal(fullEvents.length, 2);
+      assert.equal(
+        d.listMachines().find(m => m.agentId === 'agent-linux-empty')?.readOnlyIdes,
+        undefined,
+      );
+      assert.equal(fullEvents[1]?.ides.codebuddy, undefined);
+      assert.equal(d.getStateOrEmpty('agent-linux-empty').ides.codebuddy, undefined);
+    });
+
+    it('emits machines:changed before state:full in applyFull when live/read-only status transitions', () => {
+      const linux = fakeSocket('s-linux-order');
+      d.register(linux, {
+        agentId: 'agent-linux-order',
+        hostname: 'devbox',
+        platform: 'linux',
+        contentSource: true,
+        liveIdes: ['grok-build'],
+        slots: ['grok-build', 'codebuddy'],
+      });
+      d.applySessionsIndex(linux, {
+        sessions: [metaFor('codebuddy', 's1', 10)],
+        reportedIdes: ['codebuddy'],
+      });
+      assert.equal(d.listMachines().find(m => m.agentId === 'agent-linux-order')?.contentOnly, true);
+
+      const events: string[] = [];
+      let rowAtStateFull: ReturnType<typeof d.listMachines>[number] | undefined;
+      d.on('machines:changed', () => {
+        events.push('machines:changed');
+      });
+      d.on('state:full', (agentId: string) => {
+        if (agentId !== 'agent-linux-order')
+          return;
+        events.push('state:full');
+        rowAtStateFull = d.listMachines().find(m => m.agentId === 'agent-linux-order');
+      });
+
+      d.applyFull(linux, {
+        ides: {
+          'grok-build': { ...emptyCursorState(), connected: true, activeComposerId: 'g1' },
+        },
+      });
+
+      assert.deepEqual(events, ['machines:changed', 'state:full']);
+      assert.equal(rowAtStateFull?.contentOnly, false);
+      assert.deepEqual(rowAtStateFull?.readOnlyIdes, ['codebuddy']);
+    });
+
+    it('does not surface a phantom codebuddy readOnlyIdes entry when only subagent sessions exist', () => {
+      const linux = fakeSocket('s-linux-sub');
+      d.register(linux, {
+        agentId: 'agent-linux-sub',
+        hostname: 'devbox',
+        platform: 'linux',
+        contentSource: true,
+        liveIdes: ['grok-build'],
+        slots: ['grok-build', 'codebuddy'],
+      });
+      d.applyFull(linux, {
+        ides: {
+          'grok-build': { ...emptyCursorState(), connected: true },
+        },
+      });
+      d.applySessionsIndex(linux, {
+        sessions: [{ ...metaFor('codebuddy', 's-sub-only', 10), isSubagent: true }],
+        reportedIdes: ['codebuddy'],
+      });
+
+      const listed = d.listMachines().find(m => m.agentId === 'agent-linux-sub')!;
+      assert.equal(listed.contentOnly, false);
+      assert.equal(listed.readOnlyIdes, undefined, 'subagent-only codebuddy census must not surface readOnlyIdes');
+      assert.equal(d.getStateOrEmpty('agent-linux-sub').ides.codebuddy, undefined);
+    });
+
+    it('keeps un-upgraded 0.8.0 Linux agents with dormant codebuddy strictly contentOnly', () => {
+      const oldLinux = fakeSocket('s-080');
+      d.register(oldLinux, {
+        agentId: 'agent-080',
+        hostname: 'legacy-linux',
+        platform: 'linux',
+        contentSource: true,
+        liveIdes: [],
+        slots: ['codebuddy'],
+      });
+      d.applyFull(oldLinux, {
+        ides: {
+          codebuddy: { ...emptyCursorState(), connected: false },
+        },
+      });
+      d.applySessionsIndex(oldLinux, {
+        sessions: [metaFor('codebuddy', 's1', 10)],
+        reportedIdes: ['codebuddy'],
+      });
+
+      const listed = d.listMachines().find(m => m.agentId === 'agent-080')!;
+      assert.equal(listed.contentOnly, true);
+      assert.deepEqual(listed.ides, {}, 'dormant codebuddy must be excluded from live ides');
+      assert.deepEqual(listed.readOnlyIdes, ['codebuddy']);
+
+      const outward = d.getStateOrEmpty('agent-080');
+      assert.equal(outward.ides.codebuddy?.activeWindowId, 'content:codebuddy');
+      assert.equal(outward.ides.codebuddy?.inputAvailable, false);
+      assert.deepEqual(outward.ides.codebuddy?.chatTabs.map(t => t.composerId), ['s1']);
+    });
+
+    it('preserves hybrid Linux classification across a server restart for offline machines (grok-build connected or disconnected)', () => {
+      for (const persistedConnected of [true, false]) {
+        const agentId = persistedConnected ? 'agent-restart-up' : 'agent-restart-down';
+        const sock = fakeSocket(`s-${agentId}`);
+        d.register(sock, {
+          agentId,
+          hostname: 'devbox',
+          platform: 'linux',
+          contentSource: true,
+          liveIdes: ['grok-build'],
+          slots: ['grok-build', 'codebuddy'],
+        });
+        d.applyFull(sock, {
+          ides: {
+            'grok-build': { ...emptyCursorState(), connected: persistedConnected },
+          },
+        });
+        d.applySessionsIndex(sock, {
+          sessions: [metaFor('codebuddy', `s-${agentId}`, 10)],
+          reportedIdes: ['codebuddy'],
+        });
+        d.onSocketDisconnect(sock);
+      }
+
+      const reloaded = new AgentDirectory(store, { persistDebounceMs: 0, now: () => 60, sessionStore });
+
+      for (const persistedConnected of [true, false]) {
+        const agentId = persistedConnected ? 'agent-restart-up' : 'agent-restart-down';
+        const listed = reloaded.listMachines().find(m => m.agentId === agentId)!;
+        assert.equal(listed.connected, false);
+        assert.equal(listed.contentOnly, false);
+        assert.deepEqual(listed.ides, {
+          'grok-build': { connected: persistedConnected, pendingApprovals: 0 },
+        });
+        assert.deepEqual(listed.readOnlyIdes, ['codebuddy']);
+
+        const outward = reloaded.getStateOrEmpty(agentId);
+        assert.equal(outward.ides['grok-build']?.connected, persistedConnected);
+        assert.equal(outward.ides.codebuddy?.activeWindowId, 'content:codebuddy');
+        assert.deepEqual(outward.ides.codebuddy?.chatTabs.map(t => t.composerId), [`s-${agentId}`]);
+      }
+    });
+
+    it('keeps forwarding commands for legacy pre-contentSource agents before any connected state:full arrives', () => {
+      const legacy = fakeSocket('s-legacy-cmd');
+      const browser = fakeSocket('br-legacy');
+      d.register(legacy, { agentId: 'agent-legacy-cmd', hostname: 'legacy-box' });
+
+      d.sendCommand('agent-legacy-cmd', 'command:send_message', {
+        commandId: 'c-legacy',
+        ide: 'codebuddy',
+        text: 'hello',
+      }, browser);
+
+      const forwarded = legacy.events.filter(([ev]) => ev === 'command:send_message');
+      assert.equal(forwarded.length, 1);
+      assert.equal((forwarded[0]?.[1][0] as CommandPayload).commandId, 'c-legacy');
+      assert.equal((forwarded[0]?.[1][0] as CommandPayload).ide, 'codebuddy');
+      assert.equal(browser.events.length, 0);
+    });
+  });
 });
 
 describe('normalizeMachineName', () => {

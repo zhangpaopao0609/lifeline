@@ -408,7 +408,7 @@ interface IdesStore {
   ides: Partial<Record<IdeKind, CursorState>>;
   selectedIde: IdeKind;
   setSelectedIde: (ide: IdeKind) => void;
-  applyStateFull: (wire: StateFullWire) => void;
+  applyStateFull: (wire: StateFullWire, readOnlyIdes?: readonly IdeKind[]) => void;
   applyStatePatch: (wire: StatePatchWire) => void;
   /**
    * A content-source machine (no IDE/DOM) has no "switch tab" command to send:
@@ -428,11 +428,17 @@ const initialIde: IdeKind = currentViewHint().ide ?? IDE_KINDS[0];
 export function recoverSelectedIde(
   selectedIde: IdeKind,
   ides: Partial<Record<IdeKind, CursorState>>,
+  readOnlyIdes?: readonly IdeKind[],
 ): IdeKind {
   if (Object.keys(ides).length === 0 || ides[selectedIde])
     return selectedIde;
-  if (selectedIde === 'codebuddy-insiders' && ides.codebuddy)
+  const readOnlySet = new Set<string>(readOnlyIdes ?? []);
+  if (selectedIde === 'codebuddy-insiders' && ides.codebuddy && !readOnlySet.has('codebuddy'))
     return 'codebuddy';
+  const liveKeys = Object.keys(ides).filter(k => !readOnlySet.has(k));
+  const liveFallback = visibleSlots(liveKeys, [])[0];
+  if (liveFallback)
+    return liveFallback;
   return visibleSlots(Object.keys(ides))[0] ?? selectedIde;
 }
 
@@ -441,7 +447,7 @@ export const useIdesStore = create<IdesStore>()(set => ({
   selectedIde: initialIde,
   setSelectedIde: ide => set({ selectedIde: ide }),
 
-  applyStateFull: (wire) => {
+  applyStateFull: (wire, readOnlyIdes) => {
     const incoming = unwrapIdes(wire);
     const ides: Partial<Record<IdeKind, CursorState>> = {};
     for (const ide of IDE_KINDS) {
@@ -449,7 +455,7 @@ export const useIdesStore = create<IdesStore>()(set => ({
       if (slot)
         ides[ide] = sanitizeIncomingLive(slot) as CursorState;
     }
-    set(s => ({ ides, selectedIde: recoverSelectedIde(s.selectedIde, ides) }));
+    set(s => ({ ides, selectedIde: recoverSelectedIde(s.selectedIde, ides, readOnlyIdes) }));
   },
 
   markLocalActive: (ide, windowId, composerId) => {

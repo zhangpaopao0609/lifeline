@@ -29,7 +29,7 @@ import { resolveHubInteraction } from './drivers/local-api/interaction.js';
 import { handleLocalApiSessionGet } from './drivers/local-api/session-get.js';
 import { createIdeSlot } from './ide-slot.js';
 import { createLifecycle } from './lifecycle.js';
-import { canControlIde, detectLiveIdes } from './live-ides.js';
+import { canControlIde, canControlSlot, detectLiveIdes } from './live-ides.js';
 import { PatchSequencer } from './patch-sequencer.js';
 import { SessionIndexReporter } from './session-index-reporter.js';
 import { resolveSessionId } from './session-lookup.js';
@@ -118,14 +118,21 @@ async function main(): Promise<void> {
   const selectors = loadSelectors(config);
 
   const drivers = registeredDrivers();
+  // Whether we can "control a CDP/GUI IDE" is decided by the **platform** (Linux
+  // is content-source only for CDP), not "whether a GUI app is installed".
+  // Local-API (`hub-api`) slots talk directly to a local daemon (Unix socket /
+  // named pipe / loopback HTTPS) without GUI or CDP, so `canControlSlot` enables
+  // them per transport while keeping CDP slots off on Linux.
+  const control = canControlIde();
+  const liveDrivers = drivers.filter(({ driver }) => canControlSlot(driver));
   // The startup banner is the only remaining CDP-only consumer: slot lifecycle,
-  // full state and command handlers all iterate every driver as an `IdeSlot`.
-  const cdpSlots = cdpDrivers(drivers);
+  // full state and command handlers all iterate `liveDrivers` as `IdeSlot`s.
+  const cdpSlots = cdpDrivers(liveDrivers);
   for (const { kind, driver } of cdpSlots) {
     // IDE_LABELS keeps the uppercase display name used in the old startup log (kind printed raw would be lowercase)
     console.log(`[agent] ${IDE_LABELS[kind]} CDP: ${driver.cdpUrlOf(config)}`);
   }
-  for (const { kind, driver } of drivers) {
+  for (const { kind, driver } of liveDrivers) {
     if (driver.transport === 'hub-api')
       console.log(`[agent] ${IDE_LABELS[kind]}: local API`);
   }
@@ -134,9 +141,6 @@ async function main(): Promise<void> {
   console.log();
 
   const liveIdes = detectLiveIdes();
-  // Whether we can "control an IDE" is decided by the **platform** (Linux is
-  // content-source only), not "whether a GUI app is installed".
-  const control = canControlIde();
   console.log(
     `[agent] canControlIde=${control}  liveIdes: ${liveIdes.length ? liveIdes.join(',') : '(none)'}`,
   );
@@ -148,7 +152,7 @@ async function main(): Promise<void> {
    * claim a `vscode` slot on a machine with no plugin and no history — the server
    * would then accept commands/`session:get` for it, and the agent would have no
    * runtime to answer with. Two real sources:
-   *  - the slot was created by this process (plugin installed and we can control);
+   *  - the slot was created by this process (controllable on this platform);
    *  - the slot has a **content shard** on disk (history from a profile/remote that
    *    this process does not control, or a restored data dir) — read-only, but
    *    `session:get` must be answerable.
@@ -157,7 +161,7 @@ async function main(): Promise<void> {
    */
   const routableSlots = (): IdeKind[] => {
     const out = new Set<IdeKind>([
-      ...drivers.map(({ kind }) => kind),
+      ...liveDrivers.map(({ kind }) => kind),
       ...contentDrivers().map(({ kind }) => kind),
     ]);
     return IDE_KINDS.filter(kind => out.has(kind));
@@ -270,8 +274,8 @@ async function main(): Promise<void> {
   const diskAdapters: Partial<Record<IdeKind, ContentSource>> = {};
   const runtimes: Partial<Record<IdeKind, ContentLiveRuntime>> = {};
   // Content side: `hasContent` keeps a slot with a disk shard readable even when its
-  // host is not controllable here (see `contentDrivers`). Control side (`drivers`)
-  // still decides the CDP slots below.
+  // host is not controllable here (see `contentDrivers`). Control side (`liveDrivers`,
+  // gated by `canControlSlot`) decides the live CDP and local-API slots below.
   const contentSources = contentDrivers();
   for (const { kind, driver } of contentSources) {
     const adapter = driver.openDiskAdapter({ includeProcess });
@@ -326,7 +330,7 @@ async function main(): Promise<void> {
   );
   // Every state:patch is numbered so the server can notice a lost one and ask for a full state.
   const patchSeq = new PatchSequencer();
-  for (const { kind, driver } of drivers) {
+  for (const { kind, driver } of liveDrivers) {
     if (driver.transport === 'hub-api') {
       slots[kind] = driver.createSlot({
         kind,
@@ -367,15 +371,15 @@ async function main(): Promise<void> {
       runtimes[kind]?.stop();
       diskAdapters[kind]?.close?.();
     }
-    await Promise.all(drivers.map(({ kind }) => slots[kind]!.stop()));
+    await Promise.all(liveDrivers.map(({ kind }) => slots[kind]!.stop()));
   };
 
-  // Every slot gets command handlers — a hub-API slot has its own executor and
-  // resolves approvals by interaction id instead of a DOM selector path.
+  // Every live slot gets command handlers — a hub-API slot has its own executor
+  // and resolves approvals by interaction id instead of a DOM selector path.
   attachIdeCommandHandlers(
     (event, handler) => uplink.on(event, handler),
     Object.fromEntries(
-      drivers.map(({ kind, driver }) => {
+      liveDrivers.map(({ kind, driver }) => {
         const slot = slots[kind]!;
         return [
           kind,
@@ -401,11 +405,11 @@ async function main(): Promise<void> {
 
   const sendFullState = (): void => {
     const ides: Partial<Record<IdeKind, CursorState>> = {};
-    for (const { kind } of drivers) {
+    for (const { kind } of liveDrivers) {
       ides[kind] = slots[kind]!.stateManager.getCurrentState();
     }
     uplink.send('state:full', { ides, patchSeq: patchSeq.baseline() });
-    for (const { kind } of drivers) {
+    for (const { kind } of contentSources) {
       const active = runtimes[kind]?.getActiveSession();
       if (!active)
         continue;
@@ -573,16 +577,24 @@ async function main(): Promise<void> {
     runtimes[kind]?.start();
   }
   indexReporter.start();
-  // Platforms that can control an IDE: start every slot — **probe even if the
-  // app is not detected**, because "not in the inventory" is only a quiet
-  // strategy, not a gate (review R1).
-  // Platforms that cannot control (Linux): content source only, **do not start
-  // CDP** — no port probe, no fault reports; the server files the machine under
-  // "content sources" via `contentSource`.
-  if (control) {
-    await Promise.all(drivers.map(({ kind }) => slots[kind]!.start()));
+  // Start every controllable slot on this platform:
+  // - On darwin / win32 (or Linux with LIFELINE_LINUX_CDP=1): both CDP and
+  //   local-API slots — probe even if the app is not detected, because "not in
+  //   the inventory" is only a quiet strategy, not a gate (review R1).
+  // - On Linux without LIFELINE_LINUX_CDP=1: only headless local-API slots (if
+  //   any, e.g. `grok-build`); CDP slots are never constructed or probed.
+  if (liveDrivers.length > 0) {
+    await Promise.all(liveDrivers.map(({ kind }) => slots[kind]!.start()));
   }
-  else {
+  if (!control && liveDrivers.length > 0) {
+    console.log(`[agent] Linux：启动本地 API 槽位（${liveDrivers.map(({ kind }) => kind).join(',')}），不连 CDP`);
+    // Uplink connected before slots existed; on Linux headless startup while the
+    // daemon is stopped (e.g. container reboot or 0.8.0 upgrade), emit once so
+    // the server immediately records honest `connected: false` for the live slot.
+    if (uplink.connected)
+      sendFullState();
+  }
+  else if (!control) {
     console.log('[agent] Linux：只做数据源，不连 CDP（只读会话数据）');
   }
   console.log('[agent] Running. Ctrl+C to stop.');

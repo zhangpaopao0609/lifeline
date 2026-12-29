@@ -79,6 +79,25 @@ describe('pickerVisibility', () => {
       showModel: true,
     });
   });
+
+  it('hides mode, permission, and model pickers on read-only slots', () => {
+    const state = {
+      ...emptyCursorState(),
+      mode: { current: 'Agent', available: [{ id: 'agent', label: 'Agent' }] },
+      permission: { current: 'Auto', available: [{ id: 'auto', label: 'Auto', icon: '' }] },
+      model: { current: 'Model', currentId: 'm1' },
+    };
+    assert.deepEqual(pickerVisibility('codebuddy', state, true), {
+      showMode: false,
+      showPermission: false,
+      showModel: false,
+    });
+    assert.deepEqual(pickerVisibility('grok-build', state, true), {
+      showMode: false,
+      showPermission: false,
+      showModel: false,
+    });
+  });
 });
 
 describe('model menu helpers', () => {
