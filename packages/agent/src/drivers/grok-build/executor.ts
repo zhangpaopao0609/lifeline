@@ -16,8 +16,9 @@ import type { GrokBuildCatalogEntry, GrokBuildModelCatalog } from './model-catal
 import { createHash, randomUUID } from 'node:crypto';
 import { hubActionOf } from '../local-api/interaction.js';
 import { HUB_WINDOW_ID, HUB_WORKSPACE_PREFIX } from '../local-api/windows.js';
-import { GrokBuildAuthError, GrokBuildNotFoundError } from './client.js';
+import { DEFAULT_GROK_BUILD_SESSION_PERMISSIONS, GrokBuildAuthError, GrokBuildNotFoundError } from './client.js';
 import { isChildSession, parseSessionTimestampMs } from './context.js';
+import { resolveGrokBuildClientInstanceId } from './discovery.js';
 import { agentModeEnumOf, mapGrokInteractions, modeInfoFromAgentMode } from './map.js';
 import { toRequestedModel } from './model-catalog.js';
 
@@ -30,6 +31,8 @@ const DELIVERY_QUEUE = 'AGENT_HOST_SEND_DELIVERY_QUEUE';
 const MAX_RECENT_PENDING_INTERACTIONS = 32;
 const MAX_DERIVED_SESSION_TITLE_CHARS = 48;
 const MAX_TITLED_SESSION_CACHE = 256;
+const MAX_CREATED_SESSION_OWNERS = 256;
+const AUTO_REVIEW_DECORATION = { smartModeClassifierAutoModeEnabled: true } as const;
 
 /** Subset of `GrokBuildContext` consumed by `GrokBuildExecutor`. */
 export type GrokBuildExecutorContext = Pick<
@@ -59,6 +62,13 @@ export interface GrokBuildExecutorOptions {
   setActive?: (id: string | null) => void;
   /** Reverse lookup `hub:ws:<hash>` -> normalized `workspacePaths` (falls back to scanning `sessionsSnapshot()`). */
   resolveWorkspacePaths?: (windowId: string) => string[] | undefined;
+  /**
+   * Resolve the active desktop `clientInstanceId` for Lifeline-created sessions
+   * so `CreateSession` binds ownership and `PushAgentHostSessionPermissions`
+   * clears daemon's initial `denyAllPermissions()`. Defaults to reading
+   * `<daemon.rootPath>/sessions/<id>/session.sqlite` (with `windows/` fallback).
+   */
+  resolveClientInstanceId?: (workspacePaths: readonly string[], rootPath?: string) => string | undefined;
   /** Notifies the slot that a fresh draft session was created before optimistic insertion. */
   onSessionCreated?: (sessionId: string) => void;
   /** Forces an immediate state projection + `StateManager.flush()` after synchronous command mutations. */
@@ -147,11 +157,16 @@ export function deriveGrokSessionTitle(text: string): string {
 /**
  * Commands against the Grok Build `agent.v1.AgentHostService` daemon.
  *
- * Every RPC omits `clientInstanceId` so the daemon uses its active desktop
- * login session. `switchTab` is non-blocking with zero write RPCs (no
- * `SetSessionUnread`), `newChat` inserts an optimistic draft session and
- * flushes immediately, and `ALREADY_RESOLVED` interaction responses succeed
- * idempotently.
+ * Non-ownership RPCs omit `clientInstanceId` so the daemon uses its active
+ * desktop login session. For Lifeline-created sessions only, `createSession`
+ * binds the active desktop `clientInstanceId` (never a synthetic ID) and pushes
+ * default read-write allowlist permissions so new sessions do not remain stuck
+ * in daemon's `denyAllPermissions()` state. User turns travel via `SendAction`
+ * with `smartModeClassifierAutoModeEnabled: true` so native Auto-review runs
+ * identically to Grok Build Desktop. `switchTab` is non-blocking with zero
+ * write RPCs (no `SetSessionUnread`), `newChat` inserts an optimistic draft
+ * session and flushes immediately, and `ALREADY_RESOLVED` interaction responses
+ * succeed idempotently.
  */
 export class GrokBuildExecutor implements CommandExecutorApi {
   private readonly context: GrokBuildExecutorContext;
@@ -159,6 +174,7 @@ export class GrokBuildExecutor implements CommandExecutorApi {
   private readonly getActiveFn: () => string | null;
   private readonly setActiveFn: ((id: string | null) => void) | undefined;
   private readonly resolveWorkspacePathsFn: ((windowId: string) => string[] | undefined) | undefined;
+  private readonly resolveClientInstanceIdFn: (workspacePaths: readonly string[], rootPath?: string) => string | undefined;
   private readonly onSessionCreated: ((sessionId: string) => void) | undefined;
   private readonly onImmediateFlush: (() => void) | undefined;
   private readonly randomId: () => string;
@@ -168,6 +184,7 @@ export class GrokBuildExecutor implements CommandExecutorApi {
   private interactionResolver: (id: string) => HubInteraction | undefined = () => undefined;
   private readonly recentPendingInteractions = new Map<string, GrokBuildPendingInteraction>();
   private readonly titledSessionIds = new Set<string>();
+  private readonly createdSessionOwners = new Map<string, { clientInstanceId: string; permissionsAccepted: boolean }>();
 
   constructor(opts: GrokBuildExecutorOptions) {
     this.context = opts.context;
@@ -175,6 +192,11 @@ export class GrokBuildExecutor implements CommandExecutorApi {
     this.getActiveFn = opts.getActive ?? (() => this.context.activeSessionId());
     this.setActiveFn = opts.setActive;
     this.resolveWorkspacePathsFn = opts.resolveWorkspacePaths;
+    this.resolveClientInstanceIdFn = opts.resolveClientInstanceId ?? (
+      (workspacePaths, rootPath) => (
+        rootPath ? resolveGrokBuildClientInstanceId({ rootPath, workspacePaths }) : undefined
+      )
+    );
     this.onSessionCreated = opts.onSessionCreated;
     this.onImmediateFlush = opts.onImmediateFlush;
     this.randomId = opts.randomId ?? randomUUID;
@@ -250,6 +272,7 @@ export class GrokBuildExecutor implements CommandExecutorApi {
 
       const target = needsCreate ? await this.createAndActivateSession(client) : active;
       targetId = target;
+      await this.tryPushCreatedSessionPermissions(client, target);
 
       const summary = this.findSummary(target);
       const snapshot = this.context.sessionSnapshot(target);
@@ -257,14 +280,12 @@ export class GrokBuildExecutor implements CommandExecutorApi {
       const rawPersistedMode = snapshot?.mode ?? summary?.mode;
       const modeOverride = this.context.modeOverride(target);
       const modeInfo = modeInfoFromAgentMode(rawPersistedMode, modeOverride);
-      const persistedModeId = (modeInfoFromAgentMode(rawPersistedMode).currentId ?? 'agent') as GrokModeId;
       const resolvedModeId = (modeInfo.currentId ?? 'agent') as GrokModeId;
       const modeEnum = agentModeEnumOf(resolvedModeId) ?? 'AGENT_MODE_AGENT';
 
       const selection = this.context.modelSelections.selectionFor(target);
       let modelId: string | undefined;
       let requestedModel: GrokBuildRequestedModel | undefined;
-      let hasModelParams = false;
 
       if (selection !== undefined) {
         const entry = catalog ? findCatalogEntry(catalog, selection.id) : undefined;
@@ -272,7 +293,6 @@ export class GrokBuildExecutor implements CommandExecutorApi {
           const converted = toRequestedModel(entry);
           modelId = converted.modelId;
           requestedModel = converted.requestedModel;
-          hasModelParams = (requestedModel.parameters?.length ?? 0) > 0 || requestedModel.maxMode !== undefined;
         }
         else if (selection.id.includes('::')) {
           return { commandId, ok: false, error: this.context.lastError() || 'Failed to load Grok Build models' };
@@ -284,7 +304,6 @@ export class GrokBuildExecutor implements CommandExecutorApi {
       else if (summary?.requestedModel && summary.requestedModel.modelId.trim().length > 0) {
         modelId = summary.requestedModel.modelId.trim();
         requestedModel = summary.requestedModel;
-        hasModelParams = (requestedModel.parameters?.length ?? 0) > 0 || requestedModel.maxMode !== undefined;
       }
       else if (summary?.modelId && summary.modelId.trim().length > 0) {
         modelId = summary.modelId.trim();
@@ -298,7 +317,6 @@ export class GrokBuildExecutor implements CommandExecutorApi {
         if (fallbackModel && fallbackModel.modelId.trim().length > 0) {
           modelId = fallbackModel.modelId.trim();
           requestedModel = fallbackModel;
-          hasModelParams = (fallbackModel.parameters?.length ?? 0) > 0 || fallbackModel.maxMode !== undefined;
         }
         else {
           if (catalog === null)
@@ -308,37 +326,23 @@ export class GrokBuildExecutor implements CommandExecutorApi {
             const converted = toRequestedModel(defaultEntry);
             modelId = converted.modelId;
             requestedModel = converted.requestedModel;
-            hasModelParams = (requestedModel.parameters?.length ?? 0) > 0 || requestedModel.maxMode !== undefined;
           }
         }
       }
 
       const messageId = this.randomId();
-      const useSendAction = resolvedModeId !== 'agent'
-        || hasModelParams
-        || modeOverride !== undefined
-        || persistedModeId !== 'agent';
-
-      let res: GrokBuildSendResponse;
-      if (useSendAction) {
-        res = await client.sendAction({
-          sessionId: target,
-          text,
-          mode: modeEnum,
-          messageId,
-          ...(modelId !== undefined ? { modelId } : {}),
-          ...(requestedModel !== undefined ? { requestedModel } : {}),
-        });
-      }
-      else {
-        res = await client.sendMessage({
-          sessionId: target,
-          text,
-          messageId,
-          ...(modelId !== undefined ? { modelId } : {}),
-          ...(requestedModel !== undefined ? { requestedModel } : {}),
-        });
-      }
+      // Always use SendAction (even for plain AGENT_MODE_AGENT) because SendMessage
+      // has no `requestContextDecoration` field; omitting `smartModeClassifierAutoModeEnabled`
+      // disables Grok Build's native Auto-review and forces manual approval on every MCP call.
+      const res: GrokBuildSendResponse = await client.sendAction({
+        sessionId: target,
+        text,
+        mode: modeEnum,
+        messageId,
+        requestContextDecoration: { ...AUTO_REVIEW_DECORATION },
+        ...(modelId !== undefined ? { modelId } : {}),
+        ...(requestedModel !== undefined ? { requestedModel } : {}),
+      });
 
       // grok-agents returns `AGENT_HOST_SEND_DELIVERY_QUEUE` even on idle SendAction turns;
       // only record into composerQueue when the session was already running/busy.
@@ -589,7 +593,16 @@ export class GrokBuildExecutor implements CommandExecutorApi {
       throw new Error(NO_WORKSPACE);
 
     const sessionId = this.randomId();
-    await client.createSession(sessionId, cleanPaths);
+    const clientInstanceId = this.resolveClientInstanceIdFn(cleanPaths, client.currentDaemon()?.rootPath);
+    await client.createSession(
+      sessionId,
+      cleanPaths,
+      clientInstanceId ? { clientInstanceId } : undefined,
+    );
+    if (clientInstanceId) {
+      this.rememberCreatedSessionOwner(sessionId, clientInstanceId);
+      await this.tryPushCreatedSessionPermissions(client, sessionId);
+    }
 
     const pendingModel = this.context.modelSelections.takeNewSelection();
     if (pendingModel !== undefined)
@@ -687,6 +700,43 @@ export class GrokBuildExecutor implements CommandExecutorApi {
       if (oldest === undefined)
         break;
       this.titledSessionIds.delete(oldest);
+    }
+  }
+
+  private rememberCreatedSessionOwner(sessionId: string, clientInstanceId: string): void {
+    this.createdSessionOwners.delete(sessionId);
+    this.createdSessionOwners.set(sessionId, { clientInstanceId, permissionsAccepted: false });
+    while (this.createdSessionOwners.size > MAX_CREATED_SESSION_OWNERS) {
+      const oldest = this.createdSessionOwners.keys().next().value;
+      if (oldest === undefined)
+        break;
+      this.createdSessionOwners.delete(oldest);
+    }
+  }
+
+  /**
+   * Push default workspace read-write + allowlist permissions for sessions
+   * created by Lifeline only. Existing IDE-created sessions are never touched
+   * so user-configured IDE permissions (e.g. unrestricted/custom allowlist) are preserved.
+   */
+  private async tryPushCreatedSessionPermissions(
+    client: GrokBuildClientLike,
+    sessionId: string,
+  ): Promise<void> {
+    const owner = this.createdSessionOwners.get(sessionId);
+    if (!owner || owner.permissionsAccepted)
+      return;
+    try {
+      const res = await client.pushSessionPermissions({
+        sessionId,
+        clientInstanceId: owner.clientInstanceId,
+        permissions: DEFAULT_GROK_BUILD_SESSION_PERMISSIONS,
+      });
+      if (res.accepted === true)
+        owner.permissionsAccepted = true;
+    }
+    catch {
+      // Best-effort: older/stub daemons or transient failures should not block session creation or sending.
     }
   }
 

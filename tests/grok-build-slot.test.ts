@@ -106,6 +106,10 @@ class FakeSlotClient implements GrokBuildClientLike {
     this.createCalls.push({ sessionId, ...(workspacePaths !== undefined ? { workspacePaths } : {}) });
   }
 
+  async pushSessionPermissions(): Promise<{ accepted?: boolean }> {
+    return { accepted: true };
+  }
+
   async setSessionTitle(sessionId: string, title: string): Promise<void> {
     this.setTitleCalls.push({ sessionId, title });
   }

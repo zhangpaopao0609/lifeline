@@ -1,4 +1,8 @@
-import type { DiscoverGrokBuildDeps, GrokBuildDaemon } from '../packages/agent/src/drivers/grok-build/discovery.js';
+import type {
+  DiscoverGrokBuildDeps,
+  GrokBuildDaemon,
+  GrokBuildSessionOwnerMeta,
+} from '../packages/agent/src/drivers/grok-build/discovery.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -8,6 +12,7 @@ import {
   grokBuildDaemonRoot,
   grokBuildEndpointForRoot,
   grokBuildInstalled,
+  resolveGrokBuildClientInstanceId,
 } from '../packages/agent/src/drivers/grok-build/discovery.js';
 
 const UNIX_HOME = '/home/alice';
@@ -582,5 +587,93 @@ describe('grokBuildInstalled', () => {
       grokBuildInstalled(undefined, '/nonexistent-lifeline-test-home', 'linux', { LIFELINE_LINUX_CDP: '1' }),
       false,
     );
+  });
+});
+
+describe('resolveGrokBuildClientInstanceId', () => {
+  it('prefers the newest session matching workspacePaths[0] (normalizing trailing slashes)', () => {
+    const sessionsDir = `${UNIX_ROOT}/sessions`;
+    const metaByPath: Record<string, GrokBuildSessionOwnerMeta> = {
+      [`${sessionsDir}/s-other-new/session.sqlite`]: {
+        owningClientInstanceId: 'cid-other',
+        workspacePaths: ['/repo/other'],
+      },
+      [`${sessionsDir}/s-match-old/session.sqlite`]: {
+        owningClientInstanceId: 'cid-match-old',
+        workspacePaths: ['/repo/target'],
+      },
+      [`${sessionsDir}/s-match-new/session.sqlite`]: {
+        owningClientInstanceId: 'cid-match-new',
+        workspacePaths: ['/repo/target/'],
+      },
+    };
+    const mtimeByPath: Record<string, number> = {
+      [`${sessionsDir}/s-other-new/session.sqlite`]: 300,
+      [`${sessionsDir}/s-match-old/session.sqlite`]: 100,
+      [`${sessionsDir}/s-match-new/session.sqlite`]: 200,
+    };
+
+    const resolved = resolveGrokBuildClientInstanceId({
+      rootPath: UNIX_ROOT,
+      platform: 'linux',
+      workspacePaths: ['/repo/target'],
+      exists: p => p === sessionsDir,
+      readdir: () => ['s-other-new', 's-match-old', 's-match-new'],
+      statMtimeMs: p => mtimeByPath[p] ?? null,
+      readSessionOwnerMeta: p => metaByPath[p] ?? null,
+    });
+    assert.equal(resolved, 'cid-match-new');
+  });
+
+  it('falls back to the newest desktop-owned session when no session matches the workspace', () => {
+    const sessionsDir = `${UNIX_ROOT}/sessions`;
+    const resolved = resolveGrokBuildClientInstanceId({
+      rootPath: UNIX_ROOT,
+      platform: 'darwin',
+      workspacePaths: ['/repo/brand-new'],
+      exists: p => p === sessionsDir,
+      readdir: () => ['s-unowned', 's-older', 's-newer'],
+      statMtimeMs: (p) => {
+        if (p.includes('s-unowned'))
+          return 300;
+        if (p.includes('s-newer'))
+          return 200;
+        if (p.includes('s-older'))
+          return 100;
+        return null;
+      },
+      readSessionOwnerMeta: (p) => {
+        if (p.includes('s-unowned'))
+          return { workspacePaths: ['/repo/brand-new'] };
+        if (p.includes('s-newer'))
+          return { owningClientInstanceId: 'cid-newest', workspacePaths: ['/repo/a'] };
+        return { owningClientInstanceId: 'cid-older', workspacePaths: ['/repo/b'] };
+      },
+    });
+    assert.equal(resolved, 'cid-newest');
+  });
+
+  it('falls back to newest windows/<uuid> entry when sessions have no owner, and returns undefined when absent', () => {
+    const windowsDir = `${WIN_ROOT}\\windows`;
+    const fromWindows = resolveGrokBuildClientInstanceId({
+      rootPath: WIN_ROOT,
+      platform: 'win32',
+      workspacePaths: ['C:\\Users\\Alice\\repo\\'],
+      exists: p => p === windowsDir,
+      readdir: () => ['win-old', 'win-new'],
+      statMtimeMs: p => (p.endsWith('win-new') ? 200 : 100),
+      readSessionOwnerMeta: () => null,
+    });
+    assert.equal(fromWindows, 'win-new');
+
+    const none = resolveGrokBuildClientInstanceId({
+      rootPath: UNIX_ROOT,
+      platform: 'linux',
+      exists: () => false,
+      readdir: () => [],
+      statMtimeMs: () => null,
+      readSessionOwnerMeta: () => null,
+    });
+    assert.equal(none, undefined);
   });
 });

@@ -5,9 +5,12 @@ import type {
   GrokBuildGetBlobsResponse,
   GrokBuildListModelsResponse,
   GrokBuildPendingInteraction,
+  GrokBuildPushSessionPermissionsResponse,
+  GrokBuildRequestContextDecoration,
   GrokBuildRequestedModel,
   GrokBuildRespondInteractionResponse,
   GrokBuildSendResponse,
+  GrokBuildSessionPermissions,
   GrokBuildSessionSummary,
   GrokBuildWatchInteractionsEvent,
   GrokBuildWatchSessionsEvent,
@@ -78,7 +81,12 @@ function makeDaemon(pid = 4242): GrokBuildDaemon {
 }
 
 interface RecordedCalls {
-  createSession: Array<{ sessionId: string; workspacePaths?: string[] }>;
+  createSession: Array<{ sessionId: string; workspacePaths?: string[]; clientInstanceId?: string }>;
+  pushSessionPermissions: Array<{
+    sessionId: string;
+    clientInstanceId: string;
+    permissions?: GrokBuildSessionPermissions;
+  }>;
   setSessionTitle: Array<{ sessionId: string; title: string }>;
   sendMessage: Array<{
     sessionId: string;
@@ -94,6 +102,7 @@ interface RecordedCalls {
     messageId: string;
     modelId?: string;
     requestedModel?: GrokBuildRequestedModel;
+    requestContextDecoration?: GrokBuildRequestContextDecoration;
   }>;
   interruptTurn: Array<{ sessionId: string; turnId: string; reason?: string }>;
   respondToInteraction: Array<Record<string, unknown>>;
@@ -109,6 +118,7 @@ class FakeGrokClient implements GrokBuildClientLike {
   readonly daemon = makeDaemon();
   readonly calls: RecordedCalls = {
     createSession: [],
+    pushSessionPermissions: [],
     setSessionTitle: [],
     sendMessage: [],
     sendAction: [],
@@ -124,6 +134,8 @@ class FakeGrokClient implements GrokBuildClientLike {
   initialSessions: GrokBuildSessionSummary[] = [];
   modelsResponse: GrokBuildListModelsResponse = SAMPLE_MODELS;
   createSessionError?: Error;
+  pushPermissionsResponse: GrokBuildPushSessionPermissionsResponse = { accepted: true };
+  pushPermissionsError?: Error;
   setSessionTitleError?: Error;
   sendResponse: GrokBuildSendResponse = { turnId: 'turn-1', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_NOW' };
   sendError?: Error;
@@ -155,10 +167,29 @@ class FakeGrokClient implements GrokBuildClientLike {
     return { blobs: [] };
   }
 
-  async createSession(sessionId: string, workspacePaths?: string[]): Promise<void> {
-    this.calls.createSession.push({ sessionId, ...(workspacePaths !== undefined ? { workspacePaths } : {}) });
+  async createSession(
+    sessionId: string,
+    workspacePaths?: string[],
+    opts?: { clientInstanceId?: string },
+  ): Promise<void> {
+    this.calls.createSession.push({
+      sessionId,
+      ...(workspacePaths !== undefined ? { workspacePaths } : {}),
+      ...(opts?.clientInstanceId !== undefined ? { clientInstanceId: opts.clientInstanceId } : {}),
+    });
     if (this.createSessionError)
       throw this.createSessionError;
+  }
+
+  async pushSessionPermissions(req: {
+    sessionId: string;
+    clientInstanceId: string;
+    permissions?: GrokBuildSessionPermissions;
+  }): Promise<GrokBuildPushSessionPermissionsResponse> {
+    this.calls.pushSessionPermissions.push({ ...req });
+    if (this.pushPermissionsError)
+      throw this.pushPermissionsError;
+    return this.pushPermissionsResponse;
   }
 
   async setSessionTitle(sessionId: string, title: string): Promise<void> {
@@ -187,6 +218,7 @@ class FakeGrokClient implements GrokBuildClientLike {
     messageId: string;
     modelId?: string;
     requestedModel?: GrokBuildRequestedModel;
+    requestContextDecoration?: GrokBuildRequestContextDecoration;
   }): Promise<GrokBuildSendResponse> {
     this.calls.sendAction.push({ ...req });
     if (this.sendError)
@@ -246,6 +278,7 @@ async function setupHarness(opts: {
   activeSessionId?: string | null;
   pendingInteractions?: GrokBuildPendingInteraction[];
   resolveWorkspacePaths?: (windowId: string) => string[] | undefined;
+  resolveClientInstanceId?: (workspacePaths: readonly string[], rootPath?: string) => string | undefined;
   readDesktopDefaultModel?: () => GrokBuildRequestedModel | null;
   modelsResponse?: GrokBuildListModelsResponse;
 } = {}) {
@@ -295,6 +328,7 @@ async function setupHarness(opts: {
       },
     },
     resolveWorkspacePaths: opts.resolveWorkspacePaths,
+    resolveClientInstanceId: opts.resolveClientInstanceId ?? (() => undefined),
     onSessionCreated: sid => createdSessions.push(sid),
     onImmediateFlush: () => {
       flushCount += 1;
@@ -541,10 +575,84 @@ describe('GrokBuildExecutor newChat & switchTab (Review Focus #4)', () => {
 
       const sent = await h.executor.sendMessage('cmd-send', 'hello rapid', { composerId: sid });
       assert.equal(sent.ok, true);
-      assert.equal(h.client.calls.sendMessage.length, 1);
-      assert.equal(h.client.calls.sendMessage[0].sessionId, sid);
-      assert.equal(h.client.calls.sendMessage[0].text, 'hello rapid');
-      assertNoClientInstanceId(h.client.calls.sendMessage[0]);
+      assert.equal(h.client.calls.sendAction.length, 1);
+      assert.equal(h.client.calls.sendAction[0].sessionId, sid);
+      assert.equal(h.client.calls.sendAction[0].text, 'hello rapid');
+      assert.equal(h.client.calls.sendAction[0].mode, 'AGENT_MODE_AGENT');
+      assert.deepEqual(h.client.calls.sendAction[0].requestContextDecoration, {
+        smartModeClassifierAutoModeEnabled: true,
+      });
+      assertNoClientInstanceId(h.client.calls.sendAction[0]);
+    }
+    finally {
+      h.cleanup();
+    }
+  });
+
+  it('newChat binds resolved desktop clientInstanceId, pushes default read-write permissions, and retries once on sendMessage if initial push fails', async () => {
+    const h = await setupHarness({
+      initialSessions: [
+        {
+          sessionId: 'ide-existing',
+          status: 'IDLE',
+          updatedAt: '2026-12-22T01:00:00.000Z',
+          workspace: { workspacePaths: ['/Users/dev/my-app'] },
+        },
+      ],
+      resolveClientInstanceId: (paths, root) => (
+        paths[0] === '/Users/dev/my-app' && root === '/tmp/.grok/agent-host-daemon'
+          ? 'desktop-owner-uuid'
+          : undefined
+      ),
+    });
+    try {
+      // 1. Existing IDE-created session must NEVER have its permissions overwritten on sendMessage.
+      const sentIde = await h.executor.sendMessage('cmd-ide', 'check status', { composerId: 'ide-existing' });
+      assert.equal(sentIde.ok, true);
+      assert.equal(h.client.calls.pushSessionPermissions.length, 0);
+      assert.deepEqual(h.client.calls.sendAction[0].requestContextDecoration, {
+        smartModeClassifierAutoModeEnabled: true,
+      });
+
+      // 2. Lifeline-created session passes desktop clientInstanceId and pushes default read-write permissions.
+      const created = await h.executor.newChat('cmd-new');
+      assert.equal(created.ok, true);
+      const sid = (created.data as { sessionId: string }).sessionId;
+      assert.deepEqual(h.client.calls.createSession[0], {
+        sessionId: sid,
+        workspacePaths: ['/Users/dev/my-app'],
+        clientInstanceId: 'desktop-owner-uuid',
+      });
+      assert.equal(h.client.calls.pushSessionPermissions.length, 1);
+      assert.equal(h.client.calls.pushSessionPermissions[0].sessionId, sid);
+      assert.equal(h.client.calls.pushSessionPermissions[0].clientInstanceId, 'desktop-owner-uuid');
+      assert.equal(
+        h.client.calls.pushSessionPermissions[0].permissions?.userConfiguredPolicy?.type,
+        'TYPE_WORKSPACE_READWRITE',
+      );
+      assert.equal(
+        h.client.calls.pushSessionPermissions[0].permissions?.approvalMode,
+        'AGENT_EXEC_APPROVAL_MODE_ALLOWLIST',
+      );
+      assert.equal(h.client.calls.pushSessionPermissions[0].permissions?.replaceLists, false);
+
+      // Accepted push is not repeated on subsequent sendMessage.
+      await h.executor.sendMessage('cmd-after-ok', 'run checks', { composerId: sid });
+      assert.equal(h.client.calls.pushSessionPermissions.length, 1);
+
+      // 3. When PushAgentHostSessionPermissions fails transiently during newChat, creation still succeeds and retries on first sendMessage.
+      h.client.pushPermissionsError = new Error('transient daemon error');
+      const createdRetry = await h.executor.newChat('cmd-new-retry');
+      assert.equal(createdRetry.ok, true);
+      const retrySid = (createdRetry.data as { sessionId: string }).sessionId;
+      assert.equal(h.client.calls.pushSessionPermissions.length, 2);
+
+      h.client.pushPermissionsError = undefined;
+      h.client.pushPermissionsResponse = { accepted: true };
+      const sentRetry = await h.executor.sendMessage('cmd-send-retry', 'hello', { composerId: retrySid });
+      assert.equal(sentRetry.ok, true);
+      assert.equal(h.client.calls.pushSessionPermissions.length, 3);
+      assert.equal(h.client.calls.pushSessionPermissions[2].sessionId, retrySid);
     }
     finally {
       h.cleanup();
@@ -560,7 +668,7 @@ describe('GrokBuildExecutor sendMessage', () => {
       assert.equal(rEmpty.ok, false);
       assert.match(rEmpty.error ?? '', /workspace/i);
       assert.equal(empty.client.calls.createSession.length, 0);
-      assert.equal(empty.client.calls.sendMessage.length, 0);
+      assert.equal(empty.client.calls.sendAction.length, 0);
     }
     finally {
       empty.cleanup();
@@ -584,12 +692,16 @@ describe('GrokBuildExecutor sendMessage', () => {
         sessionId: 'uuid-1',
         workspacePaths: ['/Users/dev/default-ws'],
       });
-      assert.equal(h.client.calls.sendMessage.length, 1);
-      assert.equal(h.client.calls.sendAction.length, 0);
-      assert.equal(h.client.calls.sendMessage[0].sessionId, 'uuid-1');
-      assert.equal(h.client.calls.sendMessage[0].text, 'first message');
+      assert.equal(h.client.calls.sendMessage.length, 0);
+      assert.equal(h.client.calls.sendAction.length, 1);
+      assert.equal(h.client.calls.sendAction[0].sessionId, 'uuid-1');
+      assert.equal(h.client.calls.sendAction[0].text, 'first message');
+      assert.equal(h.client.calls.sendAction[0].mode, 'AGENT_MODE_AGENT');
+      assert.deepEqual(h.client.calls.sendAction[0].requestContextDecoration, {
+        smartModeClassifierAutoModeEnabled: true,
+      });
       assertNoClientInstanceId(h.client.calls.createSession[0]);
-      assertNoClientInstanceId(h.client.calls.sendMessage[0]);
+      assertNoClientInstanceId(h.client.calls.sendAction[0]);
     }
     finally {
       h.cleanup();

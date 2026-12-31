@@ -146,6 +146,7 @@ export type GrokBuildClientLike = Pick<
   | 'listModels'
   | 'getSessionBlobs'
   | 'createSession'
+  | 'pushSessionPermissions'
   | 'setSessionTitle'
   | 'sendMessage'
   | 'sendAction'

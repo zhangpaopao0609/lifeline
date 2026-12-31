@@ -329,6 +329,10 @@ class MockGrokBuildClient implements GrokBuildClientLike {
 
   async createSession(): Promise<void> {}
 
+  async pushSessionPermissions(): Promise<{ accepted?: boolean }> {
+    return { accepted: true };
+  }
+
   async setSessionTitle(): Promise<void> {}
   async sendMessage(): Promise<{ turnId?: string; deliveredAs?: string }> {
     return {};

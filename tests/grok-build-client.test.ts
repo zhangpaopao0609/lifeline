@@ -1084,7 +1084,7 @@ describe('GrokBuildClient', () => {
     assert.equal(mockAlwaysMismatch.unaryCalls.length, 2);
   });
 
-  it('formats all RPC bodies correctly and NEVER includes clientInstanceId in any request', async () => {
+  it('formats all RPC bodies correctly and NEVER includes clientInstanceId in non-ownership requests', async () => {
     const mock = createMockTransport({
       unary: (method) => {
         switch (method) {
@@ -1096,6 +1096,8 @@ describe('GrokBuildClient', () => {
             return { defaultModelId: 'auto-smart', models: [{ modelId: 'auto-smart', displayName: 'Auto' }] };
           case 'GetSessionBlobs':
             return { blobs: [{ blobId: 'b1', data: 'AQID' }] };
+          case 'PushAgentHostSessionPermissions':
+            return { accepted: true };
           case 'SendMessage':
           case 'SendAction':
             return { turnId: 't1', deliveredAs: 'AGENT_HOST_SEND_DELIVERY_START' };
@@ -1130,6 +1132,12 @@ describe('GrokBuildClient', () => {
 
     await client.createSession('s-new', ['/repo/a']);
     await client.createSession('s-empty');
+    await client.createSession('s-owned', ['/repo/a'], { clientInstanceId: 'desktop-win-uuid' });
+    const permRes = await client.pushSessionPermissions({
+      sessionId: 's-owned',
+      clientInstanceId: 'desktop-win-uuid',
+    });
+    assert.equal(permRes.accepted, true);
     await client.setSessionTitle('s-new', 'First message title');
     await client.setSessionTitle('s-new', '   ');
 
@@ -1149,6 +1157,7 @@ describe('GrokBuildClient', () => {
       messageId: 'm2',
       modelId: 'grok-4.7',
       requestedModel: { modelId: 'grok-4.7', maxMode: false, parameters: [{ id: 'effort', value: 'high' }] },
+      requestContextDecoration: { smartModeClassifierAutoModeEnabled: true },
     });
     assert.equal(actionRes.turnId, 't1');
 
@@ -1200,6 +1209,28 @@ describe('GrokBuildClient', () => {
     assert.deepEqual(byMethod('CreateSession')[1].body, {
       sessionId: 's-empty',
     });
+    assert.deepEqual(byMethod('CreateSession')[2].body, {
+      sessionId: 's-owned',
+      clientInstanceId: 'desktop-win-uuid',
+      sessionOptions: { workspacePaths: ['/repo/a'] },
+    });
+    assert.deepEqual(byMethod('PushAgentHostSessionPermissions')[0].body, {
+      sessionId: 's-owned',
+      clientInstanceId: 'desktop-win-uuid',
+      permissions: {
+        allow: [],
+        deny: [],
+        approvalMode: 'AGENT_EXEC_APPROVAL_MODE_ALLOWLIST',
+        readBoundary: 'AGENT_READ_BOUNDARY_SYSTEM',
+        userConfiguredPolicy: {
+          type: 'TYPE_WORKSPACE_READWRITE',
+          readBoundary: 'READ_BOUNDARY_MODE_SYSTEM',
+          networkAccess: false,
+        },
+        smartAllowlistEnabled: true,
+        replaceLists: false,
+      },
+    });
     assert.equal(byMethod('SetSessionTitle').length, 1);
     assert.deepEqual(byMethod('SetSessionTitle')[0].body, {
       sessionId: 's-new',
@@ -1219,6 +1250,7 @@ describe('GrokBuildClient', () => {
       },
       modelId: 'grok-4.7',
       requestedModel: { modelId: 'grok-4.7', maxMode: false, parameters: [{ id: 'effort', value: 'high' }] },
+      requestContextDecoration: { smartModeClassifierAutoModeEnabled: true },
     });
 
     assert.deepEqual(byMethod('InterruptTurn')[0].body, {
@@ -1238,8 +1270,12 @@ describe('GrokBuildClient', () => {
     assert.deepEqual(mock.streamCalls[3].body, { sessionId: 's1' });
     assert.equal(mock.streamCalls[3].method, 'WatchSessionInteractions');
 
-    // Hard invariant: NO RPC body (unary or streaming) may EVER include clientInstanceId
+    // Hard invariant: NO non-ownership RPC body (unary or streaming) may EVER include clientInstanceId
     for (const call of [...mock.unaryCalls, ...mock.streamCalls]) {
+      if (call.method === 'PushAgentHostSessionPermissions')
+        continue;
+      if (call.method === 'CreateSession' && call.body.sessionId === 's-owned')
+        continue;
       assert.equal(
         containsKeyDeep(call.body, 'clientInstanceId'),
         false,
