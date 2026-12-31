@@ -299,6 +299,51 @@ export interface GrokBuildSendResponse {
   [k: string]: unknown;
 }
 
+export interface GrokBuildSandboxPolicy {
+  type: string;
+  readBoundary?: string;
+  networkAccess?: boolean;
+}
+
+export interface GrokBuildSessionPermissions {
+  allow?: string[];
+  deny?: string[];
+  approvalMode: string;
+  readBoundary?: string;
+  userConfiguredPolicy?: GrokBuildSandboxPolicy;
+  smartAllowlistEnabled?: boolean;
+  replaceLists?: boolean;
+}
+
+export interface GrokBuildPushSessionPermissionsResponse {
+  accepted?: boolean;
+  [k: string]: unknown;
+}
+
+export interface GrokBuildRequestContextDecoration {
+  smartModeClassifierAutoModeEnabled?: boolean;
+}
+
+/**
+ * Default session permissions pushed for Lifeline-created Grok Build sessions.
+ * Clears daemon's initial `denyAllPermissions()` (`workspace_readonly` +
+ * `PRE_PUSH_DENY`) while keeping sandboxed workspace read-write + allowlist
+ * approval mode (`replaceLists: false` preserves any existing `Always Run` entries).
+ */
+export const DEFAULT_GROK_BUILD_SESSION_PERMISSIONS: Readonly<GrokBuildSessionPermissions> = {
+  allow: [],
+  deny: [],
+  approvalMode: 'AGENT_EXEC_APPROVAL_MODE_ALLOWLIST',
+  readBoundary: 'AGENT_READ_BOUNDARY_SYSTEM',
+  userConfiguredPolicy: {
+    type: 'TYPE_WORKSPACE_READWRITE',
+    readBoundary: 'READ_BOUNDARY_MODE_SYSTEM',
+    networkAccess: false,
+  },
+  smartAllowlistEnabled: true,
+  replaceLists: false,
+};
+
 export interface GrokBuildRespondInteractionResponse {
   status?: string;
   accepted?: boolean;
@@ -1108,8 +1153,14 @@ export type GrokBuildClientOptions
 
 /**
  * Typed Connect-JSON RPC client for the local Grok Build `agent.v1.AgentHostService`
- * daemon. Never sends `clientInstanceId` on any RPC so the daemon uses its active
- * desktop auth session.
+ * daemon.
+ *
+ * Non-ownership RPCs (`ListSessions`, `SendMessage`, `SendAction`,
+ * `RespondToInteraction`, streams, etc.) omit `clientInstanceId` so the daemon
+ * uses its active desktop auth session. `createSession` and
+ * `pushSessionPermissions` accept a real desktop `clientInstanceId` (never a
+ * synthetic ID) so Lifeline-created sessions bind ownership and clear daemon's
+ * initial `denyAllPermissions()` state.
  */
 export class GrokBuildClient {
   private readonly daemon?: GrokBuildDaemon;
@@ -1220,11 +1271,33 @@ export class GrokBuildClient {
     };
   }
 
-  async createSession(sessionId: string, workspacePaths?: string[]): Promise<void> {
+  async createSession(
+    sessionId: string,
+    workspacePaths?: string[],
+    opts?: { clientInstanceId?: string },
+  ): Promise<void> {
     const body: Record<string, unknown> = { sessionId };
+    const cid = opts?.clientInstanceId?.trim();
+    if (cid)
+      body.clientInstanceId = cid;
     if (workspacePaths && workspacePaths.length > 0)
       body.sessionOptions = { workspacePaths };
     await this.transport.unary('CreateSession', body);
+  }
+
+  async pushSessionPermissions(req: {
+    sessionId: string;
+    clientInstanceId: string;
+    permissions?: GrokBuildSessionPermissions;
+  }): Promise<GrokBuildPushSessionPermissionsResponse> {
+    return await this.unaryObject<GrokBuildPushSessionPermissionsResponse>(
+      'PushAgentHostSessionPermissions',
+      {
+        sessionId: req.sessionId,
+        clientInstanceId: req.clientInstanceId,
+        permissions: req.permissions ?? DEFAULT_GROK_BUILD_SESSION_PERMISSIONS,
+      },
+    );
   }
 
   async setSessionTitle(sessionId: string, title: string): Promise<void> {
@@ -1261,6 +1334,7 @@ export class GrokBuildClient {
     messageId: string;
     modelId?: string;
     requestedModel?: GrokBuildRequestedModel;
+    requestContextDecoration?: GrokBuildRequestContextDecoration;
   }): Promise<GrokBuildSendResponse> {
     const body: Record<string, unknown> = {
       sessionId: req.sessionId,
@@ -1278,6 +1352,8 @@ export class GrokBuildClient {
       body.modelId = req.modelId;
     if (req.requestedModel !== undefined)
       body.requestedModel = req.requestedModel;
+    if (req.requestContextDecoration !== undefined)
+      body.requestContextDecoration = req.requestContextDecoration;
     return await this.unaryObject<GrokBuildSendResponse>('SendAction', body);
   }
 

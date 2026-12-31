@@ -3,7 +3,7 @@
   "displayName": "Lifeline",
   "type": "module",
   "version": "0.8.2",
-  "cliVersion": "0.8.2",
+  "cliVersion": "0.8.3",
   "packageManager": "pnpm@11.2.2",
   "description": "Remote-control Grok Build / CodeBuddy on your machine — watch sessions, approve actions, and send tasks from your phone.",
   "license": "MIT",
